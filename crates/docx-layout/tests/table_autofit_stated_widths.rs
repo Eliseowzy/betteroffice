@@ -3,7 +3,7 @@ use docx_layout::table_grid::resolve_table_column_widths;
 use docx_layout::types::{BlockExtent, LayoutBlock, TableBlock, TableExtent};
 use serde_json::{Value, json};
 
-const LABEL: &str = "Requester/Trainer:";
+const LABEL: &str = "Requester Trainer:";
 const PADDING: f64 = 7.2;
 
 fn config() -> MeasurementConfig {

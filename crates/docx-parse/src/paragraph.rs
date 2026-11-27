@@ -1117,7 +1117,7 @@ fn parse_hyperlink_composed(
                 false,
                 in_control,
                 watermark_claimed_separately,
-                &scopes,
+                scopes,
             )?,
             in_control,
         );

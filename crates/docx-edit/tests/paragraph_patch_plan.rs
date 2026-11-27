@@ -1898,7 +1898,7 @@ fn assert_ambiguous_at(doc: &EditingDoc, ordinal: u32, detail: &str) {
 #[test]
 fn empty_seeded_font_family_checks_changed_leaves() {
     for (key, value) in [("hint", "cs"), ("ascii", "Serif")] {
-        let doc = open(r#"<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>abc</w:t></w:r>"#);
+        let doc = open(r#"<w:r><w:rPr><w:rFonts/></w:rPr><w:t>abc</w:t></w:r>"#);
         let slots = Any::Map(Arc::new(std::collections::HashMap::from([(
             key.to_owned(),
             Any::from(value),
