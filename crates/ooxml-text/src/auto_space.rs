@@ -83,9 +83,16 @@ enum Class {
 }
 
 /// CJK punctuation (U+3000–U+303F) is deliberately `Other`: it carries its own
-/// spacing rules, and U+3000 is a space.
+/// spacing rules, and U+3000 is a space. So is the punctuation among the
+/// fullwidth forms; their digits and letters stay East Asian.
 fn class(ch: char) -> Class {
     let code = ch as u32;
+    if matches!(
+        code,
+        0xFF01..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF65
+    ) {
+        return Class::Other;
+    }
     if matches!(code,
         0x3040..=0x30FF
         | 0x3100..=0x312F
@@ -143,6 +150,20 @@ mod tests {
         ] {
             assert_eq!(on.extra_em(pair.0, pair.1), 0.0, "{pair:?}");
         }
+    }
+
+    #[test]
+    fn fullwidth_punctuation_never_takes_one_but_fullwidth_digits_do() {
+        let on = AutoSpace::default();
+        for pair in [
+            ('\u{FF08}', '2'),
+            ('4', '\u{FF09}'),
+            ('\u{FF0C}', 'a'),
+            ('a', '\u{FF1A}'),
+        ] {
+            assert_eq!(on.extra_em(pair.0, pair.1), 0.0, "{pair:?}");
+        }
+        assert_eq!(on.extra_em('\u{FF12}', 'a'), 0.25);
     }
 
     #[test]
