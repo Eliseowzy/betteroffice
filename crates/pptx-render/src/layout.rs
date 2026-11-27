@@ -10,8 +10,8 @@ use ooxml_drawingml::{
     TableCellBorders as StyleCellBorders, TableCellPosition, TableCellStyle, TableStyle,
     TableStyleFlags, Theme, ThemeFormatScheme, get_theme_color, normalize_table_column_widths,
     preset_geometry_to_path, resolve_color_value_to_hex_with_theme,
-    resolve_color_value_to_rgba_hex, resolve_theme_font_ref, style_effects, style_fill,
-    style_outline, style_reference_color,
+    resolve_color_value_to_rgba_hex, resolve_theme_east_asian_font, resolve_theme_font_ref,
+    style_effects, style_fill, style_outline, style_reference_color,
 };
 use ooxml_text::family_metrics::{
     FamilyMetrics, family_advance, family_cluster_advance, family_composed_kana_advance,
@@ -19,8 +19,8 @@ use ooxml_text::family_metrics::{
 };
 use ooxml_text::{
     CompatFlags, FontId, FontStore, ShapeFeature, ShapedGlyph, WORD_SMALL_CAPS_ADVANCE_SCALE,
-    han_script_for_language, paragraph_scripts_with_languages, presentation_break_opportunities,
-    shape, single_line_box, uppercase_for_language,
+    han_script_for_language, paragraph_scripts_with_languages,
+    presentation_break_opportunities_with, shape, single_line_box, uppercase_for_language,
 };
 use pptx_edit::paragraph::{
     ListCounters, ParagraphCascade, SlideParents, find_placeholder, slide_number_insertions,
@@ -118,6 +118,12 @@ struct FontFace {
     /// The face whose own metrics size the line when `line` names none: the
     /// face itself, or for a coverage fallback the face of the run it stands in.
     line_id: FontId,
+    /// The run's `a:ea` face, which draws its East Asian characters even where
+    /// this face has glyphs for them, as PowerPoint does.
+    east_asian: Option<Box<FontFace>>,
+    /// The run names an East Asian `lang`, so its full-width punctuation
+    /// belongs to the East Asian face too.
+    east_asian_language: bool,
 }
 
 fn needs_visible_glyph(character: char) -> bool {
@@ -230,6 +236,9 @@ pub struct SlideRenderer {
     fallback_family: Option<String>,
     font_count: usize,
     browser_coverage_fallback: bool,
+    /// The theme script (`Hans`, `Hant`, `Jpan`, `Hang`) whose supplemental font
+    /// draws East Asian text no language decides: PowerPoint's editing language.
+    east_asian_script: Option<String>,
     /// Laid-out text reused across display-list builds and slides.
     text_layouts: Mutex<TextLayoutCache>,
     baseline_stories: Mutex<HashMap<String, CachedBaselineStory>>,
@@ -258,9 +267,48 @@ impl SlideRenderer {
             fallback_family: None,
             font_count: 0,
             browser_coverage_fallback: false,
+            east_asian_script: None,
             text_layouts: Mutex::new(TextLayoutCache::default()),
             baseline_stories: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Sets the language PowerPoint would edit in (`zh-CN`, `ja-JP`, ...): East
+    /// Asian text whose own language is unset takes the theme's supplemental
+    /// font for that language's script when the theme's `ea` face is empty.
+    /// Returns whether the setting changed.
+    pub fn set_default_east_asian_language(&mut self, language: Option<&str>) -> bool {
+        let script = language
+            .and_then(theme_script_for_language)
+            .map(str::to_owned);
+        if self.east_asian_script == script {
+            return false;
+        }
+        self.east_asian_script = script;
+        if let Ok(cache) = self.text_layouts.get_mut() {
+            cache.clear();
+        }
+        true
+    }
+
+    /// A face registered under `family` itself, nearest in weight and slant.
+    fn registered_face(&self, family: &str, bold: bool, italic: bool) -> Option<FontFace> {
+        let requested = normalize_family(family);
+        [
+            (bold, italic),
+            (bold, false),
+            (false, italic),
+            (false, false),
+        ]
+        .into_iter()
+        .find_map(|(face_bold, face_italic)| {
+            self.faces.get(&(requested.clone(), face_bold, face_italic))
+        })
+        .map(|face| FontFace {
+            east_asian: None,
+            east_asian_language: false,
+            ..face.clone()
+        })
     }
 
     pub fn set_browser_coverage_fallback(&mut self, enabled: bool) -> bool {
@@ -305,6 +353,8 @@ impl SlideRenderer {
             widths: metrics.filter(|metrics| !runs_at_own_widths(&self.fonts, id, metrics)),
             line: metrics.filter(|metrics| !sits_on_own_baseline(&self.fonts, id, metrics)),
             line_id: id,
+            east_asian: None,
+            east_asian_language: false,
         };
         self.faces.insert((requested, bold, italic), face.clone());
         self.fallback.get_or_insert(face);
@@ -368,6 +418,8 @@ impl SlideRenderer {
                 widths: None,
                 line: None,
                 line_id: id,
+                east_asian: None,
+                east_asian_language: false,
             },
         ));
         self.font_count += 1;
@@ -433,10 +485,23 @@ impl SlideRenderer {
         italic: bool,
     ) -> Vec<(usize, Option<FontFace>)> {
         let mut pieces: Vec<(usize, Option<FontFace>)> = Vec::new();
-        if self.coverage_candidates(face).next().is_none()
+        let east_asian = face
+            .east_asian
+            .as_deref()
+            .filter(|east_asian| east_asian.id != face.id);
+        let east_asian_drawn = |character: char| {
+            east_asian.filter(|east_asian| {
+                drawn_in_east_asian(character, face.east_asian_language)
+                    && self.fonts.covers(east_asian.id, character).unwrap_or(false)
+            })
+        };
+        if (self.coverage_candidates(face).next().is_none()
             || text
                 .chars()
-                .all(|character| self.fonts.covers(face.id, character).unwrap_or(true))
+                .all(|character| self.fonts.covers(face.id, character).unwrap_or(true)))
+            && !text
+                .chars()
+                .any(|character| east_asian_drawn(character).is_some())
         {
             return vec![(0, None)];
         }
@@ -444,12 +509,24 @@ impl SlideRenderer {
             let current = pieces.last().and_then(|(_, face)| face.as_ref());
             let own = self.fonts.covers(face.id, character).unwrap_or(true);
             let neutral = character.is_whitespace() || character.is_ascii_punctuation();
+            let in_east_asian = current.is_some_and(|current| {
+                east_asian.is_some_and(|east_asian| east_asian.id == current.id)
+            });
             let chosen = match current {
                 Some(current)
-                    if neutral && self.fonts.covers(current.id, character).unwrap_or(false) =>
+                    if neutral
+                        && !(in_east_asian && own)
+                        && self.fonts.covers(current.id, character).unwrap_or(false) =>
                 {
                     Some(current.clone())
                 }
+                _ if let Some(east_asian) = east_asian_drawn(character) => Some(FontFace {
+                    line: face.line,
+                    line_id: face.line_id,
+                    east_asian: None,
+                    east_asian_language: false,
+                    ..east_asian.clone()
+                }),
                 _ if own => None,
                 _ => self.coverage_face(face, character, bold, italic),
             };
@@ -657,7 +734,10 @@ impl SlideRenderer {
         package: &PptxPackage,
         scopes: &[SlideScope],
     ) -> Result<Vec<RequestedFontFace>, RenderError> {
-        let mut requests = FontRequests::default();
+        let mut requests = FontRequests {
+            east_asian_script: self.east_asian_script.clone(),
+            ..FontRequests::default()
+        };
         for scope in scopes {
             let SlideParents {
                 slide: parsed_slide,
@@ -981,6 +1061,8 @@ impl SlideRenderer {
                 widths: Some(metrics),
                 line: Some(metrics),
                 line_id: FontId::from_u32(BROWSER_FONT_ID),
+                east_asian: None,
+                east_asian_language: false,
             });
         }
         let styles = [
@@ -1395,6 +1477,7 @@ impl<'a> TableStyleScope<'a> {
 struct FontRequests {
     seen: HashMap<(String, bool, bool), usize>,
     faces: Vec<RequestedFontFace>,
+    east_asian_script: Option<String>,
 }
 
 impl FontRequests {
@@ -1490,7 +1573,40 @@ impl FontRequests {
                         scripts.push(script);
                     }
                 }
-                self.record(resolve_font_request(theme, &run.style, fallback), &scripts);
+                let request = resolve_font_request(theme, &run.style, fallback);
+                let mut directs: Vec<Option<&str>> = run
+                    .east_asian
+                    .iter()
+                    .map(|(_, face)| face.as_deref())
+                    .collect();
+                if directs.is_empty()
+                    || run
+                        .east_asian
+                        .iter()
+                        .map(|(range, _)| range.len())
+                        .sum::<usize>()
+                        < run.text.len()
+                {
+                    directs.push(None);
+                }
+                directs.dedup();
+                for direct in directs {
+                    if let Some(family) = east_asian_family(
+                        theme,
+                        direct,
+                        fallback,
+                        self.east_asian_script.as_deref(),
+                    ) {
+                        self.record(
+                            RequestedFontFace {
+                                family,
+                                ..request.clone()
+                            },
+                            &scripts,
+                        );
+                    }
+                }
+                self.record(request, &scripts);
             }
             if paragraph_marker(source.paragraph, &source.properties, &mut numbering).is_some()
                 && let Some(family) = bullet_font_request(theme, &source.properties)
@@ -1666,6 +1782,88 @@ fn live_run_languages(
         start = end;
     }
     out
+}
+
+/// The direct `a:ea` face over each live run, as byte ranges cut at the source
+/// run boundaries; empty where the live text no longer equals its one source
+/// paragraph.
+fn live_run_east_asian(
+    sources: &[&pptx_parse::TextParagraph],
+    live: &[&str],
+) -> Vec<Vec<(std::ops::Range<usize>, Option<String>)>> {
+    let [source] = sources else {
+        return vec![Vec::new(); live.len()];
+    };
+    if !same_text(live, &source.runs)
+        || source
+            .runs
+            .iter()
+            .all(|run| run.properties.east_asian_family.is_none())
+    {
+        return vec![Vec::new(); live.len()];
+    }
+    let mut out = Vec::with_capacity(live.len());
+    let mut index = 0;
+    let mut source_start = 0;
+    let mut start = 0;
+    for text in live {
+        let end = start + text.len();
+        let mut spans: Vec<(std::ops::Range<usize>, Option<String>)> = Vec::new();
+        while let Some(run) = source.runs.get(index) {
+            let source_end = source_start + run.text.len();
+            let from = source_start.max(start);
+            let to = source_end.min(end);
+            if from < to {
+                let face = &run.properties.east_asian_family;
+                match spans.last_mut() {
+                    Some((range, last)) if last == face => range.end = to - start,
+                    _ => spans.push((from - start..to - start, face.clone())),
+                }
+            }
+            if source_end <= end {
+                source_start = source_end;
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        out.push(spans);
+        start = end;
+    }
+    out
+}
+
+/// A run's text cut where its direct `a:ea` face changes, each piece with
+/// that face; the whole run with none when no face is written on it.
+fn east_asian_pieces(run: &ContentRun) -> Vec<(&str, Option<&str>)> {
+    let mut pieces = Vec::new();
+    let mut cursor = 0;
+    for (range, face) in &run.east_asian {
+        let (Some(_), Some(text)) = (range.start.checked_sub(cursor), run.text.get(range.clone()))
+        else {
+            continue;
+        };
+        if range.start > cursor {
+            pieces.push((&run.text[cursor..range.start], None));
+        }
+        pieces.push((text, face.as_deref()));
+        cursor = range.end;
+    }
+    if cursor < run.text.len() || pieces.is_empty() {
+        pieces.push((run.text.get(cursor..).unwrap_or(""), None));
+    }
+    pieces
+}
+
+fn whole_run_east_asian(
+    text: &str,
+    properties: &RunProperties,
+) -> Vec<(std::ops::Range<usize>, Option<String>)> {
+    properties
+        .east_asian_family
+        .clone()
+        .map(|face| vec![(0..text.len(), Some(face))])
+        .unwrap_or_default()
 }
 
 struct FontRequestWalker<'a, 'b> {
@@ -1876,19 +2074,30 @@ impl FontRequestWalker<'_, '_> {
                     part.part_path == *path && part.theme_part_path.as_deref() == theme_path
                 }) {
                     let default_font = resolve_theme_font_ref(Some(scope.theme), "+mn-lt");
+                    let east_asian = chart_east_asian_family(
+                        scope.theme,
+                        self.requests.east_asian_script.as_deref(),
+                    );
                     crate::chart::visit_chart_fonts(
                         &part.chart,
                         &default_font,
                         &mut |family, bold, italic, scripts| {
-                            self.requests.record(
-                                RequestedFontFace {
-                                    family: resolve_font_family(scope.theme, family),
-                                    bold,
-                                    italic,
-                                    scripts: Vec::new(),
-                                },
-                                scripts,
-                            );
+                            let request = RequestedFontFace {
+                                family: resolve_font_family(scope.theme, family),
+                                bold,
+                                italic,
+                                scripts: Vec::new(),
+                            };
+                            if let Some(family) = east_asian.clone() {
+                                self.requests.record(
+                                    RequestedFontFace {
+                                        family,
+                                        ..request.clone()
+                                    },
+                                    scripts,
+                                );
+                            }
+                            self.requests.record(request, scripts);
                         },
                     );
                 }
@@ -3238,7 +3447,7 @@ impl<'a> LayoutBuilder<'a> {
                 plan.rect(&columns, &rows),
                 Transform::default(),
                 space,
-                (0.0, 0.0),
+                [0.0; 4],
                 plan.content.clone(),
                 cell_cascade(plan.text, &plan.inherited),
             )?;
@@ -3361,7 +3570,7 @@ impl<'a> LayoutBuilder<'a> {
         rect: PxRect,
         transform: Transform,
         space: Space,
-        preset_inset: (f32, f32),
+        preset_inset: [f32; 4],
         content: TextContent,
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
@@ -3383,12 +3592,12 @@ impl<'a> LayoutBuilder<'a> {
         let top = cascade.inset_top().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let bottom = cascade.inset_bottom().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let [left, top, right, bottom] = flow.layout_insets([left, top, right, bottom]);
-        let (preset_x, preset_y) = preset_inset;
+        let [preset_l, preset_t, preset_r, preset_b] = flow.layout_insets(preset_inset);
         let content_rect = PxRect {
-            x: text_rect.x + emu_to_px(left) + preset_x,
-            y: text_rect.y + emu_to_px(top) + preset_y,
-            w: (text_rect.w - emu_to_px(left + right) - preset_x * 2.0).max(1.0),
-            h: (text_rect.h - emu_to_px(top + bottom) - preset_y * 2.0).max(1.0),
+            x: text_rect.x + emu_to_px(left) + preset_l,
+            y: text_rect.y + emu_to_px(top) + preset_t,
+            w: (text_rect.w - emu_to_px(left + right) - preset_l - preset_r).max(1.0),
+            h: (text_rect.h - emu_to_px(top + bottom) - preset_t - preset_b).max(1.0),
         };
         let mut scale = if content.refit_autofit {
             let steps = [
@@ -3802,7 +4011,7 @@ impl TextFlow {
         }
     }
 
-    fn layout_insets(self, [left, top, right, bottom]: [i64; 4]) -> [i64; 4] {
+    fn layout_insets<T: Copy>(self, [left, top, right, bottom]: [T; 4]) -> [T; 4] {
         match self {
             Self::Horizontal | Self::Stacked => [left, top, right, bottom],
             Self::Vert | Self::VertLeftToRight => [top, right, bottom, left],
@@ -4451,6 +4660,9 @@ struct ContentRun {
     /// Byte ranges of `text` with the `a:rPr/@lang` of the source text they come from;
     /// ranges overlap when an edited paragraph can no longer be mapped to its source runs.
     languages: Vec<(std::ops::Range<usize>, Option<String>)>,
+    /// Byte ranges of `text` with the `a:ea/@typeface` written on the source
+    /// run itself; empty where none is known.
+    east_asian: Vec<(std::ops::Range<usize>, Option<String>)>,
 }
 
 /// For each story paragraph without a source paragraph (new or split off), the nearest
@@ -4556,6 +4768,8 @@ fn content_from_story(
                         Vec::new()
                     }
                     .into_iter();
+                    let mut live_east_asian =
+                        live_run_east_asian(source_para.as_slice(), &live).into_iter();
                     let mut runs = Vec::with_capacity(paragraph.runs.len() + insertions.len());
                     let mut insertion_index = 0;
                     let mut offset = 0;
@@ -4575,6 +4789,10 @@ fn content_from_story(
                                 style: style_from_run_properties(
                                     &source_run.properties,
                                     Some(theme),
+                                ),
+                                east_asian: whole_run_east_asian(
+                                    &slide_number.to_string(),
+                                    &source_run.properties,
                                 ),
                             });
                             insertion_index += 1;
@@ -4598,6 +4816,7 @@ fn content_from_story(
                             languages,
                             text: replaced.unwrap_or_else(|| run.text.clone()),
                             style: run.style.clone(),
+                            east_asian: live_east_asian.next().unwrap_or_default(),
                         });
                     }
                     while insertion_index < insertions.len() {
@@ -4611,6 +4830,10 @@ fn content_from_story(
                             },
                             text,
                             style: style_from_run_properties(&source_run.properties, Some(theme)),
+                            east_asian: whole_run_east_asian(
+                                &slide_number.to_string(),
+                                &source_run.properties,
+                            ),
                         });
                         insertion_index += 1;
                     }
@@ -4678,6 +4901,10 @@ fn content_from_body(
                             languages: vec![(0..text.len(), run.properties.language.clone())],
                             text,
                             style: style_from_properties(&run.properties, theme),
+                            east_asian: whole_run_east_asian(
+                                &field_text(run, slide_number),
+                                &run.properties,
+                            ),
                         }
                     })
                     .collect(),
@@ -4842,37 +5069,40 @@ fn resolve_content(
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
-            let style = resolve_style(
-                renderer,
-                theme,
-                &run.style,
-                properties.default_run.as_ref(),
-                substitutions,
-            )?;
-            let start = story_offset;
-            story_offset = story_offset.saturating_add(utf16_len(&run.text));
-            let requested =
-                resolve_font_request(theme, &run.style, properties.default_run.as_ref()).family;
-            let drawn = ooxml_text::SymbolFont::named(&requested)
-                .and_then(|font| font.display_text(&run.text))
-                .map(|symbol| symbol.text);
-            let mut cased = Vec::new();
-            push_cased_runs(
-                &mut cased,
-                drawn.as_deref().unwrap_or(&run.text),
-                start,
-                language,
-                style,
-            );
-            if properties.rtl == Some(true) {
-                let mut directed = Vec::new();
-                for run in cased {
-                    split_by_direction(run, &mut directed);
+            for (text, direct_east_asian) in east_asian_pieces(run) {
+                let style = resolve_style(
+                    renderer,
+                    theme,
+                    &run.style,
+                    direct_east_asian,
+                    properties.default_run.as_ref(),
+                    substitutions,
+                )?;
+                let start = story_offset;
+                story_offset = story_offset.saturating_add(utf16_len(text));
+                let requested =
+                    resolve_font_request(theme, &run.style, properties.default_run.as_ref()).family;
+                let drawn = ooxml_text::SymbolFont::named(&requested)
+                    .and_then(|font| font.display_text(text))
+                    .map(|symbol| symbol.text);
+                let mut cased = Vec::new();
+                push_cased_runs(
+                    &mut cased,
+                    drawn.as_deref().unwrap_or(text),
+                    start,
+                    language,
+                    style,
+                );
+                if properties.rtl == Some(true) {
+                    let mut directed = Vec::new();
+                    for run in cased {
+                        split_by_direction(run, &mut directed);
+                    }
+                    cased = directed;
                 }
-                cased = directed;
-            }
-            for run in cased {
-                renderer.split_by_coverage(run, &mut runs);
+                for run in cased {
+                    renderer.split_by_coverage(run, &mut runs);
+                }
             }
         }
         if runs.is_empty() {
@@ -4886,6 +5116,7 @@ fn resolve_content(
                     renderer,
                     theme,
                     &end_style,
+                    None,
                     properties.default_run.as_ref(),
                     substitutions,
                 )?,
@@ -5046,6 +5277,69 @@ pub struct RequestedFontFace {
     pub scripts: Vec<String>,
 }
 
+/// The theme script whose supplemental font PowerPoint uses for East Asian
+/// text in `language`.
+fn theme_script_for_language(language: &str) -> Option<&'static str> {
+    match han_script_for_language(language)? {
+        "cjk-tc" => Some("Hant"),
+        "cjk-jp" => Some("Jpan"),
+        "cjk-kr" => Some("Hang"),
+        _ => Some("Hans"),
+    }
+}
+
+/// The family a run's East Asian text is drawn in: its cascaded `a:ea`
+/// typeface, a theme reference resolved for the run's language or else the
+/// renderer's default script.
+fn east_asian_family(
+    theme: &Theme,
+    direct: Option<&str>,
+    fallback: Option<&RunProperties>,
+    default_script: Option<&str>,
+) -> Option<String> {
+    let reference = direct.or_else(|| fallback?.east_asian_family.as_deref())?;
+    let script = fallback
+        .and_then(|properties| properties.language.as_deref())
+        .and_then(theme_script_for_language)
+        .or(default_script);
+    resolve_theme_east_asian_font(Some(theme), reference, script)
+        .filter(|family| family.len() <= 256)
+}
+
+/// Characters PowerPoint draws in a run's East Asian face: CJK ideographs,
+/// kana, hangul, CJK symbols and full-width forms. Punctuation East Asian text
+/// shares with Latin (curly quotes, the middle dot) stays in the Latin face,
+/// which is what PowerPoint's export shows.
+fn is_east_asian(character: char) -> bool {
+    matches!(character as u32,
+        0x1100..=0x11FF
+        | 0x2E80..=0x2FDF
+        | 0x3000..=0x303F
+        | 0x3040..=0x30FF
+        | 0x3100..=0x318F
+        | 0x31A0..=0x31FF
+        | 0x3200..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA960..=0xA97F
+        | 0xAC00..=0xD7FF
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFFEF
+        | 0x2_0000..=0x3_FFFF)
+}
+
+/// Full-width forms of ASCII punctuation. PowerPoint draws them in the Latin
+/// face unless the run's `lang` is East Asian: its export of a deck with no
+/// `lang` shows `，` and `（` in the Latin face's fallback, centred in the em.
+fn is_full_width_symbol(character: char) -> bool {
+    matches!(character as u32,
+        0xFF01..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF60)
+}
+
+fn drawn_in_east_asian(character: char, east_asian_language: bool) -> bool {
+    is_east_asian(character) && (east_asian_language || !is_full_width_symbol(character))
+}
+
 fn resolve_font_request(
     theme: &Theme,
     direct: &TextStyle,
@@ -5144,6 +5438,7 @@ fn resolve_style(
     renderer: &SlideRenderer,
     theme: &Theme,
     direct: &TextStyle,
+    direct_east_asian: Option<&str>,
     fallback: Option<&RunProperties>,
     substitutions: &mut SubstitutionLog,
 ) -> Result<ResolvedStyle, RenderError> {
@@ -5153,7 +5448,23 @@ fn resolve_style(
         italic,
         ..
     } = resolve_font_request(theme, direct, fallback);
-    let face = renderer.resolve_face(&family, bold, italic, substitutions)?;
+    let mut face = renderer.resolve_face(&family, bold, italic, substitutions)?;
+    let east_asian = east_asian_family(
+        theme,
+        direct_east_asian,
+        fallback,
+        renderer.east_asian_script.as_deref(),
+    );
+    attach_east_asian_face(
+        renderer,
+        &mut face,
+        east_asian,
+        (&family, bold, italic),
+        substitutions,
+    );
+    face.east_asian_language = fallback
+        .and_then(|properties| properties.language.as_deref())
+        .is_some_and(|language| han_script_for_language(language).is_some());
     let color = direct
         .color
         .as_deref()
@@ -5289,6 +5600,34 @@ fn run_features(separate: bool, kerned: bool) -> &'static [ShapeFeature] {
     }
 }
 
+/// Gives `face` the registered `east_asian` face, logging the family as
+/// substituted by `face` when none is registered.
+fn attach_east_asian_face(
+    renderer: &SlideRenderer,
+    face: &mut FontFace,
+    east_asian: Option<String>,
+    (family, bold, italic): (&str, bool, bool),
+    substitutions: &mut SubstitutionLog,
+) {
+    let Some(east_asian) =
+        east_asian.filter(|east_asian| normalize_family(east_asian) != normalize_family(family))
+    else {
+        return;
+    };
+    face.east_asian = renderer
+        .registered_face(&east_asian, bold, italic)
+        .map(Box::new);
+    if face.east_asian.is_none() {
+        substitutions.record(&east_asian, &normalize_family(&east_asian), &face.family);
+    }
+}
+
+/// Chart text carries no `a:ea` of its own here, so its East Asian characters
+/// take the theme's minor East Asian font, as PowerPoint draws them.
+fn chart_east_asian_family(theme: &Theme, default_script: Option<&str>) -> Option<String> {
+    east_asian_family(theme, Some("+mn-ea"), None, default_script)
+}
+
 /// One shaped line of chart text, in the family, weight, slant and pixel size
 /// the plot geometry asked for.
 fn chart_text_primitive(
@@ -5304,7 +5643,15 @@ fn chart_text_primitive(
         italic,
         ..
     } = chart_font_request(theme, &text.font);
-    let face = renderer.resolve_face(&family, bold, italic, substitutions)?;
+    let mut face = renderer.resolve_face(&family, bold, italic, substitutions)?;
+    let east_asian = chart_east_asian_family(theme, renderer.east_asian_script.as_deref());
+    attach_east_asian_face(
+        renderer,
+        &mut face,
+        east_asian,
+        (&family, bold, italic),
+        substitutions,
+    );
     let size_px = safe_geometry(text.font.size_px as f32).clamp(1.0, 4_096.0);
     let tracking = safe_geometry(text.font.letter_spacing_px as f32);
     let browser_metrics = face.line.filter(|_| face.id.to_u32() == BROWSER_FONT_ID);
@@ -5680,6 +6027,8 @@ fn key_style(key: &mut Vec<u8>, style: &ResolvedStyle) {
                 widths,
                 line,
                 line_id,
+                east_asian,
+                east_asian_language,
             },
         family,
         font_size_pt,
@@ -5696,10 +6045,17 @@ fn key_style(key: &mut Vec<u8>, style: &ResolvedStyle) {
     } = style;
     key_u32(key, id.to_u32());
     key_u32(key, line_id.to_u32());
+    key_u32(
+        key,
+        east_asian
+            .as_ref()
+            .map_or(u32::MAX, |face| face.id.to_u32()),
+    );
     key_str(key, face_family);
     key_str(key, requested_family);
     key.push(u8::from(widths.is_some()));
     key.push(u8::from(line.is_some()));
+    key.push(u8::from(*east_asian_language));
     key_str(key, family);
     key_f32(key, *font_size_pt);
     key_f32(key, *line_font_size_pt);
@@ -6277,7 +6633,11 @@ fn shape_paragraph(
         .iter()
         .map(|run| run.text.as_str())
         .collect::<String>();
-    let breaks = presentation_break_opportunities(&full_text)
+    let east_asian = paragraph
+        .runs
+        .iter()
+        .any(|run| run.style.face.east_asian_language);
+    let breaks = presentation_break_opportunities_with(&full_text, east_asian)
         .into_iter()
         .map(|value| (value.byte_index, value.mandatory))
         .collect::<HashMap<_, _>>();
@@ -8084,39 +8444,87 @@ fn image_dpi(bytes: &[u8]) -> Option<f32> {
     None
 }
 
-/// The rectangle a preset holds its text in. Most presets use the whole frame,
-/// but a rounded box and an ellipse inset theirs so the text clears the curve —
-/// the `a:rect` each preset declares, for the two the corpus writes text into.
-fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> (f32, f32) {
+/// The rectangle a preset holds its text in. Most presets use the whole frame;
+/// the ones below declare a smaller `a:rect` in ECMA-376 `presetShapeDefinitions`
+/// (a rounded box and an ellipse clear their curve, a chevron keeps its text in
+/// the band between its notches), and PowerPoint wraps the text to that rect.
+/// Returned as `[left, top, right, bottom]` insets from the frame, in px.
+fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> [f32; 4] {
     let Some(ShapeNode::Shape(shape)) = shape else {
-        return (0.0, 0.0);
+        return [0.0; 4];
     };
-    preset_text_inset(
-        &shape.geometry,
-        shape.adjust_values.get("adj").copied(),
-        rect.w,
-        rect.h,
-    )
-    .unwrap_or((0.0, 0.0))
+    preset_text_inset(&shape.geometry, &shape.adjust_values, rect.w, rect.h).unwrap_or([0.0; 4])
 }
 
 fn preset_text_inset(
     geometry: &str,
-    adjust: Option<f64>,
+    adjust: &BTreeMap<String, f64>,
     width: f32,
     height: f32,
-) -> Option<(f32, f32)> {
+) -> Option<[f32; 4]> {
     const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let (w, h) = (width, height);
+    let ss = w.min(h);
+    if ss <= 0.0 {
+        return None;
+    }
+    let adj = |name: &str, default: f32, max: f32| {
+        (adjust
+            .get(name)
+            .map(|value| *value as f32)
+            .unwrap_or(default))
+        .clamp(0.0, max)
+    };
+    let width_max = 100_000.0 * w / ss;
     match geometry {
         "roundRect" | "round1Rect" | "round2SameRect" | "round2DiagRect" => {
-            let adjust = adjust.unwrap_or(16_667.0).clamp(0.0, 50_000.0) as f32 / 100_000.0;
-            let inset = width.min(height) * adjust * (1.0 - DIAGONAL);
-            Some((inset, inset))
+            let a = adj("adj", 16_667.0, 50_000.0) / 100_000.0;
+            let inset = ss * a * (1.0 - DIAGONAL);
+            Some([inset; 4])
         }
-        "ellipse" => Some((
-            width * (1.0 - DIAGONAL) / 2.0,
-            height * (1.0 - DIAGONAL) / 2.0,
-        )),
+        "ellipse" => {
+            let (x, y) = (w * (1.0 - DIAGONAL) / 2.0, h * (1.0 - DIAGONAL) / 2.0);
+            Some([x, y, x, y])
+        }
+        "chevron" => {
+            let x1 = ss * adj("adj", 50_000.0, width_max) / 100_000.0;
+            let x2 = w - x1;
+            if x2 > x1 {
+                Some([x1, 0.0, w - x2, 0.0])
+            } else {
+                Some([0.0; 4])
+            }
+        }
+        "homePlate" => {
+            let x1 = w - ss * adj("adj", 50_000.0, width_max) / 100_000.0;
+            Some([0.0, 0.0, w - (x1 + w) / 2.0, 0.0])
+        }
+        "rightArrow" | "leftArrow" => {
+            let a1 = adj("adj1", 50_000.0, 100_000.0);
+            let head = ss * adj("adj2", 50_000.0, width_max) / 100_000.0;
+            let half = h / 2.0;
+            let y1 = half - h * a1 / 200_000.0;
+            let into_head = if half > 0.0 { y1 * head / half } else { 0.0 };
+            let shaft_end = (w - head + into_head).min(w);
+            if geometry == "rightArrow" {
+                Some([0.0, y1, w - shaft_end, y1])
+            } else {
+                Some([(head - into_head).max(0.0), y1, 0.0, y1])
+            }
+        }
+        "triangle" => {
+            let a = adj("adj", 50_000.0, 100_000.0);
+            let x1 = w * a / 200_000.0;
+            let x2 = w * (a + 100_000.0) / 200_000.0;
+            Some([x1, h / 2.0, w - x2, 0.0])
+        }
+        "diamond" => Some([w / 4.0, h / 4.0, w / 4.0, h / 4.0]),
+        "parallelogram" => {
+            let a = adj("adj", 25_000.0, width_max);
+            let q2 = (1.0 + 5.0 * a / width_max) / 12.0;
+            let (x, y) = (q2 * w, q2 * h);
+            Some([x, y, x, y])
+        }
         _ => None,
     }
 }
@@ -9893,13 +10301,49 @@ mod tests {
             w: 400.0,
             h: 200.0,
         };
-        assert_eq!(preset_text_inset("rect", None, frame.w, frame.h), None);
-        let (x, y) = preset_text_inset("roundRect", None, frame.w, frame.h).unwrap();
+        let none = BTreeMap::new();
+        assert_eq!(preset_text_inset("rect", &none, frame.w, frame.h), None);
+        let [x, y, ..] = preset_text_inset("roundRect", &none, frame.w, frame.h).unwrap();
         assert!((x - 9.76).abs() < 0.05, "{x}");
         assert!((x - y).abs() < 1e-3);
-        let (x, y) = preset_text_inset("ellipse", None, frame.w, frame.h).unwrap();
+        let [x, y, ..] = preset_text_inset("ellipse", &none, frame.w, frame.h).unwrap();
         assert!((x - 58.58).abs() < 0.05, "{x}");
         assert!((y - 29.29).abs() < 0.05, "{y}");
+    }
+
+    #[test]
+    fn a_chevron_keeps_its_text_between_the_notches() {
+        let none = BTreeMap::new();
+        let [l, t, r, b] = preset_text_inset("chevron", &none, 120.0, 80.0).unwrap();
+        assert_eq!([l, t, r, b], [40.0, 0.0, 40.0, 0.0]);
+        let wide = BTreeMap::from([("adj".to_owned(), 100_000.0)]);
+        assert_eq!(
+            preset_text_inset("chevron", &wide, 120.0, 80.0),
+            Some([0.0; 4])
+        );
+        let [_, _, r, _] = preset_text_inset("homePlate", &none, 120.0, 80.0).unwrap();
+        assert!((r - 20.0).abs() < 1e-4, "{r}");
+    }
+
+    #[test]
+    fn an_east_asian_face_written_on_a_run_is_requested() {
+        let mut source = pptx_parse::parse_pptx(FIXTURE).unwrap();
+        let part = "ppt/slides/slide1.xml";
+        let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="4343" name="Direct ea"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"><a:ea typeface="Direct EA Face"/></a:rPr><a:t>直接</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t>继承</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let xml = std::str::from_utf8(source.part_bytes(part).unwrap())
+            .unwrap()
+            .replace("</p:spTree>", &format!("{shape}</p:spTree>"));
+        assert!(source.replace_part(part, xml.into_bytes()));
+        let bytes = pptx_parse::write_pptx(&source).unwrap();
+        let session = DeckSession::open(&bytes, 291).unwrap();
+        let scope = session.slide_scope(0).unwrap();
+        let faces = renderer()
+            .requested_font_faces(session.package(), std::slice::from_ref(&scope))
+            .unwrap();
+        assert!(
+            faces.iter().any(|(family, ..)| family == "Direct EA Face"),
+            "{faces:?}"
+        );
     }
 
     #[test]
@@ -15223,6 +15667,7 @@ mod tests {
                 &renderer,
                 &theme,
                 style,
+                None,
                 Some(&fallback),
                 &mut SubstitutionLog::default(),
             )
