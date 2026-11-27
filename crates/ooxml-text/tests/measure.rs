@@ -1744,8 +1744,8 @@ fn pinned_line_rules_do_not_snap() {
         at_least_content_wins["lines"][0]["lineHeight"]
             .as_f64()
             .unwrap(),
-        LH,
-        "content-winning atLeast keeps its natural height",
+        24.0,
+        "content-winning atLeast snaps to the grid (Word 16.114, before the minimum applies)",
     );
 }
 
@@ -3562,8 +3562,11 @@ fn grid_active_section_snaps_line_height_up() {
         24.0,
         "snapped totalHeight",
     );
-    // Ascent/descent stay put; the snap slack lands below the descent.
-    approx(v["lines"][0]["ascent"].as_f64().unwrap(), ASC, "ascent");
+    approx(
+        v["lines"][0]["ascent"].as_f64().unwrap(),
+        ASC + (24.0 - LH) / 2.0,
+        "ascent",
+    );
     approx(v["lines"][0]["descent"].as_f64().unwrap(), DESC, "descent");
 }
 
@@ -3633,26 +3636,39 @@ fn grid_does_not_snap_an_exact_rule() {
     );
 }
 
-/// An `atLeast` floor is author-set, so the grid never touches it either.
-#[test]
-fn grid_does_not_snap_an_at_least_rule() {
-    let v = measure_with(
+fn grid_line_height(font_size: f64, spacing: serde_json::Value) -> f64 {
+    measure_with(
         json!({
             "kind": "paragraph",
-            "runs": [{ "kind": "text", "text": "0" }],
-            "attrs": {
-                "docGridPitchPx": 24.0,
-                "spacing": { "line": 30.0, "lineRule": "atLeast" }
-            }
+            "runs": [{ "kind": "text", "text": "0", "fontSize": font_size }],
+            "attrs": { "docGridPitchPx": 24.0, "spacing": spacing }
         }),
         200.0,
     )
-    .unwrap();
-    approx(
-        v["lines"][0]["lineHeight"].as_f64().unwrap(),
-        30.0,
-        "atLeast lineHeight",
-    );
+    .unwrap()["lines"][0]["lineHeight"]
+        .as_f64()
+        .unwrap()
+}
+
+#[test]
+fn grid_multiple_never_undercuts_the_content_rows() {
+    for (size, line, rows) in [(12.0, 0.8, 1.0), (24.0, 1.5, 2.0), (24.0, 2.5, 2.5)] {
+        let spacing = json!({ "line": line, "lineUnit": "multiplier" });
+        approx(grid_line_height(size, spacing), 24.0 * rows, "rows");
+    }
+}
+
+#[test]
+fn grid_snaps_an_at_least_rule_before_its_floor() {
+    for (size, line, height) in [
+        (12.0, 10.0, 24.0),
+        (12.0, 30.0, 30.0),
+        (24.0, 30.0, 48.0),
+        (12.0, 0.0, LH),
+    ] {
+        let spacing = json!({ "line": line, "lineRule": "atLeast" });
+        approx(grid_line_height(size, spacing), height, "atLeast");
+    }
 }
 
 /// A `default`-type grid never reaches measurement (the host passes no
@@ -4063,4 +4079,22 @@ fn field_line_metrics_follow_the_east_asian_face_for_east_asian_results() {
     assert_eq!(line_height("日本", "base"), line_height("日本", "base"));
     assert_ne!(line_height("日本", "alt"), line_height("日本", "base"));
     assert_eq!(line_height("12", "alt"), line_height("12", "base"));
+}
+
+#[test]
+fn grid_snaps_an_empty_paragraph_after_its_floor() {
+    let input = json!({
+        "block": { "kind": "paragraph", "runs": [], "attrs": { "docGridPitchPx": 18.0 } },
+        "maxWidth": 200.0,
+        "fontChains": { "liberation sans|0|0": [0] },
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" },
+        "compat": { "noLeading": true }
+    });
+    let out = measure_paragraph_json(&store(), &input.to_string()).unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    approx(
+        v["lines"][0]["lineHeight"].as_f64().unwrap(),
+        36.0,
+        "two grid rows",
+    );
 }

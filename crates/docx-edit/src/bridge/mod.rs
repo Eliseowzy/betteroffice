@@ -6116,12 +6116,12 @@ fn lower_paragraph_tabs(values: &BTreeMap<String, Any>, result: &mut ParagraphAt
     }
 }
 
-fn paragraph_default_font_size(values: &BTreeMap<String, Any>) -> f64 {
+fn paragraph_default_font_size(values: &BTreeMap<String, Any>, env: &RenderEnv) -> f64 {
     values
         .get("defaultTextFormatting")
         .and_then(any_map)
         .and_then(|defaults| map_number(defaults, "fontSize"))
-        .map_or(10.0, font_size_pt)
+        .map_or(env.doc_default_font_size.unwrap_or(10.0), font_size_pt)
 }
 
 fn lower_paragraph_defaults(
@@ -6129,7 +6129,8 @@ fn lower_paragraph_defaults(
     result: &mut ParagraphAttrs,
     env: &RenderEnv,
 ) {
-    result.default_font_size = Some(paragraph_default_font_size(values));
+    result.default_font_size = Some(paragraph_default_font_size(values, env));
+    result.run_font_size = env.chain_font_size(paragraph_style_id(values).as_deref());
     let Some(Any::Map(defaults)) = values.get("defaultTextFormatting") else {
         return;
     };
@@ -6150,7 +6151,7 @@ fn paragraph_chain_size(env: &RenderEnv, values: &BTreeMap<String, Any>) -> Opti
     if let Some(size) = env.chain_font_size(paragraph_style_id(values).as_deref()) {
         return Some(size);
     }
-    Some(paragraph_default_font_size(values))
+    Some(paragraph_default_font_size(values, env))
 }
 
 fn paragraph_run_defaults(

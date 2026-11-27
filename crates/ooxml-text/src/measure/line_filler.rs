@@ -79,6 +79,8 @@ pub(super) struct FillParams<'a> {
     /// The paragraph mark's own face and size, used for a line that ends up
     /// carrying no font-bearing run. `None` falls back to a synthetic box.
     pub mark_font: Option<(FontId, f32)>,
+    /// Style-level font of the paragraph's runs; sizes an image-only line.
+    pub run_font: Option<(FontId, f32)>,
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
     pub tabs: &'a [TabStopIn],
@@ -341,14 +343,17 @@ pub(super) fn empty_paragraph_extent(
     let size_px = pt_to_px(size_pt);
     let content = wm::single_line_box(metrics, size_px, &to_flags(compat));
     let rule = rule_from_spacing(spacing);
-    // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
-    // only automatically-determined heights do.
-    let auto_rule = matches!(rule, wm::LineSpacingRule::Auto { .. });
-    let content = match snap_pitch_px.filter(|_| auto_rule) {
-        Some(pitch) => wm::snap_line_box(content, pitch),
-        None => content,
+    let ruled = match snap_pitch_px.filter(|_| wm::rule_snaps_to_grid(&rule)) {
+        Some(pitch) => {
+            let floor = size_px * WORD_SINGLE_LINE_FLOOR;
+            let floored = wm::LineBox {
+                leading: content.leading + (floor - content.height()).max(0.0),
+                ..content
+            };
+            wm::apply_grid_spacing_rule(floored, &rule, pitch)
+        }
+        None => wm::apply_spacing_rule(content, &rule),
     };
-    let ruled = wm::apply_spacing_rule(content, &rule);
     let mut line_height = ruled.height();
     if floor_applies(&rule) {
         line_height = line_height.max(size_px * WORD_SINGLE_LINE_FLOOR);
@@ -812,7 +817,7 @@ impl Filler<'_> {
         if self.p.snap_pitch_px.is_none() {
             return false;
         }
-        if !matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
+        if !wm::rule_snaps_to_grid(&self.rule) {
             return false;
         }
         self.cur.contributions.iter().all(|part| {
@@ -824,12 +829,10 @@ impl Filler<'_> {
         })
     }
 
-    /// Round the content box up to a whole number of grid rows, before the
-    /// spacing rule scales it.
-    fn snap_content_box(&self, content: wm::LineBox) -> wm::LineBox {
+    fn ruled_box(&self, content: wm::LineBox) -> wm::LineBox {
         match (self.p.snap_pitch_px, self.line_may_snap()) {
-            (Some(pitch), true) => wm::snap_line_box(content, pitch),
-            _ => content,
+            (Some(pitch), true) => wm::apply_grid_spacing_rule(content, &self.rule, pitch),
+            _ => wm::apply_spacing_rule(content, &self.rule),
         }
     }
 
@@ -925,20 +928,17 @@ impl Filler<'_> {
             },
             None => self.markless_box(size_px),
         };
-        let content = self.snap_content_box(content);
-        let ruled = wm::apply_spacing_rule(content, &self.rule);
+        let ruled = self.ruled_box(content);
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
         let text_line_height = ruled.height();
         let mut line_height = text_line_height;
 
-        // An image dictates the whole box, so it buffers from the content
-        // descent and reports that as the row descent; the spacing rule no
-        // longer describes this line.
         if self.cur.max_image_height_px > line_height {
             let image_h = self.cur.max_image_height_px;
             let buffer = content.descent;
             descent = buffer;
+            let mut centred = true;
             if self.cur.head_run == self.cur.tail_run
                 && matches!(
                     self.p.prepared.get(self.cur.head_run as usize),
@@ -947,12 +947,23 @@ impl Filler<'_> {
             {
                 line_height = image_h + buffer * 2.0;
                 ascent = image_h + buffer;
+                centred = false;
             } else if self.cur.max_font.is_none() {
-                // Word's box for an inline image alone on its line is the
-                // image: the paragraph mark buys no descent under it, only the
-                // room a multiple (`auto`) rule adds to the mark's line, below.
                 let added = if matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
-                    (text_line_height - content.height()).max(0.0)
+                    let line_box = self
+                        .p
+                        .run_font
+                        .and_then(|(font, size_pt)| {
+                            let metrics = self.p.store.metrics(font).ok()?;
+                            Some(wm::single_line_box(
+                                metrics,
+                                pt_to_px(size_pt),
+                                &self.compat,
+                            ))
+                        })
+                        .unwrap_or(content);
+                    (self.ruled_box(line_box).height() - self.snap_line_height(line_box.height()))
+                        .max(0.0)
                 } else {
                     0.0
                 };
@@ -963,11 +974,11 @@ impl Filler<'_> {
                 line_height = image_h + buffer;
                 ascent = image_h;
             }
-            // The grid snaps the final box of an `auto`-ruled line,
-            // whatever grew it (`line_may_snap` still gates pinned rules
-            // out). Ascent/descent stay put so the extra lands below the
-            // descent.
-            line_height = self.snap_line_height(line_height);
+            let snapped = self.snap_line_height(line_height);
+            if centred {
+                ascent += (snapped - line_height) / 2.0;
+            }
+            line_height = snapped;
         }
 
         self.clear_full_width_bands(line_height);
@@ -1660,6 +1671,7 @@ mod tests {
             first_line_width: width,
             default_font_size_pt: 12.0,
             mark_font: None,
+            run_font: None,
             compat: &compat,
             tabs: &[],
             default_tab_twips: tabs::DEFAULT_TAB_INTERVAL_TWIPS,

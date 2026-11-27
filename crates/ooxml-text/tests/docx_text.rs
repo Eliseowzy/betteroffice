@@ -1436,15 +1436,16 @@ fn a_row_boundary_is_not_pushed_over_by_float_error() {
 }
 
 #[test]
-fn a_grid_grown_box_keeps_ascent_and_descent() {
+fn a_grid_grown_box_centres_the_text_in_its_rows() {
     let content = LineBox {
         ascent: 20.0,
         descent: 5.0,
         leading: 0.0,
     };
     let snapped = snap_line_box(content, 40.0);
-    assert_eq!(snapped.ascent, content.ascent);
+    assert_eq!(snapped.ascent, 27.5, "half the 15px fill goes above");
     assert_eq!(snapped.descent, content.descent);
+    assert_eq!(snapped.leading, 7.5, "and half below");
     assert_eq!(snapped.height(), 40.0);
     let two_rows = snap_line_box(
         LineBox {
@@ -1454,7 +1455,8 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
         },
         40.0,
     );
-    assert_eq!(two_rows.ascent, 36.0);
+    assert_eq!(two_rows.ascent, 53.5);
     assert_eq!(two_rows.descent, 9.0);
+    assert_eq!(two_rows.leading, 17.5);
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
 }

@@ -467,6 +467,9 @@ pub struct AttrsIn {
     /// Points.
     #[serde(default)]
     pub default_font_size: Option<f32>,
+    /// Points; the style chain's size for an unsized run.
+    #[serde(default)]
+    pub run_font_size: Option<f32>,
     #[serde(default)]
     pub default_font_family: Option<String>,
     /// The "trailing empty paragraph after a table" zero-height anchor.

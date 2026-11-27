@@ -482,6 +482,13 @@ pub fn measure_paragraph_typed(
         })
         .map(|font| (font, mark_size_pt));
 
+    let run_font = mark_font.map(|(font, _)| {
+        (
+            font,
+            attrs.and_then(|a| a.run_font_size).unwrap_or(mark_size_pt),
+        )
+    });
+
     let body_width = (request.max_width - insets.left - insets.right).max(1.0);
     let marker_advance = insets
         .inline_list_marker
@@ -500,6 +507,7 @@ pub fn measure_paragraph_typed(
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
+        run_font,
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
         default_tab_twips: tabs::default_interval_twips(

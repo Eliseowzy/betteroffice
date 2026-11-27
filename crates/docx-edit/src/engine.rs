@@ -3523,7 +3523,7 @@ fn resident_walk_plain(
     blocks: &(impl BlockSource + ?Sized),
     any_block: bool,
     (paragraph_merge, paragraph_split): (bool, bool),
-    (previous_spacing, line_px): (&[BlockSpacing], Option<f64>),
+    (previous_spacing, line_px, grid_pitch): (&[BlockSpacing], Option<f64>, Option<f64>),
     (previous, previous_fingerprints, previous_dependencies, take): (
         &mut [MeasuredBlock],
         &[Fingerprint],
@@ -3666,6 +3666,9 @@ fn resident_walk_plain(
             return Err(identity());
         }
         let mut next_retained_block = next_block.clone();
+        if grid_pitch.is_some() {
+            resolve_doc_grid_pitch(&mut next_retained_block, grid_pitch);
+        }
         suppress_contextual_spacing(blocks, block_index, &mut next_retained_block);
         if spacing_clean && next_retained_block == *previous_block {
             dependencies.push(
@@ -3722,7 +3725,7 @@ fn resident_walk(
     blocks: &(impl BlockSource + ?Sized),
     any_block: bool,
     paragraph_merge: bool,
-    (previous_spacing, line_px): (&[BlockSpacing], Option<f64>),
+    (previous_spacing, line_px, grid_pitch): (&[BlockSpacing], Option<f64>, Option<f64>),
     (previous, previous_fingerprints, previous_dependencies, certificates, take): (
         &mut [MeasuredBlock],
         &[Fingerprint],
@@ -3862,6 +3865,9 @@ fn resident_walk(
             return Err(identity());
         }
         let mut next_retained_block = next_block.clone();
+        if grid_pitch.is_some() {
+            resolve_doc_grid_pitch(&mut next_retained_block, grid_pitch);
+        }
         suppress_contextual_spacing(blocks, block_index, &mut next_retained_block);
         if spacing_clean && next_retained_block == *previous_block {
             dependencies.push(
@@ -10422,6 +10428,12 @@ impl EngineSession {
             .as_ref()
             .and_then(|state| state.fast_path.as_ref())
             .map(|fast| fast.regions.paragraph_spacing_line_px(0));
+        let grid_pitch = self
+            .regions
+            .borrow()
+            .as_ref()
+            .and_then(|state| state.fast_path.as_ref())
+            .and_then(|fast| fast.regions.doc_grid_snap_pitch_px(0));
         let mut pagination = self.pagination.borrow_mut();
         let pagination = &mut *pagination;
         let previous = pagination
@@ -10455,7 +10467,7 @@ impl EngineSession {
                 blocks,
                 any_block,
                 paragraph_merge,
-                (&pagination.measured_spacing, line_px),
+                (&pagination.measured_spacing, line_px, grid_pitch),
                 (
                     &mut previous.measured,
                     previous_fingerprints,
@@ -10477,7 +10489,7 @@ impl EngineSession {
                 blocks,
                 any_block,
                 (paragraph_merge, paragraph_split),
-                (&pagination.measured_spacing, line_px),
+                (&pagination.measured_spacing, line_px, grid_pitch),
                 (
                     &mut previous.measured,
                     previous_fingerprints,

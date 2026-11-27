@@ -43,6 +43,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             list_marker_revision: _,
             default_tab_stop_twips: _,
             default_font_size: _,
+            run_font_size: _,
             default_font_family: _,
             suppress_empty_paragraph_height: _,
             snap_to_grid: _,
@@ -87,10 +88,12 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
 
     let mut bottom = line.descent;
     for run in block.runs.get(line.head_run..=line.tail_run)? {
-        let (fmt, tab) = match run {
-            Run::Text(run) if run.inline_sdt_widget.is_none() => (&run.fmt, None),
-            Run::Field(run) => (&run.fmt, None),
-            Run::Tab(run) if run.leader_glyphs.is_none() => (&run.fmt, Some(run)),
+        let (fmt, tab, text) = match run {
+            Run::Text(run) if run.inline_sdt_widget.is_none() => {
+                (&run.fmt, None, Some(run.text.as_str()))
+            }
+            Run::Field(run) => (&run.fmt, None, None),
+            Run::Tab(run) if run.leader_glyphs.is_none() => (&run.fmt, Some(run), Some("")),
             Run::LineBreak(_) => continue,
             _ => return None,
         };
@@ -149,7 +152,17 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             return None;
         }
         let painted_size = font_size.unwrap_or(11.0);
-        if font_size_cs.is_some_and(|size| size != painted_size) {
+        let sizes_complex_script = text.is_none_or(|text| {
+            ooxml_text::font_slot_use(
+                text,
+                fmt.complex_script == Some(true),
+                fmt.font_slots
+                    .as_ref()
+                    .and_then(|slots| slots.hint.as_deref()),
+            )
+            .complex_script
+        });
+        if sizes_complex_script && font_size_cs.is_some_and(|size| size != painted_size) {
             return None;
         }
         let font_px = painted_size * 96.0 / 72.0;

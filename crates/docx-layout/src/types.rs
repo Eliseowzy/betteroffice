@@ -703,6 +703,8 @@ pub struct ParagraphAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_font_size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_font_family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_empty_paragraph_height: Option<bool>,

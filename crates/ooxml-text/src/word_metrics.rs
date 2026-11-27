@@ -428,15 +428,57 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
 /// `auto` multiple scales the filled grid pitch — Word renders a 1.5-spaced
 /// line on a one-row grid at 1.5 rows, not two.
 pub fn snap_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
-    let height = content.height();
-    let snapped = snap_line_height(height, grid_pitch_px);
-    if snapped <= height {
+    let snapped = snap_line_height(content.height(), grid_pitch_px);
+    centre_in(content, snapped)
+}
+
+fn centre_in(content: LineBox, height: f32) -> LineBox {
+    let half = (height - content.height()) / 2.0;
+    if !half.is_finite() || half <= 0.0 {
         return content;
     }
     LineBox {
-        ascent: content.ascent,
+        ascent: content.ascent + half,
         descent: content.descent,
-        leading: content.leading + (snapped - height),
+        leading: content.leading + half,
+    }
+}
+
+pub fn apply_grid_spacing_rule(
+    content: LineBox,
+    rule: &LineSpacingRule,
+    grid_pitch_px: f32,
+) -> LineBox {
+    if !grid_pitch_px.is_finite() || grid_pitch_px <= 0.0 {
+        return apply_spacing_rule(content, rule);
+    }
+    match *rule {
+        LineSpacingRule::Auto { line_240ths } => {
+            let rows = snap_line_height(content.height(), grid_pitch_px);
+            let multiple = grid_pitch_px * line_240ths as f32 / 240.0;
+            centre_in(content, rows.max(multiple))
+        }
+        LineSpacingRule::AtLeast { px } if px > 0.0 => {
+            let snapped = snap_line_box(content, grid_pitch_px);
+            if snapped.height() >= px {
+                return snapped;
+            }
+            let below = snapped.descent + snapped.leading;
+            LineBox {
+                ascent: px - below,
+                descent: below,
+                leading: 0.0,
+            }
+        }
+        _ => apply_spacing_rule(content, rule),
+    }
+}
+
+pub fn rule_snaps_to_grid(rule: &LineSpacingRule) -> bool {
+    match *rule {
+        LineSpacingRule::Auto { .. } => true,
+        LineSpacingRule::AtLeast { px } => px > 0.0,
+        LineSpacingRule::Exact { .. } => false,
     }
 }
 
@@ -685,15 +727,14 @@ mod tests {
         };
         let snapped = snap_line_box(content, row);
         assert!((snapped.height() - row).abs() < 1e-3);
-        assert_eq!(snapped.ascent, content.ascent);
+        let half = (row - content.height()) / 2.0;
+        assert_eq!(snapped.ascent, content.ascent + half);
         assert_eq!(snapped.descent, content.descent);
-        assert_eq!(snapped.leading, content.leading + (row - content.height()));
+        assert_eq!(snapped.leading, content.leading + half);
         let ruled = apply_spacing_rule(snapped, &LineSpacingRule::Auto { line_240ths: 360 });
         assert!((ruled.height() - 1.5 * row).abs() < 1e-3);
     }
 
-    /// A content box past one row takes the next whole row, with the growth
-    /// in leading so ascent and descent stay where the font put them.
     #[test]
     fn snap_line_box_grows_a_taller_content_box_to_two_rows() {
         let row = 33.958_332_f32;
@@ -703,7 +744,8 @@ mod tests {
             leading: 2.0,
         };
         let snapped = snap_line_box(content, row);
-        assert_eq!(snapped.ascent, content.ascent);
+        let half = (2.0 * row - content.height()) / 2.0;
+        assert!((snapped.ascent - (content.ascent + half)).abs() < 1e-3);
         assert_eq!(snapped.descent, content.descent);
         assert!((snapped.height() - 2.0 * row).abs() < 1e-3);
     }

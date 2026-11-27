@@ -224,6 +224,7 @@ pub(crate) fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
         },
         bidi: attrs.bidi.unwrap_or(false),
         default_font_size: attrs.default_font_size.and_then(finite),
+        run_font_size: attrs.run_font_size.and_then(finite),
         default_font_family: attrs.default_font_family.clone(),
         suppress_empty_paragraph_height: attrs.suppress_empty_paragraph_height.unwrap_or(false),
         list_marker: attrs.list_marker.clone(),

@@ -101,7 +101,8 @@ pub use scripts::{
 pub use shape::{ShapeDirection, ShapeFeature, ShapedGlyph, shape, shape_with_direction};
 pub use symbol_font::SymbolFont;
 pub use word_metrics::{
-    CompatFlags, LineBox, LineSpacingRule, apply_spacing_rule, kern_enabled, kern_features,
-    ligature_features, line_is_justified, script_size_pt, single_line_box, snap_line_box,
-    snap_line_height, stretch_spaces, subscript_drop, superscript_raise, word_typography_mask,
+    CompatFlags, LineBox, LineSpacingRule, apply_grid_spacing_rule, apply_spacing_rule,
+    kern_enabled, kern_features, ligature_features, line_is_justified, rule_snaps_to_grid,
+    script_size_pt, single_line_box, snap_line_box, snap_line_height, stretch_spaces,
+    subscript_drop, superscript_raise, word_typography_mask,
 };
