@@ -113,7 +113,7 @@ fn nonintersecting_fixed_page_tables_stay_on_their_anchor_page() {
 }
 
 #[test]
-fn narrow_page_floats_keep_their_existing_reflow_path() {
+fn narrow_legacy_page_floats_over_an_inline_table_move_on_when_nothing_fits() {
     let mut floating = floating_table();
     floating["measure"]["totalWidth"] = json!(200);
     floating["measure"]["columnWidths"] = json!([200]);
@@ -121,7 +121,10 @@ fn narrow_page_floats_keep_their_existing_reflow_path() {
         row["cells"][0]["width"] = json!(200);
     }
     let output = layout(74.05371, table("inline", 399.1114523333333), floating);
-    assert_eq!(floating_fragment(&output).0, 0);
+    let (page, floating) = floating_fragment(&output);
+    assert_eq!(page, 1);
+    assert_eq!(floating["rowStart"], 0);
+    assert_eq!(floating["rowEnd"], 4);
 }
 
 #[test]

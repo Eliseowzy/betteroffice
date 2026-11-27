@@ -33,7 +33,7 @@ pub use ooxml_drawingml::normalize_table_column_widths;
 
 use serde::Serialize;
 
-use crate::cell_layout::table_compat_leading_shift;
+use crate::cell_layout::table_compat_x_adjust;
 use crate::types::{LayoutBlock, Run, TableBlock, TableCell, TableRow};
 
 /// Twips per inch.
@@ -324,17 +324,15 @@ pub(crate) fn table_percentage_basis(table_block: &TableBlock, content_width: f6
         return content_width;
     }
     let justification = table_block.justification.as_deref();
+    if matches!(justification, Some("center" | "right")) {
+        return content_width;
+    }
+    let leading_inset = |margin: Option<f64>| {
+        -table_compat_x_adjust(justification, table_block.compatibility_mode, margin)
+    };
     content_width
-        + table_compat_leading_shift(
-            justification,
-            table_block.compatibility_mode,
-            table_block.cell_margin_left,
-        )
-        + table_compat_leading_shift(
-            justification,
-            table_block.compatibility_mode,
-            table_block.cell_margin_right,
-        )
+        + leading_inset(table_block.cell_margin_left)
+        + leading_inset(table_block.cell_margin_right)
 }
 
 /// Raises a span's columns until they total `required`, sharing the shortfall

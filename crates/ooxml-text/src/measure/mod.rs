@@ -127,6 +127,7 @@ mod packed_glyphs;
 mod prepare;
 mod tabs;
 
+pub use floats::MIN_WRAP_SEGMENT_WIDTH;
 pub use font_slots::{FontSlotUse, font_slot_characters, font_slot_use};
 pub use input::{
     AttrsIn, BlockIn, CompatIn, DefaultsIn, FloatSegmentIn, FloatZoneIn, FontChainDependencies,

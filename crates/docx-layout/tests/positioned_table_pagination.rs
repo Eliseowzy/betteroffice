@@ -206,7 +206,7 @@ fn a_split_narrow_float_wraps_its_measured_anchor_beside_the_last_fragment() {
 }
 
 #[test]
-fn parity_aligned_floats_keep_their_existing_placement() {
+fn parity_aligned_floats_split_and_keep_the_first_page_side() {
     for (alignment, x) in [("inside", 10), ("outside", 30)] {
         let mut table = table(160, 10);
         table["block"]["floating"]
@@ -222,10 +222,17 @@ fn parity_aligned_floats_keep_their_existing_placement() {
             .flat_map(|page| page["fragments"].as_array().unwrap())
             .filter(|fragment| fragment["kind"] == "table")
             .collect();
-        assert_eq!(fragments.len(), 1);
+        assert_eq!(fragments.len(), 2);
         assert_eq!(fragments[0]["x"], x);
-        assert_eq!(fragments[0]["rowEnd"], 3);
-        assert!(fragments[0]["carriedToNext"].is_null());
+        assert_eq!(fragments[0]["y"], 70);
+        assert_eq!(fragments[0]["rowStart"], 0);
+        assert_eq!(fragments[0]["rowEnd"], 2);
+        assert_eq!(fragments[0]["carriedToNext"], true);
+        assert_eq!(fragments[1]["x"], x);
+        assert_eq!(fragments[1]["y"], 10);
+        assert_eq!(fragments[1]["rowStart"], 2);
+        assert_eq!(fragments[1]["rowEnd"], 3);
+        assert_eq!(fragments[1]["carriedFromPrev"], true);
     }
 }
 

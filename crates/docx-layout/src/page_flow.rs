@@ -1465,6 +1465,12 @@ impl Paginator {
         self.states[idx].pen_y = y;
     }
 
+    /// Temporarily widens a state's vertical room for a page-anchored split
+    /// float's first fragment; callers restore the original limit afterwards.
+    pub(crate) fn set_content_limit(&mut self, idx: usize, limit: f64) {
+        self.states[idx].content_limit = limit;
+    }
+
     /// The pending space-after and spent leading spacing a side-wrapped float
     /// sets aside while its rows lay out.
     pub(crate) fn spacing(&self, idx: usize) -> (f64, f64) {

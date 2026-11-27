@@ -14,7 +14,7 @@ use super::input::{FloatSegmentIn, FloatZoneIn};
 
 /// Below this much room beside a float, a line drops past the obstruction
 /// instead of wrapping into the gap.
-pub(super) const MIN_WRAP_SEGMENT_WIDTH: f32 = 24.0;
+pub const MIN_WRAP_SEGMENT_WIDTH: f32 = 24.0;
 
 /// Zone-resolved context for one line probe.
 pub(super) struct LineMargins {

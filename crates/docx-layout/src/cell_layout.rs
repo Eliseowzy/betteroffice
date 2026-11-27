@@ -38,28 +38,28 @@ pub(crate) fn cell_overlay_drawing(positioned: bool, wrap_type: Option<&str>) ->
         )
 }
 
-/// Leading-edge shift for `w:tblInd` under pre-2013 compatibility.
+/// Word's legacy (compatibilityMode <= 14) leading-edge x adjustment, shared
+/// by the inline, floating, wrap-zone and nested table paths.
 ///
-/// Word 2013 changed what `w:tblInd` is measured to: in compatibilityMode <= 14
-/// a left-aligned table's leading border sits at
-/// `margin + tblInd - resolvedLeftCellMargin`, while in mode 15 it sits at
-/// `margin + tblInd`. The resolved margin is the table-level `w:tblCellMar`
-/// left (already cascaded table -> style -> default style by the seed).
-/// Centered/right tables never shift; an absent mode defaults to 12 (shifts).
-pub(crate) fn table_compat_leading_shift(
+/// Returns the signed px to add to the leading edge after the anchor,
+/// alignment spec or justification position is resolved: `-inset` for left,
+/// `+inset` for right, `0` for center or compatibilityMode >= 15.
+pub(crate) fn table_compat_x_adjust(
     justification: Option<&str>,
     compatibility_mode: Option<u8>,
     cell_margin_left: Option<f64>,
 ) -> f64 {
-    if matches!(justification, Some("center" | "right")) {
-        return 0.0;
-    }
     if compatibility_mode.unwrap_or(12) > 14 {
         return 0.0;
     }
-    match cell_margin_left {
+    let inset = match cell_margin_left {
         Some(margin) if margin.is_finite() && margin > 0.0 => margin,
-        _ => 0.0,
+        _ => return 0.0,
+    };
+    match justification {
+        Some("center") => 0.0,
+        Some("right") => inset,
+        _ => -inset,
     }
 }
 
@@ -95,7 +95,7 @@ pub(crate) fn nested_table_horizontal_offset(
         Some("right") => (content_width - table_width).max(0.0),
         _ => {
             indent.unwrap_or(0.0).max(0.0)
-                - table_compat_leading_shift(justification, compatibility_mode, cell_margin_left)
+                + table_compat_x_adjust(justification, compatibility_mode, cell_margin_left)
         }
     }
 }
@@ -389,13 +389,10 @@ mod tests {
     fn compat_mode_14_left_shifts_by_resolved_cell_margin() {
         let margin = twips_to_px(108.0);
         assert_eq!(
-            table_compat_leading_shift(Some("left"), Some(14), Some(margin)),
-            margin
+            table_compat_x_adjust(Some("left"), Some(14), Some(margin)),
+            -margin
         );
-        assert_eq!(
-            table_compat_leading_shift(None, Some(14), Some(margin)),
-            margin
-        );
+        assert_eq!(table_compat_x_adjust(None, Some(14), Some(margin)), -margin);
         // 108 tw = 7.2 px at 96 DPI (11.25 px at 150 DPI capture scale).
         let offset = nested_table_horizontal_offset(
             None,
@@ -413,7 +410,7 @@ mod tests {
     fn compat_mode_15_does_not_shift() {
         let margin = twips_to_px(108.0);
         assert_eq!(
-            table_compat_leading_shift(Some("left"), Some(15), Some(margin)),
+            table_compat_x_adjust(Some("left"), Some(15), Some(margin)),
             0.0
         );
         let offset = nested_table_horizontal_offset(
@@ -429,16 +426,22 @@ mod tests {
     }
 
     #[test]
-    fn centred_and_right_tables_never_shift() {
+    fn centred_tables_never_shift_and_mode_14_right_shifts_right() {
         let margin = twips_to_px(108.0);
-        for justification in [Some("center"), Some("right")] {
-            for mode in [Some(12), Some(14), Some(15), None] {
-                assert_eq!(
-                    table_compat_leading_shift(justification, mode, Some(margin)),
-                    0.0
-                );
-            }
+        for mode in [Some(12), Some(14), Some(15), None] {
+            assert_eq!(
+                table_compat_x_adjust(Some("center"), mode, Some(margin)),
+                0.0
+            );
         }
+        assert_eq!(
+            table_compat_x_adjust(Some("right"), Some(14), Some(margin)),
+            margin
+        );
+        assert_eq!(
+            table_compat_x_adjust(Some("right"), Some(15), Some(margin)),
+            0.0
+        );
         // Centred placement ignores the margin in either mode.
         assert_eq!(
             nested_table_horizontal_offset(
@@ -473,12 +476,12 @@ mod tests {
         assert!((small - 1.8666666666666667).abs() < 1e-9);
         assert!((large - 7.2).abs() < 1e-9);
         assert_eq!(
-            table_compat_leading_shift(Some("left"), Some(14), Some(small)),
-            small
+            table_compat_x_adjust(Some("left"), Some(14), Some(small)),
+            -small
         );
         assert_ne!(
-            table_compat_leading_shift(Some("left"), Some(14), Some(small)),
-            large
+            table_compat_x_adjust(Some("left"), Some(14), Some(small)),
+            -large
         );
         let offset = nested_table_horizontal_offset(
             None,
@@ -495,11 +498,8 @@ mod tests {
     #[test]
     fn absent_compat_mode_behaves_as_mode_12() {
         let margin = twips_to_px(108.0);
-        assert_eq!(table_compat_leading_shift(None, None, Some(margin)), margin);
-        assert_eq!(
-            table_compat_leading_shift(None, Some(12), Some(margin)),
-            margin
-        );
+        assert_eq!(table_compat_x_adjust(None, None, Some(margin)), -margin);
+        assert_eq!(table_compat_x_adjust(None, Some(12), Some(margin)), -margin);
         let offset =
             nested_table_horizontal_offset(None, None, Some(0.0), None, Some(margin), 200.0, 500.0);
         assert!((offset - (-margin)).abs() < 1e-9);

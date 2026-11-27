@@ -3325,3 +3325,35 @@ mod contract_tests {
         assert_eq!(serde_json::to_value(attrs).unwrap(), attrs_value);
     }
 }
+
+/// Which generation of Word's table pagination a document lays out with,
+/// from `w:compat/w:compatSetting[@w:name="compatibilityMode"]`.
+///
+/// Word <= 2010 (`compatibilityMode` < 15, absent = 12) is [`Legacy`]:
+/// page-anchored floating tables share the page's body budget with a deadline
+/// and the text before their anchor wraps beside them. Word 2013+
+/// (`compatibilityMode` >= 15) is [`Word2013`].
+///
+/// [`Legacy`]: WordLayoutEra::Legacy
+/// [`Word2013`]: WordLayoutEra::Word2013
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordLayoutEra {
+    Legacy,
+    Word2013,
+}
+
+impl From<Option<u8>> for WordLayoutEra {
+    fn from(compatibility_mode: Option<u8>) -> Self {
+        match compatibility_mode {
+            Some(mode) if mode >= 15 => Self::Word2013,
+            _ => Self::Legacy,
+        }
+    }
+}
+
+impl TableBlock {
+    /// The Word generation whose table pagination this table follows.
+    pub fn layout_era(&self) -> WordLayoutEra {
+        WordLayoutEra::from(self.compatibility_mode)
+    }
+}

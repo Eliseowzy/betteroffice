@@ -30,8 +30,9 @@ use crate::types::FloatingTablePosition;
 
 /// A text segment beside a float narrower than this (px) is not worth
 /// wrapping into. Measurement applies the threshold; this registry reports raw
-/// spans and leaves the decision to its caller.
-pub const MIN_WRAP_SEGMENT_WIDTH: f64 = 24.0;
+/// spans and leaves the decision to its caller. The same threshold the line
+/// filler applies ([`ooxml_text::measure::MIN_WRAP_SEGMENT_WIDTH`]).
+pub const MIN_WRAP_SEGMENT_WIDTH: f64 = ooxml_text::measure::MIN_WRAP_SEGMENT_WIDTH as f64;
 
 pub(crate) fn table_wrap_gaps(
     floating: &FloatingTablePosition,

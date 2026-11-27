@@ -238,6 +238,58 @@ fn estimated_line_height(p: &FillParams) -> f32 {
     pt_to_px(p.default_font_size_pt)
 }
 
+/// The single-line box of the paragraph's largest text under its spacing rule,
+/// never shorter than [`estimated_line_height`].
+fn line_box_estimate(p: &FillParams) -> f32 {
+    let floor = estimated_line_height(p);
+    let largest = p
+        .prepared
+        .iter()
+        .filter_map(|run| match run {
+            PreparedRun::Text(text) if !text.chars.is_empty() => {
+                Some((text.font_size_pt, text.metrics_font))
+            }
+            _ => None,
+        })
+        .fold(None::<(f32, FontId)>, |best, run| match best {
+            Some(best) if best.0 >= run.0 => Some(best),
+            _ => Some(run),
+        });
+    let Some((size_pt, font)) = largest else {
+        return floor;
+    };
+    let Ok(metrics) = p.store.metrics(font) else {
+        return floor;
+    };
+    let content = wm::single_line_box(metrics, pt_to_px(size_pt), &to_flags(p.compat));
+    wm::apply_spacing_rule(content, &rule_from_spacing(p.spacing))
+        .height()
+        .max(floor)
+}
+
+/// Margins for a line opening at `line_top`. Word tests a float against the
+/// line's box, so a line whose box reaches a float's top edge wraps beside it;
+/// the box is not known until the line closes, so the paragraph's single-line
+/// box stands in for it. Where that box would leave less than a usable strip,
+/// the default-size probe decides, as the hop past obstructions does.
+fn opening_margins(p: &FillParams, line_top: f32, width: f32) -> floats::LineMargins {
+    let at = |height: f32| {
+        floats::floating_margins(
+            line_top - p.paragraph_y_offset,
+            height,
+            p.zones,
+            p.paragraph_y_offset,
+            width,
+        )
+    };
+    let boxed = at(line_box_estimate(p));
+    if floats::available_width(&boxed, width) >= floats::MIN_WRAP_SEGMENT_WIDTH {
+        boxed
+    } else {
+        at(estimated_line_height(p))
+    }
+}
+
 /// Wraps the prepared runs into lines and totals the paragraph height.
 ///
 /// The first line's float context is resolved before any content is placed:
@@ -259,13 +311,7 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
         &mut cumulative_height,
         &mut pending_float_skip,
     );
-    let first_margins = floats::floating_margins(
-        first_top - p.paragraph_y_offset,
-        estimated,
-        p.zones,
-        p.paragraph_y_offset,
-        p.first_line_width,
-    );
+    let first_margins = opening_margins(&p, first_top, p.first_line_width);
     let first_available = floats::available_width(&first_margins, p.first_line_width).max(1.0);
 
     let mut filler = Filler {
@@ -1144,13 +1190,7 @@ impl Filler<'_> {
             &mut self.cumulative_height,
             &mut self.pending_float_skip,
         );
-        let margins = floats::floating_margins(
-            line_top - self.p.paragraph_y_offset,
-            estimated,
-            self.p.zones,
-            self.p.paragraph_y_offset,
-            self.p.body_width,
-        );
+        let margins = opening_margins(self.p, line_top, self.p.body_width);
         let available = floats::available_width(&margins, self.p.body_width).max(1.0);
         self.cur = LineState {
             head_run: run,
