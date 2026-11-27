@@ -95,6 +95,7 @@ const BAND_GAP: f64 = 12.0;
 /// A title's line height and the depth of its baseline below the line's top,
 /// in ems.
 const TITLE_LINE_EM: f64 = 1.22;
+const TITLE_SCALE: f64 = 1.2;
 const TITLE_ASCENT_EM: f64 = 0.95;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1034,10 +1035,15 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
     }
 
     let title_h = if let Some(title) = chart.title.filter(|s| !s.is_empty()) {
+        // An unsized title runs a fifth larger than the chart's own text.
+        let inherited = PlotTextStyle {
+            size_pt: chart_text.size_pt.map(|size| size * TITLE_SCALE),
+            ..chart_text
+        };
         let mut style = chart
             .text
             .title
-            .over(chart_text)
+            .over(inherited)
             .resolve(CHART_TITLE_SIZE_PX, 600);
         // A title never takes more than half the chart: past that its type
         // shrinks to the band.
@@ -1073,6 +1079,13 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             && family.category_axis.is_none_or(|axis| {
                 primary_category_axis.is_some_and(|primary| std::ptr::eq(axis, primary))
             });
+    }
+    // The value axis picks its unit before the plot is placed, so its labels
+    // and its gridlines agree on one estimate of the plot's height.
+    let value_extent =
+        height - title_h - CHART_PAD - 2.0 * LABEL_LINE_EM * label_style.font.size_px;
+    for family in &mut families {
+        family.value_extent = (!family.transposed()).then_some(value_extent.max(0.0));
     }
     // Every family on the primary axes hangs its labels off the one plot, so
     // each side takes the widest band any of them needs.
@@ -1201,8 +1214,10 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         },
         None => {
             let plot_y = region_y + axis_header + bands.top;
+            // A bottom legend already keeps the frame margin below itself, so
+            // the category band hung over it drops its own.
             let bottom = if legend_position == "bottom" && legend_h > 0.0 {
-                legend_h + BAND_GAP
+                legend_h + BAND_GAP - CHART_PAD.min(bands.bottom)
             } else {
                 0.0
             };
@@ -1217,11 +1232,28 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         }
     };
 
+    // A pie fills its region inside the plot inset, except on a side that
+    // borders a reserved legend, which keeps only the legend's own gap.
+    let inset = CHART_PAD + PLOT_INSET;
+    let pie_left = if reserve_left > 0.0 { 0.0 } else { inset };
+    let pie_right = if reserve_right > 0.0 { 0.0 } else { inset };
+    let pie_bottom = if legend_h > 0.0 { PLOT_INSET } else { inset };
+    let pie_box = (
+        region_x + pie_left.min(region_w / 2.0),
+        region_y + PLOT_INSET.min(region_h / 2.0),
+        (region_w - pie_left - pie_right).max(region_w.min(MIN_PLOT)),
+        (region_h - PLOT_INSET - pie_bottom).max(region_h.min(MIN_PLOT)),
+    );
     for family in families {
         if ops.exhausted() {
             break;
         }
-        emit_family(ops, family, plot, region_x, region_y, region_w, region_h);
+        let (bx, by, bw, bh) = if is_pie(family.chart_type) {
+            pie_box
+        } else {
+            (region_x, region_y, region_w, region_h)
+        };
+        emit_family(ops, family, plot, bx, by, bw, bh);
     }
 
     if let Some(band) = legend {
@@ -1255,6 +1287,7 @@ fn plot_families<'a>(
                     .find(|axis| axis.kind != PlotAxisKind::Value),
                 secondary: false,
                 suppress_category_labels: false,
+                value_extent: None,
             })
             .into_iter()
             .collect();
@@ -1291,9 +1324,14 @@ fn plot_families<'a>(
                     _ => false,
                 },
                 suppress_category_labels: false,
+                value_extent: None,
             }
         })
         .collect()
+}
+
+fn is_pie(chart_type: &str) -> bool {
+    matches!(chart_type, "pie" | "doughnut" | "ofPie")
 }
 
 fn has_axes(chart_type: &str) -> bool {
@@ -1720,6 +1758,8 @@ struct PlotFamily<'a> {
     secondary: bool,
     /// The primary category axis governs labels for this secondary family.
     suppress_category_labels: bool,
+    /// Estimated plot height along an upright value axis.
+    value_extent: Option<f64>,
 }
 
 impl<'a> PlotFamily<'a> {
@@ -2803,24 +2843,34 @@ fn nice_unit(rough: f64) -> f64 {
     }
 }
 
-/// Excel's automatic major unit, which PowerPoint inherits and which does not
-/// depend on how large the chart is drawn: the decade below the range, stepped
-/// up to 2 or 5 decades once it would otherwise draw ten or twenty gridlines.
-/// Measured against PowerPoint: a stacked column topping out at 60 is drawn
-/// 0..70 in tens, never 0..60 in fives (#797).
-fn excel_unit(range: f64) -> f64 {
+/// Excel's automatic major unit, which PowerPoint inherits: the smallest
+/// `{1, 2, 5} x 10^k` that splits `range` into at most ten intervals, fewer when
+/// `extent` cannot give each interval a label em.
+/// Measured against PowerPoint: 0..63 is drawn in tens (#797), 0..4.83 in halves.
+fn excel_unit(range: f64, extent: Option<(f64, f64)>) -> f64 {
+    const MAX_INTERVALS: f64 = 10.0;
     if !range.is_finite() || range <= 0.0 {
         return 1.0;
     }
-    let major = fmath::pow(10.0, fmath::log10(range).round() - 1.0);
-    let steps = range / major;
-    if steps >= 20.0 {
-        major * 5.0
-    } else if steps >= 10.0 {
-        major * 2.0
-    } else {
-        major
+    let cap = extent
+        .map(|(extent, font_px)| (extent / font_px).floor())
+        .filter(|cap| cap.is_finite())
+        .map_or(MAX_INTERVALS, |cap| cap.clamp(2.0, MAX_INTERVALS));
+    let mut unit = fmath::pow(10.0, fmath::log10(range / cap).floor());
+    for _ in 0..8 {
+        for step in [1.0, 2.0, 5.0] {
+            let candidate = unit * step;
+            if (range / candidate - 1e-9).ceil() <= cap {
+                return if candidate > 0.0 && candidate.is_finite() {
+                    candidate
+                } else {
+                    1.0
+                };
+            }
+        }
+        unit *= 10.0;
     }
+    nice_unit(range / cap)
 }
 
 /// Major intervals to aim for along `extent` px: one label per 20px, clamped to `2..=12`.
@@ -2940,13 +2990,13 @@ fn normalize_value_range(
             if span.is_finite() {
                 match rule {
                     ValueRangeRule::Scatter { intervals } => nice_unit(span / intervals),
-                    ValueRangeRule::Value => excel_unit(span),
+                    ValueRangeRule::Value => excel_unit(span, None),
                 }
             } else {
                 let span = max * 0.5 - min * 0.5;
                 let half_unit = match rule {
                     ValueRangeRule::Scatter { intervals } => nice_unit(span / intervals),
-                    ValueRangeRule::Value => excel_unit(span),
+                    ValueRangeRule::Value => excel_unit(span, None),
                 };
                 (half_unit * 2.0).min(f64::MAX)
             }
@@ -3036,7 +3086,14 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
         .axis
         .and_then(|axis| axis.major_unit)
         .filter(|unit| unit.is_finite() && *unit > 0.0)
-        .unwrap_or_else(|| excel_unit(max - min));
+        .unwrap_or_else(|| {
+            excel_unit(
+                max - min,
+                family
+                    .value_extent
+                    .map(|extent| (extent, family.label.font.size_px)),
+            )
+        });
     if log_base.is_none() {
         if pinned_min.is_none() {
             min = round_to_unit(min, unit, false);
@@ -3229,6 +3286,23 @@ fn emit_axes<S: PlotSink + ?Sized>(
         axis.is_none_or(|axis| axis.major_gridlines && !draws_no_line(axis.major_gridline));
     let minor_grid =
         axis.is_some_and(|axis| axis.minor_gridlines && !draws_no_line(axis.minor_gridline));
+    let gridline_stroke = |line: Option<PlotLine<'_>>, default_px: f64| {
+        let color = line.and_then(|line| line.color).map(hex);
+        (
+            color.unwrap_or_else(|| CHART_GRID_COLOR.to_owned()),
+            match line.and_then(|line| line.width_emu) {
+                Some(emu) if emu.is_finite() => (emu / EMU_PER_PIXEL).clamp(0.25, MAX_LINE_PX),
+                _ => default_px,
+            },
+        )
+    };
+    let (major_color, major_width) =
+        gridline_stroke(axis.and_then(|axis| axis.major_gridline), 0.5);
+    let (minor_color, minor_width) =
+        gridline_stroke(axis.and_then(|axis| axis.minor_gridline), 0.25);
+    let major_stroke = (major_color.as_str(), major_width);
+    let minor_stroke = (minor_color.as_str(), minor_width);
+    let tick_color = axis_stroke(axis).map_or(CHART_AXIS_COLOR, |(color, _)| color);
     let number_format = axis.and_then(|axis| axis.number_format);
     let tick_style = &family.scoped(axis.map(|axis| axis.text).unwrap_or_default());
     let (edge, outward) = match (transposed, family.secondary) {
@@ -3245,7 +3319,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
                 plot,
                 transposed,
                 scale.tick(plot, transposed, value),
-                0.25,
+                minor_stroke,
             );
         }
     }
@@ -3259,7 +3333,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
         }
         let at = scale.tick(plot, transposed, value);
         if major_grid {
-            push_value_gridline(ops, plot, transposed, at, 0.5);
+            push_value_gridline(ops, plot, transposed, at, major_stroke);
         }
         if hidden {
             continue;
@@ -3307,9 +3381,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
         if let Some((outer, inner)) = tick_extents(axis.and_then(|axis| axis.major_tick_mark)) {
             let (near, far) = (edge + outward * outer, edge - outward * inner);
             if transposed {
-                push_line(ops, at, near, at, far, CHART_AXIS_COLOR, 1.0);
+                push_line(ops, at, near, at, far, tick_color, 1.0);
             } else {
-                push_line(ops, near, at, far, at, CHART_AXIS_COLOR, 1.0);
+                push_line(ops, near, at, far, at, tick_color, 1.0);
             }
         }
     }
@@ -3350,6 +3424,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
             width,
         );
     }
+    emit_category_ticks(ops, family, plot, transposed);
     let category_style = family.category_text();
     let below_labels = if transposed {
         (!axis_labels_hidden(axis) && !axis_labels_far(axis, family.category_axis, false))
@@ -3411,6 +3486,43 @@ fn emit_axes<S: PlotSink + ?Sized>(
     }
 }
 
+/// `c:majorTickMark` on a category axis: one mark per category boundary,
+/// in the axis' own line colour.
+fn emit_category_ticks<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    transposed: bool,
+) {
+    if !matches!(family.chart_type, "bar" | "column" | "line" | "area") {
+        return;
+    }
+    let Some(axis) = family.category_axis.filter(|axis| !axis.hidden) else {
+        return;
+    };
+    let Some((outer, inner)) = tick_extents(axis.major_tick_mark) else {
+        return;
+    };
+    let Some((color, _)) = axis_stroke(Some(axis)) else {
+        return;
+    };
+    let count = category_count(family.series).min(MAX_PLOT_AXIS_TICKS);
+    if count == 0 {
+        return;
+    }
+    for index in 0..=count {
+        let fraction = index as f64 / count as f64;
+        if transposed {
+            let at = plot.y + fraction * plot.h;
+            push_line(ops, plot.x - outer, at, plot.x + inner, at, color, 1.0);
+        } else {
+            let at = plot.x + fraction * plot.w;
+            let edge = plot.y + plot.h;
+            push_line(ops, at, edge + outer, at, edge - inner, color, 1.0);
+        }
+    }
+}
+
 fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
     (
         plot.x - plot.gutter + 4.0,
@@ -3440,28 +3552,12 @@ fn push_value_gridline<S: PlotSink + ?Sized>(
     plot: PlotArea,
     transposed: bool,
     at: f64,
-    width: f64,
+    (color, width): (&str, f64),
 ) {
     if transposed {
-        push_line(
-            ops,
-            at,
-            plot.y,
-            at,
-            plot.y + plot.h,
-            CHART_GRID_COLOR,
-            width,
-        );
+        push_line(ops, at, plot.y, at, plot.y + plot.h, color, width);
     } else {
-        push_line(
-            ops,
-            plot.x,
-            at,
-            plot.x + plot.w,
-            at,
-            CHART_GRID_COLOR,
-            width,
-        );
+        push_line(ops, plot.x, at, plot.x + plot.w, at, color, width);
     }
 }
 /// What a point's data label reads, composing the `c:dLbls` fields the series
@@ -4073,7 +4169,11 @@ fn emit_bar<S: PlotSink + ?Sized>(
             }
             let (start, end) = spans.get(ser_idx).copied().unwrap_or((0.0, 0.0));
             let lane = if family.stacking() == Stacking::None {
-                ser_idx as f64
+                if horizontal {
+                    (family.series.len() - 1 - ser_idx) as f64
+                } else {
+                    ser_idx as f64
+                }
             } else {
                 0.0
             };
@@ -5181,7 +5281,8 @@ fn emit_pie<S: PlotSink + ?Sized>(
             None | Some("bestFit") | Some("outEnd")
         ) && point_label(family, series, *index, total).is_some_and(|text| !text.trim().is_empty())
     });
-    let mut r = (width.min(height) * 0.45).max(10.0_f64.min(width.min(height) / 2.0).max(0.0));
+    let side = width.min(height);
+    let mut r = side / 2.0;
     if automatic_labels {
         r *= PIE_LABEL_RADIUS_SCALE;
     }
@@ -5205,6 +5306,19 @@ fn emit_pie<S: PlotSink + ?Sized>(
             .unwrap_or(0.0)
             .rem_euclid(360.0)
             .to_radians();
+    // Office outlines slices only where the series' `a:ln` asks; a series
+    // with no `c:spPr` draws them edge to edge.
+    let slice_outline = series
+        .series
+        .line
+        .filter(|line| !line.none)
+        .map(|line| PlotStroke {
+            color: line
+                .color
+                .map(hex)
+                .unwrap_or_else(|| CHART_BACKGROUND_COLOR.to_owned()),
+            width: line_width(line.width_emu, 1.0),
+        });
     let mut angle = start;
     for (index, value) in wedges {
         let sweep = (value / total) * std::f64::consts::TAU;
@@ -5224,10 +5338,7 @@ fn emit_pie<S: PlotSink + ?Sized>(
             h: r * 2.0,
             commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
             fill: color,
-            stroke: Some(PlotStroke {
-                color: CHART_BACKGROUND_COLOR.to_owned(),
-                width: 1.0,
-            }),
+            stroke: slice_outline.clone(),
         });
         if let Some(text) = point_label(family, series, index, total) {
             let spec = point_label_spec(series, index);
@@ -5414,7 +5525,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
             })
             .unwrap_or_default()
     } else {
-        series
+        let mut entries: Vec<_> = series
             .iter()
             .enumerate()
             .map(|(i, series)| {
@@ -5426,7 +5537,29 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                     series_color(Some(series), i),
                 )
             })
-            .collect()
+            .collect();
+        if chart.plot_groups.is_empty() {
+            if chart.chart_type == "bar"
+                && !matches!(
+                    chart.series.first().and_then(|series| series.grouping),
+                    Some("stacked" | "percentStacked")
+                )
+            {
+                entries.reverse();
+            }
+        } else {
+            let mut start = 0;
+            for group in &chart.plot_groups {
+                let end = (start + group.series.len()).min(entries.len());
+                if group.chart_type.unwrap_or(chart.chart_type) == "bar"
+                    && !matches!(group.grouping, Some("stacked" | "percentStacked"))
+                {
+                    entries[start..end].reverse();
+                }
+                start = end;
+            }
+        }
+        entries
     }
 }
 
@@ -6196,6 +6329,7 @@ mod tests {
             category_axis: None,
             secondary: false,
             suppress_category_labels: false,
+            value_extent: None,
         }
     }
 
@@ -6247,6 +6381,37 @@ mod tests {
         assert_eq!(
             chart_aria_label(&chart),
             "Revenue, column chart, 1 series, 2 categories"
+        );
+    }
+
+    #[test]
+    fn pie_slices_are_outlined_only_where_the_series_line_asks() {
+        let share = source(&[3.0, 1.0]);
+        let strokes = |line: Option<PlotLine<'static>>| {
+            let mut series = series("Share", &share);
+            series.line = line;
+            let chart = PlotChart {
+                chart_type: "doughnut",
+                series: vec![series],
+                ..PlotChart::default()
+            };
+            plot_chart(&chart, rect())
+                .into_iter()
+                .filter_map(|op| match op {
+                    PlotOp::Path { stroke, .. } => Some(stroke.map(|stroke| stroke.color)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strokes(None), [None, None]);
+        let white = PlotLine {
+            none: false,
+            color: Some("FFFFFF"),
+            width_emu: None,
+        };
+        assert_eq!(
+            strokes(Some(white)),
+            [Some("#FFFFFF".to_owned()), Some("#FFFFFF".to_owned())]
         );
     }
 
@@ -6377,6 +6542,17 @@ mod tests {
     }
 
     #[test]
+    fn the_auto_major_unit_keeps_at_most_ten_intervals_the_plot_can_hold() {
+        assert_eq!(excel_unit(4.83, None), 0.5);
+        assert_eq!(excel_unit(63.0, None), 10.0);
+        assert_eq!(excel_unit(21.0, None), 5.0);
+        assert_eq!(excel_unit(8.4, None), 1.0);
+        assert_eq!(excel_unit(4.83, Some((388.0, 24.0))), 0.5);
+        assert_eq!(excel_unit(4.83, Some((150.0, 24.0))), 1.0);
+        assert_eq!(excel_unit(4.83, Some((290.0, 24.0))), 0.5);
+    }
+
+    #[test]
     fn inverted_value_axis_pins_match_main_bounds_and_ticks() {
         let data = source(&[1.0]);
         let chart = PlotChart {
@@ -6393,13 +6569,16 @@ mod tests {
         let scale = value_scale(family(&chart, &views, &label));
         assert_eq!(scale.min.to_bits(), 10.0_f64.to_bits());
         assert_eq!(scale.max.to_bits(), 11.0_f64.to_bits());
-        assert_eq!(scale.unit.to_bits(), 0.2_f64.to_bits());
+        assert_eq!(scale.unit.to_bits(), 0.1_f64.to_bits());
         assert_eq!(
             axis_ticks(scale, None)
                 .into_iter()
                 .map(f64::to_bits)
                 .collect::<Vec<_>>(),
-            [10.0_f64, 10.2, 10.4, 10.6, 10.8, 11.0].map(f64::to_bits)
+            [
+                10.0_f64, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.0
+            ]
+            .map(f64::to_bits)
         );
     }
 
@@ -7692,7 +7871,7 @@ mod tests {
                                                         / target_intervals(xy_plot().w),
                                                 )
                                             } else {
-                                                excel_unit(expected_max - expected_min)
+                                                excel_unit(expected_max - expected_min, None)
                                             }
                                         });
                                         if min.is_none() {
@@ -9593,7 +9772,7 @@ mod tests {
                 .filter(|op| matches!(op, PlotOp::Line { color, .. } if color == CHART_GRID_COLOR))
                 .count()
         };
-        assert_eq!(grid(true), 5);
+        assert_eq!(grid(true), 9);
         assert_eq!(grid(false), 0);
     }
 
@@ -9653,7 +9832,7 @@ mod tests {
             ops.iter()
                 .filter(|op| matches!(op, PlotOp::Line { color, .. } if color == CHART_GRID_COLOR))
                 .count(),
-            5
+            9
         );
     }
 
@@ -10266,8 +10445,38 @@ mod tests {
         };
         assert_eq!(ticks(None), 0);
         assert_eq!(ticks(Some("none")), 0);
-        assert_eq!(ticks(Some("out")), 5);
-        assert_eq!(ticks(Some("cross")), 5);
+        assert_eq!(ticks(Some("out")), 9);
+        assert_eq!(ticks(Some("cross")), 9);
+    }
+
+    #[test]
+    fn a_category_axis_marks_every_category_boundary() {
+        let data = source(&[1.0, 2.0, 3.0]);
+        let ticks = |mark: Option<&'static str>| {
+            let mut group = group("column", vec![series("North", &data)]);
+            group.axis_ids = vec!["1", "2"];
+            let category = PlotAxis {
+                id: Some("1"),
+                kind: PlotAxisKind::Category,
+                major_tick_mark: mark,
+                ..PlotAxis::default()
+            };
+            let chart = PlotChart {
+                chart_type: "column",
+                plot_groups: vec![group],
+                axes: vec![category, value_axis("2", 0.0, 4.0)],
+                ..PlotChart::default()
+            };
+            plot_chart(&chart, rect())
+                .iter()
+                .filter(|op| {
+                    matches!(op, PlotOp::Line { x1, x2, y1, y2, .. }
+                    if x1 == x2 && (y1 - y2).abs() > 0.0 && (y1 - y2).abs() < 8.0)
+                })
+                .count()
+        };
+        assert_eq!(ticks(None), 0);
+        assert_eq!(ticks(Some("out")), 4);
     }
 
     #[test]
@@ -10967,8 +11176,8 @@ mod tests {
         };
         assert_eq!(
             lines("bar"),
-            (5, 6),
-            "a bar chart draws vertical gridlines, five tick marks and the left frame line"
+            (9, 10),
+            "a bar chart draws vertical gridlines, nine tick marks and the left frame line"
         );
         assert_eq!(
             lines("column"),
@@ -11014,6 +11223,44 @@ mod tests {
             reversed[0].1 < reversed[1].1,
             "a maxMin category axis puts the first category back on top: {reversed:?}"
         );
+    }
+
+    #[test]
+    fn clustered_horizontal_bars_and_legend_follow_powerpoint_series_order() {
+        let data = source(&[1.0]);
+        for grouped_chart in [false, true] {
+            for legend_position in ["bottom", "right"] {
+                let mut chart = PlotChart {
+                    chart_type: "bar",
+                    legend: Some(PlotLegend {
+                        overlay: false,
+                        position: Some(legend_position),
+                        visible: Some(true),
+                    }),
+                    ..PlotChart::default()
+                };
+                let entries = vec![series("North", &data), series("South", &data)];
+                if grouped_chart {
+                    chart.plot_groups = vec![group("bar", entries)];
+                } else {
+                    chart.series = entries;
+                }
+                let ops = plot_chart(&chart, rect());
+                let bars = bars(&ops);
+                assert_eq!(bars.len(), 2);
+                assert!(
+                    bars[0].1 > bars[1].1,
+                    "first series should be below the second: {bars:?}"
+                );
+                let north = text_at(&ops, "North");
+                let south = text_at(&ops, "South");
+                if legend_position == "bottom" {
+                    assert!(south.1 < north.1);
+                } else {
+                    assert!(south.2 < north.2);
+                }
+            }
+        }
     }
 
     #[test]
