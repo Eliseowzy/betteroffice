@@ -2146,7 +2146,8 @@ fn patch_shape(
         } else {
             Vec::new()
         };
-        patch_text(element, text, theme, prefixes, part)?;
+        let preserved_empty_runs: Vec<usize> = empty_runs.iter().map(|(index, _)| *index).collect();
+        patch_text(element, text, &preserved_empty_runs, theme, prefixes, part)?;
         if let TextTarget::TableCell { row, cell } = text.target {
             for (paragraph, run) in empty_runs {
                 let body = table_cell_mut(element, row, cell)
@@ -2838,6 +2839,7 @@ fn replace_children(parent: &mut XmlElement, local: &str, replacements: Vec<XmlN
 fn patch_text(
     element: &mut XmlElement,
     text: &TextWrite,
+    preserved_empty_runs: &[usize],
     theme: Option<&Theme>,
     prefixes: &Prefixes,
     part: &str,
@@ -2882,7 +2884,13 @@ fn patch_text(
             autofit.set_attribute("lnSpcReduction", format_fixed(reduction * 100_000.0));
         }
     }
-    rebuild_paragraphs(body, &text.paragraphs, theme, prefixes)?;
+    rebuild_paragraphs(
+        body,
+        &text.paragraphs,
+        preserved_empty_runs,
+        theme,
+        prefixes,
+    )?;
     Ok(())
 }
 
@@ -2904,6 +2912,7 @@ fn nth_child_mut<'a>(
 fn rebuild_paragraphs(
     body: &mut XmlElement,
     paragraphs: &[ParagraphWrite],
+    preserved_empty_runs: &[usize],
     theme: Option<&Theme>,
     prefixes: &Prefixes,
 ) -> Result<(), PptxError> {
@@ -2921,7 +2930,7 @@ fn rebuild_paragraphs(
     let mut children = preamble;
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    for paragraph in paragraphs {
+    for (index, paragraph) in paragraphs.iter().enumerate() {
         let source = if let Some(first) = paragraph.source_paragraphs.first() {
             first
                 .as_ref()
@@ -2956,7 +2965,13 @@ fn rebuild_paragraphs(
         }
         let element = match source {
             Some(element) if !paragraph.rebuild => element,
-            source => build_paragraph(paragraph, source, theme, prefixes),
+            source => build_paragraph(
+                paragraph,
+                source,
+                !preserved_empty_runs.contains(&index),
+                theme,
+                prefixes,
+            ),
         };
         children.push(XmlNode::Element(element));
     }
@@ -3038,6 +3053,7 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
 fn build_paragraph(
     write: &ParagraphWrite,
     source: Option<XmlElement>,
+    write_empty_end_rpr: bool,
     theme: Option<&Theme>,
     prefixes: &Prefixes,
 ) -> XmlElement {
@@ -3062,6 +3078,22 @@ fn build_paragraph(
     let fresh = write.source_index.is_none();
     if write.properties_changed || fresh {
         apply_paragraph_properties(&mut paragraph, write, prefixes);
+    }
+    if write_empty_end_rpr
+        && write.runs.iter().all(|run| run.text.is_empty())
+        && let Some(run) = write.runs.last()
+    {
+        if paragraph.child("endParaRPr").is_none() {
+            paragraph.children.push(XmlNode::Element(XmlElement::new(
+                prefixes.drawing("endParaRPr"),
+            )));
+        }
+        apply_run_properties(
+            paragraph.child_mut("endParaRPr").unwrap(),
+            &run.properties,
+            theme,
+            prefixes,
+        );
     }
     let segments = run_segments(&write.runs);
     let mut front = 0;
@@ -3913,7 +3945,7 @@ fn shape_element(
             .with_child(XmlElement::new(prefixes.drawing("bodyPr")))
             .with_child(XmlElement::new(prefixes.drawing("lstStyle")));
         for paragraph in paragraphs {
-            body = body.with_child(build_paragraph(paragraph, None, None, prefixes));
+            body = body.with_child(build_paragraph(paragraph, None, true, None, prefixes));
         }
         if paragraphs.is_empty() {
             body = body.with_child(XmlElement::new(prefixes.drawing("p")));
@@ -4821,7 +4853,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let paragraph = build_paragraph(&write, Some(root), None, &prefixes);
+        let paragraph = build_paragraph(&write, Some(root), true, None, &prefixes);
         String::from_utf8(serialize_xml(&paragraph)).unwrap()
     }
 
