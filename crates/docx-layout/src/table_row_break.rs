@@ -644,13 +644,31 @@ fn cell_row_geometry(
             .map_or(0.0, |edge| edge.width.unwrap_or(1.0))
     };
     let top = border_width(cell.borders.as_ref().and_then(|b| b.top.as_ref()));
-    let border_top = crate::cell_layout::cell_top_inset(
-        top,
-        source_row == 0,
-        block.rows[source_row].is_exact_height(),
-        block.cell_spacing.unwrap_or(0.0),
-    );
-    let border_bottom = border_width(cell.borders.as_ref().and_then(|b| b.bottom.as_ref()));
+    let exact = block.rows[source_row].is_exact_height();
+    let border_top = if block.cell_spacing.unwrap_or(0.0) <= 0.0 && !exact {
+        match measured.top_band {
+            Some(band) => (band - pad_top).max(0.0),
+            None => crate::cell_layout::cell_top_inset(
+                top,
+                source_row == 0,
+                exact,
+                block.cell_spacing.unwrap_or(0.0),
+            ),
+        }
+    } else {
+        crate::cell_layout::cell_top_inset(
+            top,
+            source_row == 0,
+            exact,
+            block.cell_spacing.unwrap_or(0.0),
+        )
+    };
+    let border_bottom =
+        if block.cell_spacing.unwrap_or(0.0) <= 0.0 && !exact && measured.top_band.is_some() {
+            0.0
+        } else {
+            border_width(cell.borders.as_ref().and_then(|b| b.bottom.as_ref()))
+        };
     let layout = layout_cell_content(Some(&cell.blocks), Some(&measured.blocks), pad_top);
     let cell_end = (source_row + row_span).min(row_tops.len() - 1);
     let cell_height = row_tops[cell_end] - row_tops[source_row];

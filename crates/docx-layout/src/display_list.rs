@@ -3273,6 +3273,8 @@ struct TableCellExtentIn {
     width: f64,
     #[serde(default)]
     height: f64,
+    #[serde(default, rename = "topBand")]
+    top_band: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -11981,16 +11983,15 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
     out
 }
 
-/// Cumulative row offsets, each rounded to a whole pixel so shared borders land
-/// on the same device line. Length is `rows + 1`.
+/// Cumulative row offsets. Length is `rows + 1`.
 fn row_y_positions(rows: &[TableRowExtentIn]) -> Vec<f64> {
     let mut out = Vec::with_capacity(rows.len() + 1);
     let mut y: f64 = 0.0;
     for r in rows {
-        out.push(y.round());
+        out.push(y);
         y += r.height;
     }
-    out.push(y.round());
+    out.push(y);
     out
 }
 
@@ -12102,10 +12103,12 @@ struct TablePaintPlan {
     header_height: f64,
     visible_height: f64,
     full_bottom_border: bool,
+    resume_band: f64,
     /// Clip band in page coordinates; every emitted rect and text clips to it,
     /// so a row sliced by the page break cannot paint past the fragment.
     clip_top_y: f64,
     clip_bottom_y: f64,
+    content_clip_bottom_y: f64,
     visible: Vec<VisibleRow>,
     paints: Vec<CellPaint>,
 }
@@ -12175,15 +12178,27 @@ impl TablePaintPlan {
             header_height += measure.rows[r].height;
         }
 
+        let resume_band = if carried && frag.clip_top.unwrap_or(0.0) > 0.0 {
+            row_cut_band(measure, frag.row_start)
+        } else {
+            0.0
+        };
+        let cut_band = if frag.clip_bottom.is_some() && frag.row_end > frag.row_start {
+            row_cut_band(measure, frag.row_end - 1)
+        } else {
+            0.0
+        };
         let win_top =
             row_tops.get(frag.row_start).copied().unwrap_or(0.0) + frag.clip_top.unwrap_or(0.0);
-        let to_frag_y = |full_y: f64| header_height + (full_y - win_top);
+        let to_frag_y = |full_y: f64| header_height + resume_band + (full_y - win_top);
         let visible_height = if frag.cell_clips.is_some() {
             frag.height
         } else if full_bottom_border {
             frag.height
         } else if frag.clip_bottom.is_some() {
             frag.height.round()
+        } else if frag.carried_to_next == Some(true) && row_cut_band(measure, frag.row_end) > 0.0 {
+            frag.height
         } else {
             to_frag_y(row_tops.get(frag.row_end).copied().unwrap_or(0.0))
         };
@@ -12321,8 +12336,10 @@ impl TablePaintPlan {
             header_height,
             visible_height,
             full_bottom_border,
+            resume_band,
             clip_top_y: frag.y,
             clip_bottom_y: frag.y + visible_height,
+            content_clip_bottom_y: frag.y + visible_height - cut_band,
             visible,
             paints,
         }
@@ -12373,7 +12390,7 @@ impl TablePaintPlan {
         if g.row_index < self.header_row_count {
             self.clip_top_y
         } else {
-            self.clip_top_y + self.header_height
+            self.clip_top_y + self.header_height + self.resume_band
         }
     }
 
@@ -12392,16 +12409,26 @@ impl TablePaintPlan {
             (
                 cy - clip.top,
                 cy.max(self.cell_clip_top(g)),
-                (cy + (clip.bottom - clip.top)).min(self.clip_bottom_y),
+                (cy + (clip.bottom - clip.top)).min(self.content_clip_bottom_y),
             )
         } else {
             (
                 cy + paint.content_shift,
                 self.cell_clip_top(g),
-                self.clip_bottom_y,
+                self.content_clip_bottom_y,
             )
         }
     }
+}
+
+pub(crate) fn row_cut_band(measure: &TableExtentIn, row: usize) -> f64 {
+    measure
+        .rows
+        .get(row)
+        .into_iter()
+        .flat_map(|row| row.cells.iter())
+        .filter_map(|cell| cell.top_band)
+        .fold(0.0, f64::max)
 }
 
 /// Whether a grid cell is on the table's outer leading edge, whose border insets content.
@@ -12712,6 +12739,15 @@ pub(crate) fn emit_table_fragment(
                 ..LinePrimitive::contract_defaults()
             }));
         };
+        let contiguous = row_cut_band(measure, p.g.row_index) > 0.0;
+        let vertical_bottom = if contiguous
+            && frag.clip_bottom.is_none()
+            && p.g.row_index + p.g.row_span >= frag.row_end.min(block.rows.len())
+        {
+            (frag.y + plan.visible_height).max(cy + p.cell_h)
+        } else {
+            cy + p.cell_h
+        };
         if p.is_first_row {
             let e = borders.and_then(|b| b.top.as_ref());
             let starts_table = if carried {
@@ -12721,6 +12757,9 @@ pub(crate) fn emit_table_fragment(
             };
             let inset = match e {
                 Some(e) if p.g.row_index == 0 && starts_table => e.width.unwrap_or(1.0) / 2.0,
+                Some(e) if contiguous && frag.clip_top.unwrap_or(0.0) == 0.0 => {
+                    e.width.unwrap_or(1.0) / 2.0
+                }
                 _ => 0.0,
             };
             push_edge(cx, cy + inset, cx + p.g.width, cy + inset, e);
@@ -12737,7 +12776,7 @@ pub(crate) fn emit_table_fragment(
                 })
                 .and_then(|b| b.left.as_ref());
             let e = resolve_shared_border(own_right, neighbour_left);
-            push_edge(cx + p.g.width, cy, cx + p.g.width, cy + p.cell_h, e);
+            push_edge(cx + p.g.width, cy, cx + p.g.width, vertical_bottom, e);
         } else {
             let base_top = row_tops.get(p.g.row_index).copied().unwrap_or(0.0);
             let mut run_start_row = p.g.row_index;
@@ -12780,7 +12819,7 @@ pub(crate) fn emit_table_fragment(
                 cx + p.g.width,
                 y1,
                 cx + p.g.width,
-                cy + p.cell_h,
+                vertical_bottom,
                 run_resolved,
             );
         }
@@ -12788,6 +12827,8 @@ pub(crate) fn emit_table_fragment(
         let bottom_y = |e: Option<&BorderEdgeIn>| {
             if plan.full_bottom_border && p.g.row_index + p.g.row_span >= block.rows.len() {
                 frag.y + frag.height - e.map_or(0.0, |e| e.width.unwrap_or(1.0)) / 2.0
+            } else if contiguous {
+                cy + p.cell_h + e.map_or(0.0, |e| e.width.unwrap_or(1.0)) / 2.0
             } else {
                 cy + p.cell_h
             }
@@ -12859,7 +12900,7 @@ pub(crate) fn emit_table_fragment(
                 cx,
                 cy,
                 cx,
-                cy + p.cell_h,
+                vertical_bottom,
                 borders.and_then(|b| b.left.as_ref()),
             );
         }
@@ -12991,8 +13032,12 @@ pub(crate) fn emit_table_fragment(
             }
             let bw = spec.width.unwrap_or(1.0);
             let style = display_border_style(spec.style.as_deref());
-            // the bottom edge draws upward, sitting just inside the cut
-            let y = frag.y + if bottom { top_y - bw } else { top_y };
+            let y = frag.y
+                + if bottom {
+                    top_y - bw / 2.0
+                } else {
+                    top_y + bw / 2.0
+                };
             // ownership metadata: the cut rule closes this grid cell's column
             // band at the fragment edge (borderOwner stays Fragment)
             let line_attrs = DocAttrs {
@@ -13187,13 +13232,30 @@ fn cell_content_frame<'m>(
     let border_left = borders
         .filter(|_| is_first_col)
         .map_or(0.0, |b| edge_w(&b.left));
-    let border_top = crate::cell_layout::cell_top_inset(
-        borders.map_or(0.0, |b| edge_w(&b.top)),
-        p.row_index == 0,
-        p.exact_row,
-        p.cell_spacing,
-    );
-    let border_bottom = borders.map_or(0.0, |b| edge_w(&b.bottom));
+    let border_top = if p.cell_spacing <= 0.0 && !p.exact_row {
+        match cell_measure.top_band {
+            Some(band) => (band - pad_top).max(0.0),
+            None => crate::cell_layout::cell_top_inset(
+                borders.map_or(0.0, |b| edge_w(&b.top)),
+                p.row_index == 0,
+                p.exact_row,
+                p.cell_spacing,
+            ),
+        }
+    } else {
+        crate::cell_layout::cell_top_inset(
+            borders.map_or(0.0, |b| edge_w(&b.top)),
+            p.row_index == 0,
+            p.exact_row,
+            p.cell_spacing,
+        )
+    };
+    let border_bottom = if p.cell_spacing <= 0.0 && !p.exact_row && cell_measure.top_band.is_some()
+    {
+        0.0
+    } else {
+        borders.map_or(0.0, |b| edge_w(&b.bottom))
+    };
 
     // Paragraph spacing collapses within the cell flow.
     let mut block_tops: Vec<f64> = Vec::with_capacity(cell.blocks.len());

@@ -2112,6 +2112,9 @@ pub struct TableCellExtent {
     pub col_span: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_span: Option<f64>,
+    /// Contiguous boundary band above this cell's row; only set when `tblCellSpacing` is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_band: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2127,6 +2130,9 @@ pub struct TableExtent {
     pub column_widths: Vec<f64>,
     pub total_width: f64,
     pub total_height: f64,
+    /// Outer width of the table's bottom border band, drawn below the last row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_band: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

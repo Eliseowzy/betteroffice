@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
+use crate::cell_layout::{
+    nested_table_float_offset, nested_table_horizontal_offset, table_compat_x_adjust,
+};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::table_grid::{
     ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
@@ -1733,6 +1735,8 @@ fn measure_float_flow_recorded(
 struct FlowState {
     cumulative_y: f64,
     active_zones: Vec<FloatingZone>,
+    /// Previous paragraph's spacing after, pending collapse with the next block's spacing before.
+    pending_after: f64,
 }
 
 impl FlowState {
@@ -1752,11 +1756,21 @@ impl FlowState {
         let Self {
             cumulative_y,
             active_zones,
+            pending_after,
         } = self;
         if resets_float_flow(block) {
             active_zones.clear();
             *cumulative_y = 0.0;
+            *pending_after = 0.0;
         }
+        let own_before = match block {
+            LayoutBlock::Paragraph(paragraph) => {
+                crate::paragraph_spacing::get_spacing_before(paragraph)
+            }
+            _ => 0.0,
+        };
+        *cumulative_y += pending_after.max(own_before) - own_before;
+        *pending_after = 0.0;
         if let Some(zones) = paragraph_zones.get(&index) {
             // A paragraph-anchored band hangs off its own anchor, which sits at
             // `cumulative_y` in the frame the earlier bands were measured in.
@@ -1847,7 +1861,10 @@ impl FlowState {
         if !matches!(block, LayoutBlock::Table(table) if table.floating.is_some())
             && !matches!(block, LayoutBlock::Shape(shape) if anchored_shape(shape))
         {
-            *cumulative_y += extent_height(&extent);
+            *cumulative_y += own_before + extent_height(&extent);
+            if let LayoutBlock::Paragraph(paragraph) = block {
+                *pending_after = crate::paragraph_spacing::get_spacing_after(paragraph);
+            }
         }
         Ok(extent)
     }
@@ -3088,6 +3105,7 @@ fn extract_floating_zones_recorded(
                             .copied()
                             .filter(|_| frame.section_width_known),
                         frame.allow_side_switch,
+                        page_geometry,
                         config,
                         &mut zones,
                     )?;
@@ -3266,19 +3284,7 @@ fn extract_image_zones(
         if !wraps || image.wrap_type.as_deref() == Some("topAndBottom") {
             continue;
         }
-        let vertical = image
-            .position
-            .as_ref()
-            .and_then(|value| value.vertical.as_ref());
-        let top_y = if vertical.is_some_and(|value| {
-            value.align.as_deref() == Some("top") && value.relative_to.as_deref() == Some("margin")
-        }) {
-            0.0
-        } else {
-            vertical
-                .and_then(|value| value.pos_offset)
-                .map_or(0.0, emu_to_pixels)
-        };
+        let top_y = anchored_vertical_top(image.position.as_ref(), image.height, page_geometry);
         let (left_margin, right_margin) =
             if let (Some(frame), Some(page)) = (horizontal_frame, page_geometry) {
                 let geom = crate::display_list::PageFloatGeom {
@@ -3368,18 +3374,35 @@ fn has_negative_side_indent(block: &LayoutBlock) -> bool {
     left < 0.0 || first < 0.0 || indent.right.unwrap_or(0.0) < 0.0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_table_zone(
     table: &TableBlock,
     block_index: usize,
     content_width: f64,
     column_width: Option<f64>,
     allow_side_switch: bool,
+    page_geometry: Option<&FloatPageGeometry>,
     config: &MeasurementConfig,
     zones: &mut Vec<AnchoredFloatingZone>,
 ) -> Result<(), String> {
     if table.floating.is_none() {
         return Ok(());
     }
+    let page_relative = table.floating.as_ref().is_some_and(|floating| {
+        floating.horz_anchor.as_deref() == Some("page") && floating.tblp_x.is_some()
+    });
+    let shifted;
+    let table = match page_geometry.filter(|_| page_relative) {
+        Some(geometry) => {
+            let mut copy = table.clone();
+            if let Some(floating) = copy.floating.as_mut() {
+                floating.tblp_x = floating.tblp_x.map(|x| x - geometry.margin_left);
+            }
+            shifted = copy;
+            &shifted
+        }
+        None => table,
+    };
     let content_width = column_width.unwrap_or(content_width);
     let mut measured_table = table.clone();
     let measure = measure_table(&mut measured_table, content_width, config)?;
@@ -3422,6 +3445,30 @@ fn table_floating_zone(
             }
             _ => 0.0,
         }
+    };
+    let alignment = match floating.tblp_x_spec.as_deref() {
+        Some("center") => Some("center"),
+        Some("right" | "outside") => Some("right"),
+        Some("left" | "inside") => Some("left"),
+        _ => match table.justification.as_deref() {
+            Some("center") => Some("center"),
+            Some("right") => Some("right"),
+            _ => None,
+        },
+    };
+    let x = if table.layout_era() == crate::types::WordLayoutEra::Legacy {
+        let indented = if alignment.is_none_or(|side| side == "left") {
+            x + table
+                .indent
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+        } else {
+            x
+        };
+        indented
+            + table_compat_x_adjust(alignment, table.compatibility_mode, table.cell_margin_left)
+    } else {
+        x
     };
     Some(table_floating_zone_at_x(
         floating,
@@ -4151,6 +4198,7 @@ fn measure_table_cells(
                 height: 0.0,
                 col_span: cell.col_span,
                 row_span: cell.row_span,
+                top_band: None,
             });
         }
         rows.push(TableRowExtent { cells, height: 0.0 });
@@ -4495,6 +4543,60 @@ fn measure_table_with_compat_shift(
     }
 
     let spacing = table.cell_spacing.unwrap_or(0.0);
+    let outer_width = |border: &crate::types::CellBorderSpec| {
+        if matches!(border.style.as_deref(), Some("none" | "nil")) {
+            0.0
+        } else {
+            border.width.unwrap_or(0.0)
+        }
+    };
+    let cell_bands = if spacing > 0.0 || table.floating.is_none() {
+        Vec::new()
+    } else {
+        let row_count = rows.len();
+        let mut cell_bands: Vec<Vec<f64>> = table
+            .rows
+            .iter()
+            .map(|row| vec![0.0; row.cells.len()])
+            .collect();
+        let mut above: Vec<std::collections::HashMap<usize, f64>> =
+            vec![std::collections::HashMap::new(); row_count];
+        for cell in &grid {
+            let end = cell.row_index + cell.row_span;
+            if end == 0 || end >= row_count {
+                continue;
+            }
+            let Some(bottom) = table.rows[cell.row_index].cells[cell.cell_index]
+                .borders
+                .as_ref()
+                .and_then(|borders| borders.bottom.as_ref())
+            else {
+                continue;
+            };
+            let width = outer_width(bottom);
+            for column in cell.column_index..cell.column_index + cell.col_span {
+                let band = above[end].get(&column).copied().unwrap_or(0.0).max(width);
+                above[end].insert(column, band);
+            }
+        }
+        for cell in &grid {
+            let own = table.rows[cell.row_index].cells[cell.cell_index]
+                .borders
+                .as_ref()
+                .and_then(|borders| borders.top.as_ref())
+                .map_or(0.0, outer_width);
+            let band = (cell.column_index..cell.column_index + cell.col_span)
+                .fold(own, |band, column| {
+                    band.max(above[cell.row_index].get(&column).copied().unwrap_or(0.0))
+                });
+            cell_bands[cell.row_index][cell.cell_index] = band;
+        }
+        for row_bands in &mut cell_bands {
+            let widest = row_bands.iter().copied().fold(0.0, f64::max);
+            row_bands.iter_mut().for_each(|band| *band = widest);
+        }
+        cell_bands
+    };
     let mut exact = vec![false; rows.len()];
     for (row_index, measured_row) in rows.iter_mut().enumerate() {
         let source_row = &table.rows[row_index];
@@ -4503,6 +4605,7 @@ fn measure_table_with_compat_shift(
         let mut max_padding_bottom = 0.0_f64;
         let mut max_border_height = 0.0_f64;
         let mut max_top_border = 0.0_f64;
+        let mut max_top_space = 0.0_f64;
         for (cell_index, measured_cell) in measured_row.cells.iter_mut().enumerate() {
             let source_cell = &source_row.cells[cell_index];
             let has_table_floats = source_cell.blocks.iter().any(|block| {
@@ -4550,6 +4653,7 @@ fn measure_table_with_compat_shift(
                 content_height = longest_line_width(&measured_cell.blocks);
                 previous_after = 0.0;
             }
+            let row_exact = source_row.is_exact_height();
             let pad_top = source_cell
                 .padding
                 .as_ref()
@@ -4558,23 +4662,40 @@ fn measure_table_with_compat_shift(
                 .padding
                 .as_ref()
                 .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom);
-            let padding_height = pad_top + pad_bottom;
+            let band = if cell_bands.is_empty() || spacing > 0.0 || row_exact {
+                None
+            } else {
+                Some(cell_bands[row_index][cell_index])
+            };
+            measured_cell.top_band = band;
+            let padding_height = match band {
+                Some(band) => pad_top.max(band) + pad_bottom,
+                None => pad_top + pad_bottom,
+            };
             measured_cell.height =
                 (content_height + previous_after).max(float_bottom) + padding_height;
             if source_cell.row_span.unwrap_or(1.0) <= 1.0 {
                 max_height = max_height.max(measured_cell.height);
                 max_padding_height = max_padding_height.max(padding_height);
+                if let Some(band) = band {
+                    max_top_space = max_top_space.max(pad_top.max(band));
+                } else {
+                    max_top_space = max_top_space.max(pad_top);
+                }
             }
             max_padding_bottom = max_padding_bottom.max(pad_bottom);
-            let border = cell_border_height(source_cell);
-            max_border_height = max_border_height.max(if spacing > 0.0 {
-                2.0 * border + 2.0 * spacing
-            } else {
-                border
-            });
+            if band.is_none() {
+                let border = cell_border_height(source_cell);
+                max_border_height = max_border_height.max(if spacing > 0.0 {
+                    2.0 * border + 2.0 * spacing
+                } else {
+                    border
+                });
+            }
             max_top_border = max_top_border.max(cell_top_border(source_cell));
         }
         exact[row_index] = source_row.is_exact_height();
+        let contiguous = spacing <= 0.0 && !exact[row_index] && table.floating.is_some();
         measured_row.height = match (source_row.height, source_row.height_rule.as_deref()) {
             (Some(height), Some("exact")) if spacing > 0.0 => {
                 height
@@ -4586,7 +4707,11 @@ fn measure_table_with_compat_shift(
                     }
             }
             (Some(height), Some("exact")) => height + max_padding_bottom,
+            (Some(height), _) if contiguous => max_height
+                .max(height + max_top_space + max_padding_bottom)
+                .max(height),
             (Some(height), _) => max_height.max(height + max_padding_height) + max_border_height,
+            (None, _) if contiguous => max_height,
             (None, _) => max_height + max_border_height,
         };
     }
@@ -4665,13 +4790,6 @@ fn measure_table_with_compat_shift(
         }
     }
 
-    let outer_width = |border: &crate::types::CellBorderSpec| {
-        if matches!(border.style.as_deref(), Some("none" | "nil")) {
-            0.0
-        } else {
-            border.width.unwrap_or(0.0)
-        }
-    };
     let mut top_border = 0.0_f64;
     let mut bottom_border = 0.0_f64;
     for cell in &grid {
@@ -4696,7 +4814,7 @@ fn measure_table_with_compat_shift(
                 2.0 * spacing + bottom_border
             };
         }
-    } else {
+    } else if table.floating.is_none() {
         if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
             row.height += top_border / 2.0;
         }
@@ -4709,7 +4827,12 @@ fn measure_table_with_compat_shift(
         }
     }
 
-    let total_height = rows.iter().map(|row| row.height).sum();
+    let total_height = rows.iter().map(|row| row.height).sum::<f64>()
+        + if spacing > 0.0 || table.floating.is_none() {
+            0.0
+        } else {
+            bottom_border
+        };
     Ok(TableExtent {
         rows,
         column_widths,
@@ -4719,6 +4842,8 @@ fn measure_table_with_compat_shift(
             explicit_width.unwrap_or(content_width)
         },
         total_height,
+        bottom_band: (spacing <= 0.0 && table.floating.is_some() && bottom_border > 0.0)
+            .then_some(bottom_border),
     })
 }
 
@@ -5461,6 +5586,7 @@ mod tests {
             column_widths: vec![360.0],
             total_width: 360.0,
             total_height: 160.0,
+            bottom_band: None,
         };
         for (x, left_distance, right_distance, expected) in [
             (0.0, 9.0, 13.0, (373.0, 0.0)),
@@ -5508,6 +5634,7 @@ mod tests {
                 column_widths: vec![width],
                 total_width: width,
                 total_height: 160.0,
+                bottom_band: None,
             };
             for x in [0.0, 120.0, 299.0, 300.0, 600.0 - width] {
                 let table = serde_json::from_value(json!({
@@ -5537,6 +5664,7 @@ mod tests {
             column_widths: vec![540.0],
             total_width: 540.0,
             total_height: 160.0,
+            bottom_band: None,
         };
         for (floating, expected) in [
             (
@@ -5564,6 +5692,7 @@ mod tests {
             column_widths: vec![360.0],
             total_width: 360.0,
             total_height: 160.0,
+            bottom_band: None,
         };
         for (anchor, column_width, expected) in [
             (Some("page"), Some(600.0), (522.0, 0.0)),
@@ -5909,6 +6038,7 @@ mod tests {
             column_widths: vec![360.0],
             total_width: 360.0,
             total_height: 100.0,
+            bottom_band: None,
         };
         for (position, expected) in [
             (json!({"tblpXSpec": "outside"}), (613.0_f64, 0.0_f64)),

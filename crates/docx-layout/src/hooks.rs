@@ -137,6 +137,26 @@ pub(crate) fn balance_terminal_continuous_text_columns_with_marks(
     Ok(())
 }
 
+/// The boundary band a page break redraws at a cut through `row`.
+fn row_cut_band(measure: &TableExtent, row: usize) -> f64 {
+    measure
+        .rows
+        .get(row)
+        .into_iter()
+        .flat_map(|row| row.cells.iter())
+        .filter_map(|cell| cell.top_band)
+        .fold(0.0, f64::max)
+}
+
+/// The band closing `row` from below when a fragment ends with it.
+fn trailing_band(measure: &TableExtent, row: usize) -> f64 {
+    if row + 1 < measure.rows.len() {
+        row_cut_band(measure, row + 1)
+    } else {
+        measure.bottom_band.unwrap_or(0.0)
+    }
+}
+
 /// Length of the leading run of `w:tblHeader` rows, the band that repeats on
 /// continuation fragments. Header rows after a non-header row do not count.
 fn tally_header_rows(block: &TableBlock) -> usize {
@@ -497,7 +517,12 @@ fn layout_table_with_position_and_limit(
         } else {
             0.0
         };
-        let available_height = available_height - pending_spacing - header_overhead;
+        let resume_band = if consumed > 0.0 {
+            row_cut_band(measure, row_index)
+        } else {
+            0.0
+        };
+        let available_height = available_height - pending_spacing - header_overhead - resume_band;
 
         let start_row = row_index;
         let clip_top = consumed;
@@ -566,7 +591,7 @@ fn layout_table_with_position_and_limit(
                 breaks.cell_remaining(cur, tops)
             });
 
-            if used + remaining <= available_height {
+            if used + remaining + trailing_band(measure, cur) <= available_height {
                 // The rest of this row fits whole.
                 used += remaining;
                 if let Some(tops) = active_tops {
@@ -583,7 +608,7 @@ fn layout_table_with_position_and_limit(
             {
                 let state = paginator.state(state_idx);
                 let true_remaining = state.content_limit - state.pen_y - used;
-                if remaining > true_remaining {
+                if remaining + trailing_band(measure, cur) > true_remaining {
                     if row_end > start_row {
                         break;
                     }
@@ -605,7 +630,9 @@ fn layout_table_with_position_and_limit(
                 - paginator.state(state_idx).pen_y
                 - pending_spacing
                 - header_overhead;
-            let budget = available_height.min(text_remaining) - used;
+            let budget = available_height.min(text_remaining - resume_band)
+                - used
+                - row_cut_band(measure, cur);
             let cant_split = block
                 .rows
                 .get(cur)
@@ -777,9 +804,23 @@ fn layout_table_with_position_and_limit(
             break;
         }
 
-        // `used` is the visible content window; repeated headers stack on top of it
-        let fragment_height = header_overhead + used;
         let is_last_fragment = row_end == rows.len() && !last_row_partial;
+        let cut_band = if clip_bottom.is_some() {
+            row_cut_band(measure, row_end - 1)
+        } else if !is_last_fragment && row_end > start_row {
+            trailing_band(measure, row_end - 1)
+        } else {
+            0.0
+        };
+        let fragment_height = header_overhead
+            + resume_band
+            + used
+            + cut_band
+            + if is_last_fragment {
+                measure.bottom_band.unwrap_or(0.0)
+            } else {
+                0.0
+            };
 
         let mut desired_x = paginator.get_column_x(paginator.state(state_idx).column_index);
         if block.justification.as_deref() == Some("center") {
