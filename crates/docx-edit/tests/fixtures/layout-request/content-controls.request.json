@@ -113,6 +113,10 @@
       "Normal": 11,
       "Title": 20
     },
+    "paragraphStyleNames": {
+      "Normal": "Normal",
+      "Title": "Title"
+    },
     "showHiddenText": false,
     "themeColors": {
       "accent1": "4472C4",

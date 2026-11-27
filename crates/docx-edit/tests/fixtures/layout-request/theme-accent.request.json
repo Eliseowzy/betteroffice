@@ -102,6 +102,10 @@
       "Normal": 12,
       "TOC1": 12
     },
+    "paragraphStyleNames": {
+      "Normal": "Normal",
+      "TOC1": "TOC 1"
+    },
     "showHiddenText": false,
     "themeColors": {
       "accent1": "FF0000",

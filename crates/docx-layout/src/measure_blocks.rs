@@ -4494,12 +4494,15 @@ fn measure_table_with_compat_shift(
         }
     }
 
+    let spacing = table.cell_spacing.unwrap_or(0.0);
     let mut exact = vec![false; rows.len()];
     for (row_index, measured_row) in rows.iter_mut().enumerate() {
         let source_row = &table.rows[row_index];
         let mut max_height = 0.0_f64;
         let mut max_padding_height = 0.0_f64;
+        let mut max_padding_bottom = 0.0_f64;
         let mut max_border_height = 0.0_f64;
+        let mut max_top_border = 0.0_f64;
         for (cell_index, measured_cell) in measured_row.cells.iter_mut().enumerate() {
             let source_cell = &source_row.cells[cell_index];
             let has_table_floats = source_cell.blocks.iter().any(|block| {
@@ -4547,25 +4550,42 @@ fn measure_table_with_compat_shift(
                 content_height = longest_line_width(&measured_cell.blocks);
                 previous_after = 0.0;
             }
-            let padding_height = source_cell
+            let pad_top = source_cell
                 .padding
                 .as_ref()
-                .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top)
-                + source_cell
-                    .padding
-                    .as_ref()
-                    .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom);
+                .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top);
+            let pad_bottom = source_cell
+                .padding
+                .as_ref()
+                .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom);
+            let padding_height = pad_top + pad_bottom;
             measured_cell.height =
                 (content_height + previous_after).max(float_bottom) + padding_height;
             if source_cell.row_span.unwrap_or(1.0) <= 1.0 {
                 max_height = max_height.max(measured_cell.height);
                 max_padding_height = max_padding_height.max(padding_height);
             }
-            max_border_height = max_border_height.max(cell_border_height(source_cell));
+            max_padding_bottom = max_padding_bottom.max(pad_bottom);
+            let border = cell_border_height(source_cell);
+            max_border_height = max_border_height.max(if spacing > 0.0 {
+                2.0 * border + 2.0 * spacing
+            } else {
+                border
+            });
+            max_top_border = max_top_border.max(cell_top_border(source_cell));
         }
         exact[row_index] = source_row.is_exact_height();
         measured_row.height = match (source_row.height, source_row.height_rule.as_deref()) {
-            (Some(height), Some("exact")) => height,
+            (Some(height), Some("exact")) if spacing > 0.0 => {
+                height
+                    + max_padding_bottom
+                    + if row_index == 0 {
+                        max_top_border + 2.0 * spacing
+                    } else {
+                        max_top_border + spacing
+                    }
+            }
+            (Some(height), Some("exact")) => height + max_padding_bottom,
             (Some(height), _) => max_height.max(height + max_padding_height) + max_border_height,
             (None, _) => max_height + max_border_height,
         };
@@ -4665,15 +4685,28 @@ fn measure_table_with_compat_shift(
             bottom_border = bottom_border.max(borders.bottom.as_ref().map_or(0.0, outer_width));
         }
     }
-    if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
-        row.height += top_border / 2.0;
-    }
-    if let Some(row) = rows.last_mut() {
-        row.height += if exact[exact.len() - 1] {
-            bottom_border
-        } else {
-            bottom_border / 2.0
-        };
+    if spacing > 0.0 {
+        if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
+            row.height += top_border;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.height += if exact[exact.len() - 1] {
+                bottom_border
+            } else {
+                2.0 * spacing + bottom_border
+            };
+        }
+    } else {
+        if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
+            row.height += top_border / 2.0;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.height += if exact[exact.len() - 1] {
+                bottom_border
+            } else {
+                bottom_border / 2.0
+            };
+        }
     }
 
     let total_height = rows.iter().map(|row| row.height).sum();
@@ -4773,6 +4806,15 @@ pub fn extent_height(measure: &BlockExtent) -> f64 {
         BlockExtent::TextBox(value) => value.height,
         _ => 0.0,
     }
+}
+
+fn cell_top_border(cell: &crate::types::TableCell) -> f64 {
+    cell.borders
+        .as_ref()
+        .and_then(|borders| borders.top.as_ref())
+        .filter(|border| !matches!(border.style.as_deref(), Some("none" | "nil")))
+        .and_then(|border| border.width)
+        .unwrap_or(0.0)
 }
 
 fn cell_border_height(cell: &crate::types::TableCell) -> f64 {

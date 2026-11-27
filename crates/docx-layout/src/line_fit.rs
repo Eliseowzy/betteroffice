@@ -25,6 +25,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             page_break_before_run: _,
             style_id: _,
             effective_style_id: _,
+            style_name: _,
             contextual_spacing: _,
             bidi: _,
             borders,

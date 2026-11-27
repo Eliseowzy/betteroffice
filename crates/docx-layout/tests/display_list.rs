@@ -2468,8 +2468,8 @@ fn carried_table_borders_preserve_cell_content_across_slices() {
     use serde_json::json;
 
     for (alignment, fragment_heights, first_baseline) in [
-        ("top", [90.0, 60.0, 80.0], 12.0),
-        ("center", [90.0, 88.0, 52.0], 40.0),
+        ("top", [90.0, 64.0, 76.0], 16.0),
+        ("center", [90.0, 90.0, 50.0], 42.0),
         ("bottom", [90.0, 96.0, 44.0], 68.0),
     ] {
         let paragraphs: Vec<_> = (0..4)
@@ -4250,4 +4250,41 @@ fn section_page_borders_paint_on_their_pages() {
             .page_borders
             .is_empty()
     );
+}
+
+#[test]
+fn cell_anchored_wrap_none_shape_is_offset_from_cell_and_paragraph_unclipped() {
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 7, "rows": [{ "cells": [{ "blocks": [
+                { "kind": "shape", "id": 70, "shapeType": "rect", "geometryPath": [], "children": [],
+                  "width": 40.0, "height": 10.0, "wrapType": "inFront",
+                  "position": { "horizontal": { "relativeTo": "column", "posOffset": 70.0 },
+                                "vertical": { "relativeTo": "paragraph", "posOffset": 20.0 } } },
+                { "kind": "paragraph", "id": 700, "runs": [{ "kind": "text", "text": "a" }] }
+            ] }] }] },
+            "measure": { "kind": "table", "columnWidths": [30.0], "totalHeight": 24.0,
+                "rows": [{ "height": 24.0, "cells": [{ "blocks": [
+                    { "kind": "shape", "width": 40.0, "height": 10.0 },
+                    { "kind": "paragraph", "totalHeight": 24.0,
+                      "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                  "width": 8.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }
+                ] }] }] }
+        }],
+        "options": {},
+        "layout": { "pages": [{ "size": { "w": 400.0, "h": 200.0 }, "margins": {}, "fragments": [
+            { "kind": "table", "blockId": 7, "x": 50.0, "y": 50.0, "width": 30.0,
+              "height": 24.0, "rowStart": 0, "rowEnd": 1 }] }] }
+    });
+    let json = build_display_list_json(&input.to_string()).expect("builds");
+    let dl: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let prims = dl["pages"][0]["primitives"].as_array().unwrap();
+    let shape = prims
+        .iter()
+        .find(|p| p["kind"] == "shape" && p["w"].as_f64() == Some(40.0))
+        .unwrap_or_else(|| panic!("no shape in {prims:?}"));
+    let x = shape["x"].as_f64().unwrap();
+    let y = shape["y"].as_f64().unwrap();
+    assert!((x - 127.0).abs() < 1.0 && (y - 70.0).abs() < 1.0, "{x} {y}");
+    assert!(shape["clipGroup"].is_null(), "{shape}");
 }

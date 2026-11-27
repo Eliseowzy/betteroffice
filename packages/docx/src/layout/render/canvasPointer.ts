@@ -202,6 +202,7 @@ export function resolveDisplayPageClientRect(
   const paddingTop = options?.paddingTop ?? pageGap;
   let logicalTop = paddingTop;
   for (let i = 0; i < pageIndex; i++) {
+    if (queries.displayList?.pages[i]?.parityFiller) continue;
     logicalTop += (queries.pageSize(i)?.height ?? 0) + pageGap;
   }
   const width = size.width * safeScale;

@@ -237,6 +237,12 @@
       "Normal": 11,
       "Title": 28
     },
+    "paragraphStyleNames": {
+      "Heading1": "heading 1",
+      "Heading2": "heading 2",
+      "Normal": "Normal",
+      "Title": "Title"
+    },
     "showHiddenText": false,
     "themeColors": {
       "accent1": "4472C4",

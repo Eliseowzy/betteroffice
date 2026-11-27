@@ -66,7 +66,7 @@ use crate::display_list::{
     emit_hf_shape, emit_paragraph_fragment, emit_table_fragment, px, rotation_degrees,
     sanitized_href, table_total_width,
 };
-use crate::display_list::{Crop, ImagePrimitive, PageHeaderFooterRefsIn};
+use crate::display_list::{Crop, ImagePrimitive, PageHeaderFooterRefsIn, ParagraphBlockIn};
 use crate::header_footer::{HeaderFooterKind, HeaderFooterType};
 
 /// Word's default header/footer distance: 0.5 inches at 96 DPI.
@@ -548,6 +548,7 @@ pub(crate) fn compose_page_regions<'a>(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&'a ShapeFonts<'a>>,
+    style_refs: Option<&[Vec<&ParagraphBlockIn>]>,
 ) -> (Option<HfRegion>, Option<HfRegion>) {
     let page_number = page.number.unwrap_or(page_index as u64 + 1);
     let (header, footer) = page_variants(hf, page, page_number);
@@ -562,6 +563,7 @@ pub(crate) fn compose_page_regions<'a>(
             total_pages,
             cached_page_totals,
             shape,
+            style_refs,
         )
     });
     let footer = footer.map(|v| {
@@ -575,6 +577,7 @@ pub(crate) fn compose_page_regions<'a>(
             total_pages,
             cached_page_totals,
             shape,
+            style_refs,
         )
     });
     (header, footer)
@@ -641,10 +644,12 @@ fn compose_region(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&ShapeFonts<'_>>,
+    style_refs: Option<&[Vec<&ParagraphBlockIn>]>,
 ) -> HfRegion {
     // Field widths are scoped to one header/footer variant.
     let field_widths = field_width_map(v);
     let ctx = RenderCtx {
+        leader_fonts: None,
         page_number,
         page_label: page.page_label.clone(),
         page_index,
@@ -654,6 +659,8 @@ fn compose_region(
         field_widths: field_widths.as_ref(),
         reservations: None,
         gridlines: None,
+        style_refs,
+        style_ref_last: kind == HfKind::Footer,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;

@@ -17,7 +17,7 @@ interface ScrollPageInfo {
  */
 export function pageAtViewportMiddle(scroller: HTMLElement, layout: Layout): number {
   const host = scroller.querySelector<HTMLElement>('.canvas-pages');
-  const canvases = host ? displayPageCanvases(host) : [];
+  const canvases = (host ? displayPageCanvases(host) : []).filter((canvas) => canvas.getBoundingClientRect().height > 0);
   const rect = scroller.getBoundingClientRect();
   if (canvases.length > 0 && rect.height > 0) {
     const top = Math.max(rect.top, 0);
@@ -40,6 +40,7 @@ export function pageAtViewportMiddle(scroller: HTMLElement, layout: Layout): num
   let accumulatedY = paddingTop;
   let currentPage = 1;
   for (let i = 0; i < layout.pages.length; i++) {
+    if (layout.pages[i].parityFiller) continue;
     const pageHeight = layout.pages[i].size.h;
     const pageEnd = accumulatedY + pageHeight;
     if (viewportCenter < pageEnd) {

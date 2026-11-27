@@ -53,6 +53,8 @@ export interface DisplayPage {
   positionSpan?: [number, number];
   /** For an unbuilt page, the relationship ids of the header and footer parts its build paints. */
   hfParts?: { header?: string; footer?: string };
+  /** Blank sheet an odd/even-page section start inserts to reach its parity. */
+  parityFiller?: boolean;
 }
 
 /** One table cell edge segment in page-local px. */

@@ -150,6 +150,19 @@ fn copy_field(target: &mut Map<String, Value>, source: &Value, name: &str) {
     }
 }
 
+/// Paragraph style names keyed by style id, for STYLEREF matching.
+pub fn paragraph_style_names(styles: &[Value]) -> Map<String, Value> {
+    styles
+        .iter()
+        .filter(|style| style["type"] == "paragraph")
+        .filter_map(|style| {
+            let id = style["styleId"].as_str()?;
+            let name = style["name"].as_str().filter(|name| !name.is_empty())?;
+            Some((id.to_owned(), json!(name)))
+        })
+        .collect()
+}
+
 fn render_environment(package: &Value) -> Value {
     let mut env = Map::new();
     if let Some(theme) = package.get("theme") {
@@ -210,6 +223,10 @@ fn render_environment(package: &Value) -> Value {
         let doc_default = definitions["docDefaults"]["rPr"]["fontSize"]
             .as_f64()
             .unwrap_or(20.0);
+        let names = paragraph_style_names(styles);
+        if !names.is_empty() {
+            env.insert("paragraphStyleNames".into(), Value::Object(names));
+        }
         let by_id: HashMap<_, _> = styles
             .iter()
             .filter_map(|style| style["styleId"].as_str().map(|id| (id, style)))

@@ -85,4 +85,25 @@ describe('canvas page stack', () => {
     });
     expect(canvasPageTops(queries)).toEqual(expected);
   });
+
+  test('a parity filler keeps its index but takes no room in the column', () => {
+    const boxes = canvasPageStack([A4, { ...A4, parityFiller: true }, A4], { padding: CANVAS_PAGES_PADDING_PX });
+    const second = CANVAS_PAGES_PADDING_PX + A4.height + CANVAS_PAGE_GAP_PX;
+    expect(boxes).toEqual([
+      { top: CANVAS_PAGES_PADDING_PX, width: A4.width, height: A4.height },
+      { top: second, width: A4.width, height: 0 },
+      { top: second, width: A4.width, height: A4.height },
+    ]);
+  });
+
+  test('canvasPageTops collapses the parity fillers the display list marks', () => {
+    const pages = [A4, { ...A4, parityFiller: true }, A4];
+    const queries = {
+      displayList: { pages },
+      pageCount: () => pages.length,
+      pageSize: (index: number) => ({ width: pages[index]!.width, height: pages[index]!.height }),
+    } as unknown as DisplayListQueries;
+    const second = CANVAS_PAGES_PADDING_PX + A4.height + CANVAS_PAGE_GAP_PX;
+    expect(canvasPageTops(queries)).toEqual([CANVAS_PAGES_PADDING_PX, second, second]);
+  });
 });

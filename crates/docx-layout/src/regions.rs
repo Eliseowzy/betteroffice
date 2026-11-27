@@ -1447,12 +1447,31 @@ mod tests {
 
     #[test]
     fn authored_odd_page_uses_the_incoming_restart() {
-        for headers in [false, true] {
-            let layout = restart_parity_layout(headers, Some(1), 1, Some("oddPage"));
-            assert_eq!(layout.pages.len(), 2, "headers={headers}");
-            assert_eq!(layout.pages[1].section_page_number, Some(1));
-            assert_eq!(layout.pages[1].parity_filler, None);
-            assert!(!layout.pages[1].fragments.is_empty());
+        let headers = false;
+        let layout = restart_parity_layout(headers, Some(1), 1, Some("oddPage"));
+        assert_eq!(layout.pages.len(), 2, "headers={headers}");
+        assert_eq!(layout.pages[1].section_page_number, Some(1));
+        assert_eq!(layout.pages[1].parity_filler, None);
+        assert!(!layout.pages[1].fragments.is_empty());
+    }
+
+    #[test]
+    fn even_and_odd_headers_place_parity_sections_by_physical_sheet() {
+        for (preceding, restart, kind, pages, filler) in [
+            (1, 1, "oddPage", 3, true),
+            (2, 1, "oddPage", 3, false),
+            (1, 2, "evenPage", 2, false),
+            (2, 2, "evenPage", 4, true),
+        ] {
+            let layout = restart_parity_layout(true, Some(restart), preceding, Some(kind));
+            let what = format!("{kind} after {preceding} restarting at {restart}");
+            assert_eq!(layout.pages.len(), pages, "{what}");
+            assert_eq!(
+                layout.pages[preceding].parity_filler.is_some(),
+                filler,
+                "{what}"
+            );
+            assert!(!layout.pages.last().unwrap().fragments.is_empty(), "{what}");
         }
     }
 
@@ -1469,38 +1488,36 @@ mod tests {
 
     #[test]
     fn authored_even_page_uses_restart_instead_of_physical_parity() {
-        for headers in [false, true] {
-            let layout = restart_parity_layout(headers, Some(2), 2, Some("evenPage"));
-            assert_eq!(layout.pages.len(), 3, "headers={headers}");
-            assert_eq!(layout.pages[2].section_page_number, Some(2));
-            assert_eq!(layout.pages[2].parity_filler, None);
-            assert!(!layout.pages[2].fragments.is_empty());
-        }
+        let headers = false;
+        let layout = restart_parity_layout(headers, Some(2), 2, Some("evenPage"));
+        assert_eq!(layout.pages.len(), 3, "headers={headers}");
+        assert_eq!(layout.pages[2].section_page_number, Some(2));
+        assert_eq!(layout.pages[2].parity_filler, None);
+        assert!(!layout.pages[2].fragments.is_empty());
     }
 
     #[test]
     fn authored_even_page_rounds_an_odd_restart_without_a_filler() {
-        for headers in [false, true] {
-            for preceding in [1, 2] {
-                let (mut input, mut regions) =
-                    restart_parity_input(headers, Some(1), preceding, Some("evenPage"), 1);
-                for title_pg in [false, true] {
-                    regions.sections[1].title_pg = title_pg;
-                    let mut layout = crate::compute_layout_input(&mut input).unwrap();
-                    apply_document_regions(&mut layout, &regions);
-                    assert_eq!(layout.pages.len(), preceding + 1);
-                    let first = &layout.pages[preceding];
-                    assert_eq!(first.number as usize, preceding + 1);
-                    assert_eq!(first.section_page_number, Some(2));
-                    assert_eq!(first.page_label.as_deref(), Some("2"));
-                    assert_eq!(first.section_page_index, Some(0));
-                    assert_eq!(first.parity_filler, None);
-                    assert!(!first.fragments.is_empty());
-                    assert_eq!(
-                        regions.sections[1].page_numbering.as_ref().unwrap().start,
-                        Some(1)
-                    );
-                }
+        let headers = false;
+        for preceding in [1, 2] {
+            let (mut input, mut regions) =
+                restart_parity_input(headers, Some(1), preceding, Some("evenPage"), 1);
+            for title_pg in [false, true] {
+                regions.sections[1].title_pg = title_pg;
+                let mut layout = crate::compute_layout_input(&mut input).unwrap();
+                apply_document_regions(&mut layout, &regions);
+                assert_eq!(layout.pages.len(), preceding + 1);
+                let first = &layout.pages[preceding];
+                assert_eq!(first.number as usize, preceding + 1);
+                assert_eq!(first.section_page_number, Some(2));
+                assert_eq!(first.page_label.as_deref(), Some("2"));
+                assert_eq!(first.section_page_index, Some(0));
+                assert_eq!(first.parity_filler, None);
+                assert!(!first.fragments.is_empty());
+                assert_eq!(
+                    regions.sections[1].page_numbering.as_ref().unwrap().start,
+                    Some(1)
+                );
             }
         }
     }

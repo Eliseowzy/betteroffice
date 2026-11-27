@@ -1419,7 +1419,10 @@ fn place<F: PartialEq>(
             }
 
             LayoutBlock::PageBreak(_) => {
-                paginator.force_authored_page_break(false);
+                let ends_section_mark = i >= 2
+                    && matches!(measured[i - 1].block, LayoutBlock::SectionBreak(_))
+                    && matches!(measured[i - 2].block, LayoutBlock::Paragraph(_));
+                paginator.force_authored_page_break(ends_section_mark);
             }
 
             LayoutBlock::ColumnBreak(_) => {
@@ -1442,9 +1445,9 @@ fn place<F: PartialEq>(
                         next_type,
                     );
                 let parity_restart = match next_type {
-                    Some(SectionBreakType::OddPage | SectionBreakType::EvenPage) => {
-                        restart.map(|restart| restart.start)
-                    }
+                    Some(SectionBreakType::OddPage | SectionBreakType::EvenPage) => restart
+                        .filter(|restart| !restart.align_parity)
+                        .map(|restart| restart.start),
                     _ => None,
                 };
                 let next_type = match (next_type, restart) {
@@ -1941,6 +1944,8 @@ fn layout_paragraph(
 
         if section_mark {
             paginator.push_section_mark(fragment);
+        } else if !paginator.fits_with_trailing(0.0, 0.0, state_idx) {
+            paginator.push_fragment_direct(Fragment::Paragraph(fragment));
         } else {
             paginator.add_fragment(
                 Fragment::Paragraph(fragment),

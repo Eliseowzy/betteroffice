@@ -666,6 +666,9 @@ pub struct ParagraphAttrs {
     pub style_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_style_id: Option<String>,
+    /// Display name of the paragraph's style, read by STYLEREF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contextual_spacing: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1039,8 @@ pub struct TableBlock {
     pub cell_margin_left: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_margin_right: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<f64>,
     /// Report the cell edges without a visible border as view-only guides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gridlines: Option<bool>,
@@ -1703,6 +1708,7 @@ impl PartialEq for TableBlock {
             compatibility_mode: _,
             cell_margin_left: _,
             cell_margin_right: _,
+            cell_spacing: _,
             gridlines: _,
             first_column: _,
             pm_start: _,
@@ -1728,6 +1734,7 @@ impl PartialEq for TableBlock {
             && self.compatibility_mode == other.compatibility_mode
             && self.cell_margin_left == other.cell_margin_left
             && self.cell_margin_right == other.cell_margin_right
+            && self.cell_spacing == other.cell_spacing
             && self.gridlines == other.gridlines
             && self.first_column == other.first_column
     }

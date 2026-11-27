@@ -140,6 +140,16 @@
       "Sized": 15.5,
       "TOC3": 10
     },
+    "paragraphStyleNames": {
+      "Child": "Child",
+      "Contents2": "toc 2",
+      "Loop1": "Loop 1",
+      "Loop2": "Loop 2",
+      "Normal": "Normal",
+      "Orphan": "Orphan",
+      "Sized": "Sized",
+      "TOC3": "Third level"
+    },
     "showHiddenText": false,
     "themeColors": {
       "accent1": "4472C4",

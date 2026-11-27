@@ -112,6 +112,22 @@ pub struct CellContentLayout {
     pub content_height: f64,
 }
 
+pub(crate) fn cell_top_inset(top: f64, first_row: bool, exact: bool, spacing: f64) -> f64 {
+    if spacing > 0.0 {
+        if first_row {
+            2.0 * (top + spacing)
+        } else if exact {
+            top
+        } else {
+            2.0 * spacing + top
+        }
+    } else if first_row || exact {
+        top
+    } else {
+        top / 2.0
+    }
+}
+
 pub(crate) fn cell_vertical_offset(
     alignment: Option<&str>,
     cell_height: f64,

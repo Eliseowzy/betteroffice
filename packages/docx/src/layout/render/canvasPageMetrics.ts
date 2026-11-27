@@ -53,19 +53,30 @@ export function snapCanvasLength(length: number, scale?: CanvasPageScale): numbe
   return valid ? Math.round(length * valid.unitScale) / valid.unitScale : length;
 }
 
+/** A page as the column stacks it. */
+export interface CanvasStackPage {
+  width: number;
+  height: number;
+  /** A parity filler takes no room in the column: Word's Print Layout hides it. */
+  parityFiller?: boolean;
+}
+
 /**
  * Page boxes stacked down a column. With a scale, each box spans its canvas
  * backing pixels exactly and every top falls on a whole device pixel, so page
  * bitmaps are shown 1:1 instead of resampled. Every surface that converts
- * between page and column coordinates reads its tops from here.
+ * between page and column coordinates reads its tops from here. A parity
+ * filler keeps its index but gets a zero-height box and no gap, matching the
+ * `display: none` page the canvas column renders for it.
  */
 export function canvasPageStack(
-  pages: readonly { width: number; height: number }[],
+  pages: readonly CanvasStackPage[],
   { scale, zoom = 1, padding = 0 }: CanvasPageStackOptions = {}
 ): CanvasPageBox[] {
   const gap = snapCanvasLength(CANVAS_PAGE_GAP_PX, scale);
   let top = snapCanvasLength(padding, scale);
   return pages.map((page) => {
+    if (page.parityFiller) return { top, width: canvasPageLength(page.width, scale, zoom), height: 0 };
     const box = { top, width: canvasPageLength(page.width, scale, zoom), height: canvasPageLength(page.height, scale, zoom) };
     top += box.height + gap;
     return box;
@@ -78,6 +89,10 @@ export function canvasPageStack(
  * display-list rect into host coordinates.
  */
 export function canvasPageTops(queries: DisplayListQueries): number[] {
-  const sizes = Array.from({ length: queries.pageCount() }, (_, index) => queries.pageSize(index) ?? { width: 0, height: 0 });
+  const pages = queries.displayList?.pages ?? [];
+  const sizes = Array.from({ length: queries.pageCount() }, (_, index) => ({
+    ...(queries.pageSize(index) ?? { width: 0, height: 0 }),
+    parityFiller: pages[index]?.parityFiller === true,
+  }));
   return canvasPageStack(sizes, { padding: CANVAS_PAGES_PADDING_PX }).map(({ top }) => top);
 }

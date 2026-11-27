@@ -269,6 +269,7 @@ impl<'a> RowBreaks<'a> {
                             .map(|(index, cell)| {
                                 let measure = measured.cells.get(index)?;
                                 let kept = cell_row_geometry(
+                                    self.block,
                                     cell,
                                     measure,
                                     r,
@@ -278,6 +279,7 @@ impl<'a> RowBreaks<'a> {
                                     self.block.floating.is_none(),
                                 );
                                 let lines = cell_row_geometry(
+                                    self.block,
                                     cell,
                                     measure,
                                     r,
@@ -623,7 +625,9 @@ struct CellRowGeometry {
     end: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cell_row_geometry(
+    block: &TableBlock,
     cell: &TableCell,
     measured: &TableCellExtent,
     source_row: usize,
@@ -639,11 +643,13 @@ fn cell_row_geometry(
         edge.filter(|edge| !matches!(edge.style.as_deref(), Some("none" | "nil")))
             .map_or(0.0, |edge| edge.width.unwrap_or(1.0))
     };
-    let border_top = if source_row == 0 {
-        border_width(cell.borders.as_ref().and_then(|b| b.top.as_ref()))
-    } else {
-        0.0
-    };
+    let top = border_width(cell.borders.as_ref().and_then(|b| b.top.as_ref()));
+    let border_top = crate::cell_layout::cell_top_inset(
+        top,
+        source_row == 0,
+        block.rows[source_row].is_exact_height(),
+        block.cell_spacing.unwrap_or(0.0),
+    );
     let border_bottom = border_width(cell.borders.as_ref().and_then(|b| b.bottom.as_ref()));
     let layout = layout_cell_content(Some(&cell.blocks), Some(&measured.blocks), pad_top);
     let cell_end = (source_row + row_span).min(row_tops.len() - 1);
@@ -739,6 +745,7 @@ fn row_break_info(
                 continue;
             };
             let geometry = cell_row_geometry(
+                block,
                 source_cell,
                 measured_cell,
                 g.row_index,

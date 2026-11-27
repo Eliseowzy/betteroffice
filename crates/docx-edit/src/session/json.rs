@@ -45,6 +45,14 @@ pub(crate) fn parse_render_env(env_json: &str) -> EngineResult<crate::bridge::Re
         .and_then(Value::as_str)
         .filter(|style| !style.is_empty())
         .map(str::to_owned);
+    if let Some(Value::Object(names)) = value.get("paragraphStyleNames") {
+        for (key, entry) in names {
+            if let Some(name) = entry.as_str() {
+                env.paragraph_style_names
+                    .insert(key.clone(), name.to_owned());
+            }
+        }
+    }
     if let Some(Value::Object(sizes)) = value.get("paragraphStyleFontSizes") {
         for (key, entry) in sizes {
             if let Some(size) = entry.as_f64() {

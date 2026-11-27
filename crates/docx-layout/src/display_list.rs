@@ -159,6 +159,10 @@ pub struct DisplayPage {
     /// For an unbuilt page, the header and footer parts its build paints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hf_parts: Option<HfParts>,
+    /// The blank sheet an `oddPage` / `evenPage` section start inserts to
+    /// reach its parity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parity_filler: bool,
 }
 
 /// The page rect a host's layout reservation takes, in page coordinates.
@@ -1646,6 +1650,9 @@ struct HeadersFootersContentIn {
 struct HfVariantContentIn {
     r_id: String,
     kind: HfKind,
+    /// The section whose page geometry the variant was measured at.
+    #[serde(default)]
+    section_index: Option<u64>,
     #[serde(default)]
     measured: Vec<MeasuredBlockIn>,
     #[serde(default)]
@@ -2301,6 +2308,10 @@ pub(crate) struct ParaAttrsIn {
     #[serde(default)]
     list_marker: Option<String>,
     #[serde(default)]
+    style_id: Option<String>,
+    #[serde(default)]
+    style_name: Option<String>,
+    #[serde(default)]
     list_is_bullet: Option<bool>,
     /// w:vanish on the numbering level rPr — a hidden marker reserves no slot
     #[serde(default)]
@@ -2420,6 +2431,8 @@ pub(crate) struct TableBlockIn {
     #[serde(default)]
     cell_margin_left: Option<f64>,
     #[serde(default)]
+    cell_spacing: Option<f64>,
+    #[serde(default)]
     caption: Option<String>,
     #[serde(default)]
     description: Option<String>,
@@ -2479,6 +2492,10 @@ pub(crate) struct TableRowIn {
     grid_after: Option<u64>,
     #[serde(default)]
     is_header: Option<bool>,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    height_rule: Option<String>,
     #[serde(default)]
     tracked_ins: Option<RevisionInfoIn>,
     #[serde(default)]
@@ -3704,6 +3721,8 @@ fn block_key(id: &Value) -> Cow<'_, str> {
 }
 
 const DEFAULT_FONT_PT: f64 = 11.0;
+/// A `fontChains` entry marking the chains as for measuring tab leaders only.
+const LEADER_FONTS_KEY: &str = "@betteroffice/fonts/leader";
 pub(crate) const DEFAULT_FONT_FAMILY: &str = "Calibri";
 const REVISION_INS_COLOR: &str = "#2e7d32";
 const REVISION_DEL_COLOR: &str = "#c62828";
@@ -5000,12 +5019,18 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) cached_page_totals: bool,
     /// Shaping fonts for glyph-run emission.
     pub(crate) shape: Option<&'a ShapeFonts<'a>>,
+    /// Fonts for measuring tab leader glyphs when text itself is not shaped.
+    pub(crate) leader_fonts: Option<&'a ShapeFonts<'a>>,
     /// Per-page PAGE/NUMPAGES widths for header/footer field lines.
     pub(crate) field_widths: Option<&'a FieldWidthMap>,
     /// Collects the page's reservation rects; `None` drops them.
     pub(crate) reservations: Option<&'a std::cell::RefCell<Vec<DisplayReservation>>>,
     /// Collects the page's table gridlines; `None` drops them.
     pub(crate) gridlines: Option<&'a std::cell::RefCell<Vec<DisplayGridline>>>,
+    /// Body paragraphs of every page, which header/footer STYLEREF fields read.
+    pub(crate) style_refs: Option<&'a [Vec<&'a ParagraphBlockIn>]>,
+    /// A footer's STYLEREF takes the last match on the page, a header's the first.
+    pub(crate) style_ref_last: bool,
 }
 
 impl RenderCtx<'_> {
@@ -6122,13 +6147,19 @@ fn recompose_hf_region(
     shape: Option<&ShapeFonts<'_>>,
     reservations: &std::cell::RefCell<Vec<DisplayReservation>>,
     gridlines: &std::cell::RefCell<Vec<DisplayGridline>>,
+    style_refs: Option<&[Vec<&ParagraphBlockIn>]>,
 ) {
-    let Some(variant) = hf
-        .variants
-        .iter()
-        .rev()
-        .find(|variant| variant.r_id == region.r_id && variant.kind == region.kind)
-    else {
+    let matching = || {
+        hf.variants
+            .iter()
+            .filter(|variant| variant.r_id == region.r_id && variant.kind == region.kind)
+    };
+    let own = page.section_index.and_then(|section| {
+        matching()
+            .filter(|variant| variant.section_index.is_some_and(|index| index <= section))
+            .max_by_key(|variant| variant.section_index)
+    });
+    let Some(variant) = own.or_else(|| matching().next_back()) else {
         return;
     };
     let field_widths: FieldWidthMap = variant
@@ -6151,9 +6182,12 @@ fn recompose_hf_region(
         total_pages,
         cached_page_totals,
         shape,
+        leader_fonts: None,
         field_widths: (!field_widths.is_empty()).then_some(&field_widths),
         reservations: Some(reservations),
         gridlines: Some(gridlines),
+        style_refs,
+        style_ref_last: region.kind == HfKind::Footer,
     };
     let content_width = page.size.w - page.margins.left - page.margins.right;
     let height = variant
@@ -6363,7 +6397,13 @@ fn build_display_list_selected(
     selected_pages: Option<&HashSet<usize>>,
 ) -> DisplayList {
     // Without font chains every text run stays a TextRunPrimitive.
+    let leader_only = input.font_chains.contains_key(LEADER_FONTS_KEY);
     let shape_fonts = ShapeFonts::build(input, fonts);
+    let (text_shape, leader_shape) = if leader_only {
+        (None, shape_fonts.as_ref())
+    } else {
+        (shape_fonts.as_ref(), None)
+    };
     let render_options = serde_json::to_string(&input.options)
         .ok()
         .and_then(|s| serde_json::from_str::<RenderOptionsIn>(&s).ok())
@@ -6390,6 +6430,29 @@ fn build_display_list_selected(
     } else {
         input.layout.pages.len() as u64
     };
+    let page_paragraphs: Vec<Vec<&ParagraphBlockIn>> = if input.headers_footers.is_some() {
+        input
+            .layout
+            .pages
+            .iter()
+            .map(|page| {
+                page.fragments
+                    .iter()
+                    .filter_map(|fragment| match fragment {
+                        FragmentIn::Paragraph(fragment) => {
+                            match &by_id.get(block_key(&fragment.block_id).as_ref())?.block {
+                                BlockIn::Paragraph(block) => Some(&**block),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut pages =
         Vec::with_capacity(selected_pages.map_or(input.layout.pages.len(), HashSet::len));
 
@@ -6405,10 +6468,13 @@ fn build_display_list_selected(
             page_index,
             total_pages,
             cached_page_totals: input.layout.cached_page_totals,
-            shape: shape_fonts.as_ref(),
+            shape: text_shape,
+            leader_fonts: leader_shape,
             field_widths: None,
             reservations: Some(&page_reservations),
             gridlines: Some(&page_gridlines),
+            style_refs: None,
+            style_ref_last: false,
         };
         let mut prims: Vec<Primitive> = Vec::new();
         let mut page_borders: Vec<PageBorderPrimitive> = Vec::new();
@@ -6694,7 +6760,8 @@ fn build_display_list_selected(
                 page_index,
                 total_pages,
                 input.layout.cached_page_totals,
-                shape_fonts.as_ref(),
+                text_shape,
+                Some(&page_paragraphs),
             ),
             None => (None, None),
         };
@@ -6707,9 +6774,10 @@ fn build_display_list_selected(
                     page_index,
                     total_pages,
                     input.layout.cached_page_totals,
-                    shape_fonts.as_ref(),
+                    text_shape,
                     &page_reservations,
                     &page_gridlines,
+                    Some(&page_paragraphs),
                 );
             }
             if let Some(region) = &mut footer {
@@ -6720,9 +6788,10 @@ fn build_display_list_selected(
                     page_index,
                     total_pages,
                     input.layout.cached_page_totals,
-                    shape_fonts.as_ref(),
+                    text_shape,
                     &page_reservations,
                     &page_gridlines,
+                    Some(&page_paragraphs),
                 );
             }
         }
@@ -6752,6 +6821,7 @@ fn build_display_list_selected(
             unbuilt: false,
             position_span: None,
             hf_parts: None,
+            parity_filler: page.parity_filler == Some(true),
         });
     }
 
@@ -7005,6 +7075,7 @@ pub(crate) fn emit_paragraph_fragment(
     {
         fallback_ctx = RenderCtx {
             shape: None,
+            leader_fonts: ctx.leader_fonts,
             page_label: ctx.page_label.clone(),
             ..*ctx
         };
@@ -7084,14 +7155,15 @@ pub(crate) fn emit_paragraph_fragment(
             }));
         }
         if let Some(borders) = attrs.and_then(|a| a.borders.as_ref()) {
+            let (float_left, float_right) = shared_float_offsets(measure, frag);
             emit_paragraph_borders(
                 prims,
                 borders,
                 prev_borders,
                 next_borders,
-                origin_x,
+                origin_x + float_left,
                 origin_y,
-                frag.width,
+                frag.width - float_left - float_right,
                 frag.height,
                 if !is_rtl && indent_left != 0.0 {
                     indent_left - hanging
@@ -8396,7 +8468,7 @@ fn emit_line<'a>(
                         *width,
                         *logical_order,
                         block_ref,
-                        ctx.shape,
+                        ctx.shape.or(ctx.leader_fonts),
                     );
                     if run.pm_start.is_some() {
                         emitted_positioned_text = true;
@@ -8779,6 +8851,13 @@ fn emit_tab_leader(
         }));
         return;
     }
+    if leader == "dot"
+        && let Some(prim) =
+            dot_leader_text(tab, x, baseline, width, logical_order, block_ref, shape)
+    {
+        prims.push(prim);
+        return;
+    }
     let font_px = effective_font_px_of(&tab.fmt);
     let thickness = (font_px / 16.0).round().max(1.0);
     let (dashed, dotted, y, h) = match leader {
@@ -8814,6 +8893,74 @@ fn emit_tab_leader(
         dotted,
         attrs,
     }));
+}
+
+/// Dot leader as real '.' glyphs on a grid of the dot advance anchored at the page origin, as Word draws it.
+fn dot_leader_text(
+    tab: &TabRunIn,
+    x: f64,
+    baseline: f64,
+    width: f64,
+    logical_order: Option<u64>,
+    block_ref: &BlockRef,
+    shape: Option<&ShapeFonts<'_>>,
+) -> Option<Primitive> {
+    let fonts = shape?;
+    let fmt = &tab.fmt;
+    let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+    let chain = fonts.chain_for(family, fmt.bold == Some(true), fmt.italic == Some(true))?;
+    let font = *chain.ids.first()?;
+    let advance = painted_text_width(
+        fonts,
+        font,
+        ".",
+        fmt,
+        base_bidi_level(fmt.rtl == Some(true)),
+        false,
+        chain.coverage_only,
+    )?;
+    if !advance.is_finite() || advance <= 0.0 {
+        return None;
+    }
+    const EPS: f64 = 1e-3;
+    let first = (x / advance - EPS).ceil();
+    let last = ((x + width) / advance + EPS).floor();
+    let count = (last - first).max(0.0) as usize;
+    if count == 0 {
+        return None;
+    }
+    let text = ".".repeat(count);
+    let mut attrs = block_ref.attrs();
+    attrs.doc_start = tab.pm_start;
+    attrs.doc_end = tab.pm_end;
+    attrs.logical_order = logical_order.or(fmt.logical_order);
+    attrs.bidi_level = fmt.bidi_level;
+    Some(Primitive::Text(TextRunPrimitive {
+        paint_text: None,
+        text,
+        x: px(first * advance),
+        baseline_y: px(baseline),
+        width: px(count as f64 * advance),
+        paint_clip: None,
+        font: resolved_css_font(shape, ".", fmt),
+        scripts: None,
+        color: run_color(fmt),
+        letter_spacing: None,
+        word_spacing: None,
+        rtl: fmt.rtl.filter(|rtl| *rtl),
+        opacity: None,
+        rotation_deg: None,
+        horizontal_scale: horizontal_scale_of(fmt),
+        substitute_scale: None,
+        all_caps: false,
+        small_caps: false,
+        hidden: false,
+        text_shadow: None,
+        text_outline: false,
+        emphasis_mark: None,
+        text_effect: None,
+        attrs,
+    }))
 }
 
 fn underline_decoration(
@@ -9801,7 +9948,97 @@ fn field_text(f: &FieldRunIn, ctx: &RenderCtx<'_>) -> String {
             }
         }
         Some("NUMPAGES") => ctx.total_pages.to_string(),
-        _ => f.fallback.clone().unwrap_or_default(),
+        _ => style_ref_text(f, ctx).unwrap_or_else(|| f.fallback.clone().unwrap_or_default()),
+    }
+}
+
+/// Canonical form of a style name; Word matches the localized built-in
+/// heading names against the English ones.
+fn canonical_style_name(name: &str) -> String {
+    let compact: String = name
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    match compact.strip_prefix("标题") {
+        Some(level) => format!("heading{level}"),
+        None => compact,
+    }
+}
+
+fn paragraph_text(block: &ParagraphBlockIn) -> String {
+    let mut text = String::new();
+    for run in &block.runs {
+        match run {
+            RunIn::Text(run) => text.push_str(&run.text),
+            RunIn::Field(field) => text.push_str(field.fallback.as_deref().unwrap_or_default()),
+            _ => {}
+        }
+    }
+    text.trim().to_owned()
+}
+
+/// A header/footer STYLEREF resolved against the page's paragraphs: the first
+/// match on the page (the last in a footer or with `\l`), else the nearest
+/// earlier one. `None` leaves the cached result.
+fn style_ref_text(f: &FieldRunIn, ctx: &RenderCtx<'_>) -> Option<String> {
+    let pages = ctx.style_refs?;
+    let instruction = f.instruction.as_deref()?;
+    let rest = instruction.trim_start();
+    let keyword_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    if !rest[..keyword_end].eq_ignore_ascii_case("STYLEREF") {
+        return None;
+    }
+    let rest = rest[keyword_end..].trim_start();
+    let (name, tail) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let end = quoted.find('"')?;
+            (&quoted[..end], &quoted[end + 1..])
+        }
+        None => {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        }
+    };
+    if name.is_empty() || name.starts_with('\\') {
+        return None;
+    }
+    let mut number = false;
+    let mut last = ctx.style_ref_last;
+    for switch in tail.split('\\').skip(1) {
+        match switch.chars().next()? {
+            'n' | 'r' | 'w' => number = true,
+            'l' => last = true,
+            's' | 'p' | 't' | 'f' => return None,
+            _ => {}
+        }
+    }
+    let wanted = canonical_style_name(name);
+    let matches = |block: &&&ParagraphBlockIn| {
+        block.attrs.as_ref().is_some_and(|attrs| {
+            [attrs.style_name.as_deref(), attrs.style_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|style| canonical_style_name(style) == wanted)
+        })
+    };
+    let page = pages.get(ctx.page_index)?;
+    let on_page = if last {
+        page.iter().rev().find(matches)
+    } else {
+        page.iter().find(matches)
+    };
+    let block = on_page.or_else(|| {
+        pages[..ctx.page_index]
+            .iter()
+            .rev()
+            .find_map(|page| page.iter().rev().find(matches))
+    })?;
+    if number {
+        let marker = block.attrs.as_ref()?.list_marker.as_deref()?;
+        Some(marker.trim().trim_end_matches('.').trim_end().to_owned())
+    } else {
+        Some(paragraph_text(block))
     }
 }
 
@@ -10195,6 +10432,24 @@ fn emit_horizontal_rule(
 /// fragment opens its group (between-rule otherwise), bottom only when it
 /// closes it, left/right on every member, plus the §17.3.1.4 bar edge
 #[allow(clippy::too_many_arguments)]
+fn shared_float_offsets(measure: &ParagraphExtentIn, frag: &ParagraphFragmentIn) -> (f64, f64) {
+    let to = frag.to_line.min(measure.lines.len());
+    let lines = measure.lines.get(frag.from_line.min(to)..to).unwrap_or(&[]);
+    let offsets = |line: &LineIn| {
+        (
+            line.left_offset.filter(|v| v.is_finite()).unwrap_or(0.0),
+            line.right_offset.filter(|v| v.is_finite()).unwrap_or(0.0),
+        )
+    };
+    let Some(first) = lines.first().map(offsets) else {
+        return (0.0, 0.0);
+    };
+    if first == (0.0, 0.0) || lines.iter().any(|line| offsets(line) != first) {
+        return (0.0, 0.0);
+    }
+    (first.0.max(0.0), first.1.max(0.0))
+}
+
 fn emit_paragraph_borders(
     prims: &mut Vec<Primitive>,
     borders: &ParaBordersIn,
@@ -11815,6 +12070,7 @@ fn table_metadata(
 struct VisibleRow {
     row_index: usize,
     frag_y: f64,
+    content_shift: f64,
     is_first_in_fragment: bool,
     band_height: Option<f64>,
 }
@@ -11824,6 +12080,7 @@ struct VisibleRow {
 struct CellPaint {
     grid_index: usize,
     cell_y: f64,
+    content_shift: f64,
     cell_h: f64,
     content_h: f64,
     is_first_row: bool,
@@ -11856,6 +12113,23 @@ struct TablePaintPlan {
 impl TablePaintPlan {
     fn new(frag: &TableFragmentIn, block: &TableBlockIn, measure: &TableExtentIn) -> Self {
         let row_tops = row_y_positions(&measure.rows);
+        let exact_tops: Vec<f64> = std::iter::once(0.0)
+            .chain(measure.rows.iter().scan(0.0, |y, row| {
+                *y += row.height;
+                Some(*y)
+            }))
+            .collect();
+        let rounding = |r: usize| {
+            let exact = block.rows.get(r).is_some_and(|row| {
+                row.height_rule.as_deref() == Some("exact") && row.height.is_some()
+            });
+            if frag.cell_clips.is_some() || !exact {
+                return 0.0;
+            }
+            let at = |tops: &[f64], i: usize| tops.get(i).copied().unwrap_or(0.0);
+            (at(&exact_tops, r) - at(&exact_tops, frag.row_start))
+                - (at(&row_tops, r) - at(&row_tops, frag.row_start))
+        };
         let grid = compute_cell_grid(block, &measure.column_widths);
         let row_count = block.rows.len();
         let col_count = grid
@@ -11923,6 +12197,7 @@ impl TablePaintPlan {
                 visible.push(VisibleRow {
                     row_index: r,
                     frag_y: hy,
+                    content_shift: 0.0,
                     is_first_in_fragment: r == 0,
                     band_height: None,
                 });
@@ -11961,6 +12236,7 @@ impl TablePaintPlan {
             visible.push(VisibleRow {
                 row_index,
                 frag_y,
+                content_shift: rounding(row_index),
                 is_first_in_fragment,
                 band_height,
             });
@@ -11990,6 +12266,7 @@ impl TablePaintPlan {
             paints.push(CellPaint {
                 grid_index,
                 cell_y: to_frag_y(row_tops.get(g.row_index).copied().unwrap_or(0.0)),
+                content_shift: rounding(g.row_index),
                 cell_h: span_height(g),
                 content_h: span_height(g),
                 is_first_row: false,
@@ -12013,6 +12290,7 @@ impl TablePaintPlan {
                 paints.push(CellPaint {
                     grid_index,
                     cell_y: vr.frag_y,
+                    content_shift: vr.content_shift,
                     cell_h,
                     content_h: if vr.band_height.is_some() {
                         measure
@@ -12117,7 +12395,11 @@ impl TablePaintPlan {
                 (cy + (clip.bottom - clip.top)).min(self.clip_bottom_y),
             )
         } else {
-            (cy, self.cell_clip_top(g), self.clip_bottom_y)
+            (
+                cy + paint.content_shift,
+                self.cell_clip_top(g),
+                self.clip_bottom_y,
+            )
         }
     }
 }
@@ -12595,7 +12877,7 @@ pub(crate) fn emit_table_fragment(
             cell_content_frame(
                 cell,
                 measure,
-                &CellPaintRef::from(p.g),
+                &CellPaintRef::new(p.g, block),
                 cx,
                 content_y,
                 paint.content_h,
@@ -12629,7 +12911,7 @@ pub(crate) fn emit_table_fragment(
         } else {
             cell_clip_bottom
         };
-        if let Some((frame, cell_measure)) = content_frame {
+        if let Some((frame, cell_measure)) = &content_frame {
             let content_cuts = frame.content_cuts(frag, g);
             emit_cell_content(
                 prims,
@@ -12661,6 +12943,19 @@ pub(crate) fn emit_table_fragment(
             } else if let Some(attrs) = doc_attrs_mut(primitive) {
                 apply_clip_group(attrs, clip_id.clone(), cell_clip.clone());
             }
+        }
+        if let Some((frame, cell_measure)) = &content_frame {
+            let content_cuts = frame.content_cuts(frag, g);
+            emit_cell_overlay_shapes(
+                prims,
+                cell,
+                cell_measure,
+                frame,
+                content_cuts.0 || content_cuts.1,
+                ctx,
+                p.selectable,
+                &cell_ref,
+            );
         }
     }
 
@@ -12805,6 +13100,17 @@ impl CellContentFrame {
         )
     }
 
+    fn anchor_paragraph(cell: &TableCellIn, index: usize) -> usize {
+        (index..cell.blocks.len())
+            .find(|&i| matches!(cell.blocks[i], BlockIn::Paragraph(_)))
+            .or_else(|| {
+                (0..index)
+                    .rev()
+                    .find(|&i| matches!(cell.blocks[i], BlockIn::Paragraph(_)))
+            })
+            .unwrap_or(index)
+    }
+
     fn shows_anchor(
         &self,
         cell: &TableCellIn,
@@ -12815,14 +13121,7 @@ impl CellContentFrame {
         if !split_row {
             return true;
         }
-        let anchor = (index..cell.blocks.len())
-            .find(|&i| matches!(cell.blocks[i], BlockIn::Paragraph(_)))
-            .or_else(|| {
-                (0..index)
-                    .rev()
-                    .find(|&i| matches!(cell.blocks[i], BlockIn::Paragraph(_)))
-            })
-            .unwrap_or(index);
+        let anchor = Self::anchor_paragraph(cell, index);
         let y = self.content_top + self.block_tops[anchor];
         match measure.blocks.get(anchor) {
             Some(MeasureIn::Paragraph(paragraph)) => {
@@ -12884,18 +13183,17 @@ fn cell_content_frame<'m>(
             .map(|b| b.width.unwrap_or(1.0))
             .unwrap_or(0.0)
     };
-    let (border_left, border_top, border_bottom) = match &cell.borders {
-        Some(b) => (
-            if is_first_col { edge_w(&b.left) } else { 0.0 },
-            if p.row_index == 0 {
-                edge_w(&b.top)
-            } else {
-                0.0
-            },
-            edge_w(&b.bottom),
-        ),
-        None => (0.0, 0.0, 0.0),
-    };
+    let borders = cell.borders.as_ref();
+    let border_left = borders
+        .filter(|_| is_first_col)
+        .map_or(0.0, |b| edge_w(&b.left));
+    let border_top = crate::cell_layout::cell_top_inset(
+        borders.map_or(0.0, |b| edge_w(&b.top)),
+        p.row_index == 0,
+        p.exact_row,
+        p.cell_spacing,
+    );
+    let border_bottom = borders.map_or(0.0, |b| edge_w(&b.bottom));
 
     // Paragraph spacing collapses within the cell flow.
     let mut block_tops: Vec<f64> = Vec::with_capacity(cell.blocks.len());
@@ -13005,7 +13303,7 @@ fn emit_cell_content(
     prims: &mut Vec<Primitive>,
     cell: &TableCellIn,
     cell_measure: &TableCellExtentIn,
-    frame: CellContentFrame,
+    frame: &CellContentFrame,
     line_clip: Option<(f64, f64)>,
     split_row: bool,
     ctx: &RenderCtx<'_>,
@@ -13024,7 +13322,7 @@ fn emit_cell_content(
         clip_bottom_y,
         ref block_tops,
         ..
-    } = frame;
+    } = *frame;
     let rotated = rotation != 0.0;
     let windowed_lines = line_clip.is_some();
     let (cull_top_y, cull_bottom_y) = line_clip.unwrap_or((clip_top_y, clip_bottom_y));
@@ -13038,7 +13336,7 @@ fn emit_cell_content(
         cell,
         cell_measure,
         block_ref,
-        &frame,
+        frame,
         split_row,
         cell_ref,
         selectable,
@@ -13054,7 +13352,7 @@ fn emit_cell_content(
                 shape.position.is_some(),
                 shape.wrap_type.as_deref(),
             )
-            && !frame.shows_anchor(cell, cell_measure, i, split_row)
+            && (!rotated || !frame.shows_anchor(cell, cell_measure, i, split_row))
         {
             continue;
         }
@@ -13296,7 +13594,7 @@ fn emit_cell_content(
         cell,
         cell_measure,
         block_ref,
-        &frame,
+        frame,
         split_row,
         cell_ref,
         selectable,
@@ -13323,6 +13621,89 @@ fn emit_cell_content(
         (cull_top_y, cull_bottom_y),
         rotated.then_some((physical, rotation)),
     );
+}
+
+/// Paints a cell's `wrapNone` drawings at their anchored positions, over the
+/// cell and unclipped by it. A rotated cell paints them with its content.
+#[allow(clippy::too_many_arguments)]
+fn emit_cell_overlay_shapes(
+    prims: &mut Vec<Primitive>,
+    cell: &TableCellIn,
+    cell_measure: &TableCellExtentIn,
+    frame: &CellContentFrame,
+    split_row: bool,
+    ctx: &RenderCtx<'_>,
+    selectable: bool,
+    cell_ref: &TableCellRef,
+) {
+    if frame.rotation != 0.0 {
+        return;
+    }
+    for (i, cell_block) in cell.blocks.iter().enumerate() {
+        let (BlockIn::Shape(shape), Some(MeasureIn::Shape(measure))) =
+            (cell_block, cell_measure.blocks.get(i))
+        else {
+            continue;
+        };
+        if !crate::cell_layout::cell_overlay_drawing(
+            shape.position.is_some(),
+            shape.wrap_type.as_deref(),
+        ) || !frame.shows_anchor(cell, cell_measure, i, split_row)
+        {
+            continue;
+        }
+        let anchor = CellContentFrame::anchor_paragraph(cell, i);
+        let width = if measure.width > 0.0 {
+            measure.width
+        } else {
+            shape.width
+        };
+        let height = if measure.height > 0.0 {
+            measure.height
+        } else {
+            shape.height
+        };
+        let content_height = frame.content_end - frame.content_top;
+        let (x, y) = crate::anchor::resolve_position(
+            shape.position.as_ref(),
+            width,
+            height,
+            &crate::anchor::AnchorFrame {
+                page_width: frame.content_width,
+                page_height: content_height,
+                margin_left: 0.0,
+                margin_right: 0.0,
+                margin_top: 0.0,
+                margin_bottom: 0.0,
+                flow_x: 0.0,
+                flow_y: frame.block_tops.get(anchor).copied().unwrap_or(0.0),
+                flow_width: frame.content_width,
+                flow_height: 0.0,
+                odd_page: ctx.page_number % 2 == 1,
+            },
+        );
+        let fragment = ShapeFragmentIn {
+            block_id: shape.id.clone(),
+            x: frame.content_x + x,
+            y: frame.content_top + y,
+            width,
+            height,
+            doc_start: if selectable { shape.doc_start } else { None },
+            doc_end: if selectable { shape.doc_end } else { None },
+            pm_start: if selectable { shape.pm_start } else { None },
+            pm_end: if selectable { shape.pm_end } else { None },
+            is_anchored: None,
+            z_index: None,
+        };
+        let before = prims.len();
+        emit_shape_fragment(prims, &fragment, shape, ctx);
+        for primitive in &mut prims[before..] {
+            if !selectable {
+                strip_doc_positions(primitive);
+            }
+            set_cell_ref(primitive, cell_ref);
+        }
+    }
 }
 
 /// Keeps a selectable paint's new reservation rects inside the cull band,
@@ -13800,7 +14181,7 @@ fn visit_table_fragment(
         let Some((frame, cell_measure)) = cell_content_frame(
             cell,
             measure,
-            &CellPaintRef::from(g),
+            &CellPaintRef::new(g, block),
             frag.x + g.x,
             content_y,
             paint.content_h,
@@ -13918,14 +14299,20 @@ struct CellPaintRef {
     row_index: usize,
     cell_index: usize,
     width: f64,
+    exact_row: bool,
+    cell_spacing: f64,
 }
 
-impl<'a> From<&'a GridCell> for CellPaintRef {
-    fn from(g: &'a GridCell) -> Self {
+impl CellPaintRef {
+    fn new(g: &GridCell, block: &TableBlockIn) -> Self {
         CellPaintRef {
             row_index: g.row_index,
             cell_index: g.cell_index,
             width: g.width,
+            exact_row: block.rows.get(g.row_index).is_some_and(|row| {
+                row.height_rule.as_deref() == Some("exact") && row.height.is_some()
+            }),
+            cell_spacing: block.cell_spacing.unwrap_or(0.0),
         }
     }
 }
@@ -14428,6 +14815,7 @@ fn unbuilt_page_with_span(
         hf_parts: headers_footers
             .map(|hf| crate::hf_bands::page_parts(hf, page, page_index))
             .filter(|parts| parts.header.is_some() || parts.footer.is_some()),
+        parity_filler: page.parity_filler == Some(true),
     }
 }
 
@@ -15624,6 +16012,53 @@ fn normalize_integral_json_numbers(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn header_styleref_follows_the_page_and_falls_back_to_earlier_pages() {
+        use super::*;
+        let paragraph = |style: &str, marker: &str, text: &str| -> ParagraphBlockIn {
+            serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "runs": [{"kind": "text", "text": text}],
+                "attrs": {"styleId": "1", "styleName": style, "listMarker": marker}
+            }))
+            .unwrap()
+        };
+        let one = paragraph("heading 1", "第1章 ", "绪论");
+        let two = paragraph("heading 1", "第2章 ", "方法");
+        let body = paragraph("Normal", "", "正文");
+        let pages = vec![vec![&one, &body], vec![&body], vec![&body, &two]];
+        let field = |instruction: &str| -> FieldRunIn {
+            serde_json::from_value(serde_json::json!({
+                "fieldType": "OTHER",
+                "rawType": "STYLEREF",
+                "instruction": instruction,
+                "fallback": "cached"
+            }))
+            .unwrap()
+        };
+        let ctx = |page_index: usize| RenderCtx {
+            leader_fonts: None,
+            page_number: page_index as u64 + 1,
+            page_label: None,
+            page_index,
+            total_pages: 3,
+            cached_page_totals: false,
+            shape: None,
+            field_widths: None,
+            reservations: None,
+            gridlines: None,
+            style_refs: Some(&pages),
+            style_ref_last: false,
+        };
+        let title = field(" STYLEREF \"标题 1\" ");
+        let number = field(" STYLEREF \"标题 1\" \\n ");
+        assert_eq!(field_text(&title, &ctx(0)), "绪论");
+        assert_eq!(field_text(&title, &ctx(1)), "绪论");
+        assert_eq!(field_text(&title, &ctx(2)), "方法");
+        assert_eq!(field_text(&number, &ctx(0)), "第1章");
+        assert_eq!(field_text(&number, &ctx(2)), "第2章");
+        assert_eq!(field_text(&field(" STYLEREF Missing "), &ctx(0)), "cached");
+    }
 
     #[test]
     fn shared_offsets_resolve_every_line_exactly_as_a_fresh_scan() {
@@ -16287,6 +16722,35 @@ mod tests {
             .position(|page| page.parity_filler == Some(true))
             .unwrap();
         assert_eq!(painted[filler - 1], HfParts::default());
+        let fonts = ooxml_text::FontStore::default();
+        let full = build_display_list(
+            &resident_build_input(&pagination, &layout, extras).unwrap(),
+            &fonts,
+        );
+        let (_, unbuilt) = build_resident_display_list_partial_with_fonts_observed(
+            &pagination,
+            &layout,
+            extras,
+            &fonts,
+            &|_| false,
+            &mut || {},
+        )
+        .unwrap();
+        for pages in [&full.pages, &unbuilt.pages] {
+            let flagged: Vec<bool> = pages.iter().map(|page| page.parity_filler).collect();
+            let expected: Vec<bool> = (0..layout.pages.len())
+                .map(|index| index == filler)
+                .collect();
+            assert_eq!(flagged, expected);
+        }
+        let wire = serde_json::to_value(&full.pages[filler]).unwrap();
+        assert_eq!(wire["parityFiller"], true);
+        assert!(
+            serde_json::to_value(&full.pages[0])
+                .unwrap()
+                .get("parityFiller")
+                .is_none()
+        );
         let headers: std::collections::BTreeSet<_> = painted
             .iter()
             .filter_map(|parts| parts.header.as_deref())

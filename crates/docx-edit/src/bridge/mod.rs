@@ -138,6 +138,9 @@ pub struct RenderEnv {
     pub note_numbering: Vec<docx_layout::footnotes::SectionNoteNumbering>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_paragraph_style_id: Option<String>,
+    /// Paragraph style names, keyed by style id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub paragraph_style_names: BTreeMap<String, String>,
     /// Resolved paragraph style chain font size in pt, keyed by style id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub paragraph_style_font_sizes: BTreeMap<String, f64>,
@@ -2629,6 +2632,13 @@ fn lower_table<T: ReadTxn>(
         });
     let layout_mode = map_string(tbl_pr, "tableLayout")
         .filter(|value| matches!(value.as_str(), "fixed" | "autofit"));
+    let cell_spacing = original
+        .and_then(|value| value.get("cellSpacing"))
+        .and_then(any_map)
+        .filter(|value| map_string(value, "type").as_deref() == Some("dxa"))
+        .and_then(|value| map_number(value, "value"))
+        .map(twips_to_pixels)
+        .filter(|value| value.is_finite() && *value > 0.0);
     let table_margin = |side: &str| {
         let twips = table_margins
             .and_then(|margins| map_number(margins, side))
@@ -2658,6 +2668,7 @@ fn lower_table<T: ReadTxn>(
         compatibility_mode,
         cell_margin_left: table_margin("left"),
         cell_margin_right: table_margin("right"),
+        cell_spacing,
         gridlines: env.show_table_gridlines.then_some(true),
         first_column: table_look_first_column(tbl_pr).then_some(true),
         pm_start: Some(pm_start as f64),
@@ -5658,6 +5669,12 @@ fn lower_paragraph_attrs(
         style_id: paragraph_style_id(values),
         ..ParagraphAttrs::default()
     };
+    result.style_name = result
+        .style_id
+        .as_deref()
+        .or(env.default_paragraph_style_id.as_deref())
+        .and_then(|id| env.paragraph_style_names.get(id))
+        .cloned();
     let raw_missing = result
         .style_id
         .as_deref()

@@ -185,7 +185,8 @@ const CanvasPageSurface = memo(function CanvasPageSurface({
       className="canvas-page"
       data-page-index={page.pageIndex}
       data-page-key={pageKey}
-      style={{ position: 'relative', width: page.width * zoom, height: page.height * zoom }}
+      data-parity-filler={page.parityFiller ? '' : undefined}
+      style={{ position: 'relative', width: page.width * zoom, height: page.height * zoom, display: page.parityFiller ? 'none' : undefined }}
     >
       <canvas
         ref={(el) => registerCanvas(pageKey, el)}

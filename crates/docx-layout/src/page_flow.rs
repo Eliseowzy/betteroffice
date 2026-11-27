@@ -1130,7 +1130,7 @@ impl Paginator {
         !self.float_bands(idx).is_empty()
     }
 
-    fn fits_with_trailing(&self, height: f64, trailing: f64, idx: usize) -> bool {
+    pub(crate) fn fits_with_trailing(&self, height: f64, trailing: f64, idx: usize) -> bool {
         let available = self.available_height_of(idx);
         let allowance = if available == self.states[idx].content_limit - self.states[idx].pen_y {
             trailing
@@ -1550,6 +1550,7 @@ impl crate::section_breaks::SectionBreakPaginator for Paginator {
 
     fn force_page_break(&mut self) -> u32 {
         let idx = Paginator::force_page_break(self);
+        self.leading_spacing_spent = 0.0;
         self.pages[self.states[idx].page_index].number
     }
 
@@ -2177,6 +2178,21 @@ mod tests {
         paginator.set_pen_y(first, 200.0);
         paginator.set_section_index(1);
         paginator
+    }
+
+    #[test]
+    fn a_section_break_on_a_pristine_page_restores_the_spent_space_before() {
+        let mut paginator = Paginator::new(
+            Size { w: 600.0, h: 600.0 },
+            margins(60.0, 80.0),
+            columns(),
+            None,
+        )
+        .unwrap();
+        paginator.force_authored_page_break(false);
+        assert_eq!(paginator.leading_spacing(24.0), 0.0);
+        crate::section_breaks::SectionBreakPaginator::force_page_break(&mut paginator);
+        assert_eq!(paginator.leading_spacing(24.0), 24.0);
     }
 
     #[test]

@@ -166,6 +166,16 @@
       "Subtitle": 15,
       "Title": 28
     },
+    "paragraphStyleNames": {
+      "Caption": "Caption",
+      "Heading1": "Heading 1",
+      "Heading2": "Heading 2",
+      "ListParagraph": "List Paragraph",
+      "Normal": "Normal",
+      "Quote": "Quote",
+      "Subtitle": "Subtitle",
+      "Title": "Title"
+    },
     "showHiddenText": false,
     "themeColors": {
       "accent1": "4472C4",
