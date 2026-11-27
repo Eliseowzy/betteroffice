@@ -3718,7 +3718,8 @@ fn font_px_of(fmt: &RunFormattingIn) -> f64 {
 
 fn script_scale_of(fmt: &RunFormattingIn) -> f64 {
     if fmt.superscript == Some(true) || fmt.subscript == Some(true) {
-        0.75
+        let base = fmt.font_size.unwrap_or(DEFAULT_FONT_PT);
+        ooxml_text::script_size_pt(base) / base
     } else {
         1.0
     }
@@ -3774,12 +3775,12 @@ fn fallback_text_width(text: &str, fmt: &RunFormattingIn, default_font_pt: f64) 
 /// is a smaller y coordinate.
 fn baseline_y_of(fmt: &RunFormattingIn, baseline: f64) -> f64 {
     let mut y = baseline - fmt.position_px.unwrap_or(0.0);
-    let script_font = effective_font_px_of(fmt);
+    let base = fmt.font_size.unwrap_or(DEFAULT_FONT_PT);
     if fmt.superscript == Some(true) {
-        y -= script_font * 0.4;
+        y -= ooxml_text::superscript_raise(base) * 96.0 / 72.0;
     }
     if fmt.subscript == Some(true) {
-        y += script_font * 0.2;
+        y += ooxml_text::subscript_drop(base) * 96.0 / 72.0;
     }
     y
 }
@@ -9441,7 +9442,39 @@ fn try_emit_glyph_runs(
     {
         return false;
     }
-    let resolve = |ch| chain.resolve_with_style(shape_fonts.store, ch, bold, italic, family);
+    let slots = fmt.font_slots.as_ref();
+    let east_asia_hint = slots.and_then(|slots| slots.hint.as_deref()) == Some("eastAsia");
+    let slot_of: Vec<usize> =
+        ooxml_text::font_slot_characters(text, fmt.complex_script == Some(true), east_asia_hint)
+            .map(|(_, slot)| slot)
+            .collect();
+    let slot_chains: [(&ShapeFontChain, &str); 4] = std::array::from_fn(|slot| {
+        let selected = slots.and_then(|slots| match slot {
+            0 => slots.ascii.as_deref(),
+            1 => slots.h_ansi.as_deref(),
+            2 => slots.east_asia.as_deref(),
+            _ => slots.cs.as_deref(),
+        });
+        selected
+            .filter(|name| !name.is_empty())
+            .and_then(|name| {
+                shape_fonts
+                    .chain_for(name, bold, italic)
+                    .filter(|chain| {
+                        !chain.ids.is_empty()
+                            && chain
+                                .ids
+                                .iter()
+                                .all(|&id| shape_fonts.store.metrics(id).is_ok())
+                    })
+                    .map(|chain| (chain, name))
+            })
+            .unwrap_or((chain, family))
+    });
+    let resolve = |index: usize, ch| {
+        let (chain, family) = slot_chains[slot_of.get(index).copied().unwrap_or(1)];
+        chain.resolve_with_style(shape_fonts.store, ch, bold, italic, family)
+    };
     let echo_font_route = fmt.complex_script != Some(true)
         && fmt.font_slots.as_ref().is_none_or(|slots| {
             slots.ascii == slots.h_ansi
@@ -9464,8 +9497,8 @@ fn try_emit_glyph_runs(
     // in this validation pass without any per-char scratch allocation.
     let mut first_font: Option<ooxml_text::FontId> = None;
     let mut uniform = true;
-    for ch in text.chars() {
-        match resolve(ch) {
+    for (index, ch) in text.chars().enumerate() {
+        match resolve(index, ch) {
             Some(font) => match first_font {
                 None => first_font = Some(font),
                 Some(first) if font != first => uniform = false,
@@ -9499,8 +9532,8 @@ fn try_emit_glyph_runs(
     } else {
         let chars: Vec<char> = text.chars().collect();
         let mut fonts: Vec<ooxml_text::FontId> = Vec::with_capacity(chars.len());
-        for &ch in &chars {
-            match resolve(ch) {
+        for (index, &ch) in chars.iter().enumerate() {
+            match resolve(index, ch) {
                 Some(font) => fonts.push(font),
                 None => return false,
             }

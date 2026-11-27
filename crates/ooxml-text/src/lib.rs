@@ -74,7 +74,8 @@ pub use bidi::{
     BaseDirection, BidiParagraph, BidiRun, bidi_paragraphs, level_is_rtl, visual_order_for_levels,
 };
 pub use caps::{
-    BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
+    BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, WORD_SYNTHETIC_BOLD_EM,
+    uppercase_for_language,
 };
 pub use echo::{EchoGlyphSet, echo_glyph_set};
 pub use font_store::{
@@ -101,6 +102,6 @@ pub use shape::{ShapeDirection, ShapeFeature, ShapedGlyph, shape, shape_with_dir
 pub use symbol_font::SymbolFont;
 pub use word_metrics::{
     CompatFlags, LineBox, LineSpacingRule, apply_spacing_rule, kern_enabled, kern_features,
-    ligature_features, line_is_justified, single_line_box, snap_line_box, snap_line_height,
-    stretch_spaces, word_typography_mask,
+    ligature_features, line_is_justified, script_size_pt, single_line_box, snap_line_box,
+    snap_line_height, stretch_spaces, subscript_drop, superscript_raise, word_typography_mask,
 };

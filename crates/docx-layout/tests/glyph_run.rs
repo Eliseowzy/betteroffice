@@ -2263,3 +2263,46 @@ fn a_default_family_chain_without_a_mark_face_leaves_the_mark_text() {
 
     assert_eq!(mark_kinds_of(&input, &store), ["text", "text"]);
 }
+
+#[test]
+fn glyph_runs_draw_each_character_in_its_font_slot() {
+    let mut store = FontStore::new();
+    let latin = store.register(LIBERATION.to_vec()).unwrap();
+    let mut east_bytes = LIBERATION.to_vec();
+    east_bytes.extend_from_slice(&[0; 64]);
+    let east = store.register(east_bytes).unwrap();
+    assert_ne!(latin, east);
+    let mut input: serde_json::Value =
+        serde_json::from_str(&build_input("aé", 20.0, None, false, None)).unwrap();
+    let run = &mut input["measured"][0]["block"]["runs"][0];
+    run["fontFamily"] = serde_json::json!("Latin");
+    run["fontSlots"] = serde_json::json!({
+        "ascii": "Latin", "hAnsi": "Latin", "eastAsia": "East", "hint": "eastAsia"
+    });
+    input["fontChains"] = serde_json::json!({
+        "latin|0|0": [latin.to_u32()],
+        "east|0|0": [east.to_u32()],
+    });
+    let json = build_display_list_json_with_fonts(&input.to_string(), &store).unwrap();
+    let list: DisplayList = serde_json::from_str(&json).unwrap();
+    let fonts: Vec<(u32, usize)> = glyph_runs(&list)
+        .iter()
+        .map(|run| (run.font_id, run.glyphs.len()))
+        .collect();
+    assert_eq!(fonts, vec![(latin.to_u32(), 1), (east.to_u32(), 1)]);
+}
+
+#[test]
+fn glyph_runs_keep_the_run_family_when_a_slot_has_no_chain() {
+    let store = store_with_liberation();
+    let mut input: serde_json::Value =
+        serde_json::from_str(&build_input("aé", 20.0, None, false, Some(&[0]))).unwrap();
+    input["measured"][0]["block"]["runs"][0]["fontSlots"] = serde_json::json!({
+        "ascii": "Liberation Sans", "hAnsi": "Liberation Sans", "eastAsia": "Missing", "hint": "eastAsia"
+    });
+    let json = build_display_list_json_with_fonts(&input.to_string(), &store).unwrap();
+    let list: DisplayList = serde_json::from_str(&json).unwrap();
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].font_id, 0);
+}

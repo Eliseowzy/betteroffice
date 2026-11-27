@@ -34,7 +34,8 @@
 
 use crate::auto_space::AutoSpace;
 use crate::caps::{
-    BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
+    BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, WORD_SYNTHETIC_BOLD_EM,
+    uppercase_for_language,
 };
 use crate::font_store::{FontId, FontStore, covered_character};
 use crate::line_break::word_break_opportunities;
@@ -819,26 +820,47 @@ fn prepare_field_run(
         &run.word_features,
         |_, _, _, _| {},
     )?;
+    let hint = run
+        .font_slots
+        .as_ref()
+        .and_then(|slots| slots.hint.as_deref())
+        == Some("eastAsia");
+    let metrics_font =
+        if super::font_slot_use(fallback, false, hint.then_some("eastAsia")).east_asia {
+            input
+                .chain_for(
+                    family_for_slot(run, FontSlot::EastAsia, family),
+                    run.bold,
+                    run.italic,
+                )
+                .ok()
+                .and_then(|east_asia| east_asia.first().copied())
+                .unwrap_or(chain[0])
+        } else {
+            chain[0]
+        };
     Ok(PreparedField {
         width,
         font_size_pt: base_size_pt,
-        metrics_font: chain[0],
+        metrics_font,
         baseline_shift_px: 0.0,
         bidi_level,
     })
 }
 
-/// Size and baseline shift for `w:vertAlign`: both scripts shape at 0.75 of
-/// the run's size, superscript raised 0.4em and subscript lowered 0.2em.
+/// Size and baseline shift for `w:vertAlign`, as Word sizes and offsets them.
 fn script_metrics(base_size_pt: f32, run: &RunIn) -> (f32, f32) {
-    let base_px = pt_to_px(base_size_pt);
-    if run.superscript {
-        (base_size_pt * 0.75, base_px * 0.4)
-    } else if run.subscript {
-        (base_size_pt * 0.75, -base_px * 0.2)
-    } else {
-        (base_size_pt, 0.0)
+    if !run.superscript && !run.subscript {
+        return (base_size_pt, 0.0);
     }
+    let base = f64::from(base_size_pt);
+    let size = crate::script_size_pt(base);
+    let shift = if run.superscript {
+        crate::superscript_raise(base)
+    } else {
+        -crate::subscript_drop(base)
+    };
+    (size as f32, pt_to_px(shift as f32))
 }
 
 #[derive(Clone, Copy)]
@@ -1153,6 +1175,8 @@ fn prepare_text_run(
         baseline_shift_px: f32,
         /// 1.0, or `SMALL_CAPS_ADVANCE_SCALE` for a synthesized small cap.
         advance_scale: f32,
+        /// Width Word adds to a glyph it emboldens itself.
+        bold_extra_px: f32,
         /// UBA embedding level (odd = RTL) — segmentation only.
         level: u8,
         language: Option<String>,
@@ -1315,6 +1339,16 @@ fn prepare_text_run(
                 .map_err(|e| MeasureError::Invalid(format!("glyph coverage failed: {e}")))?
                 .unwrap_or(*ch);
         }
+        let bold_extra_px = if input.authoritative_shaping
+            && bold
+            && store
+                .metrics(font)
+                .is_ok_and(|metrics| !metrics.is_bold_face())
+        {
+            WORD_SYNTHETIC_BOLD_EM * pt_to_px(font_size_pt)
+        } else {
+            0.0
+        };
         let first = shaped[0];
         // Chars a resolved font doesn't cover (e.g. a rare char in a multi-char
         // uppercase expansion) shape as that font's `.notdef` — a real box-glyph
@@ -1335,6 +1369,7 @@ fn prepare_text_run(
             line_font_size_pt: base_size_pt,
             baseline_shift_px,
             advance_scale,
+            bold_extra_px,
             level: levels[char_index],
             language: language.map(str::to_owned),
             features,
@@ -1451,7 +1486,7 @@ fn prepare_text_run(
                 utf16_offset: pc.utf16_offset,
                 utf16_len,
                 source_chars: (end - start) as u32,
-                advance: advance * pc.advance_scale * scale,
+                advance: advance * pc.advance_scale * scale + pc.bold_extra_px,
                 is_space: plan[start..end]
                     .iter()
                     .all(|item| matches!(item.shaped, ShapedChars::One(' '))),

@@ -9,6 +9,10 @@
 pub const BROWSER_SMALL_CAPS_ADVANCE_SCALE: f32 = 0.7;
 pub const WORD_SMALL_CAPS_ADVANCE_SCALE: f32 = 0.8;
 
+/// Width in em Word adds to each glyph of a bold run set in a face with no bold
+/// weight, which it emboldens itself; measured off SimSun and SimHei at 9 to 22pt.
+pub const WORD_SYNTHETIC_BOLD_EM: f32 = 0.0195;
+
 /// Uppercase forms of `ch` for shaping, honouring the Turkish and Azerbaijani
 /// dotted-I rules. One character can expand to several (ß → SS).
 pub fn uppercase_for_language(ch: char, language: Option<&str>) -> Vec<char> {

@@ -153,7 +153,7 @@ fn explicit_line_spacing_still_controls_scripted_lines() {
 
 #[test]
 fn script_paint_size_width_and_explicit_position_remain_independent_of_line_reservation() {
-    for (kind, script_shift) in [("superscript", -4.0), ("subscript", 2.0)] {
+    for (kind, script_shift) in [("superscript", -14.0 / 3.0), ("subscript", 1.0)] {
         let spacing = r#"w:line="240" w:lineRule="auto""#;
         let ordinary = layout(&mixed(kind, 20, "", spacing));
         let positioned = layout(&mixed(kind, 20, r#"<w:position w:val="6"/>"#, spacing));
@@ -181,7 +181,7 @@ fn script_paint_size_width_and_explicit_position_remain_independent_of_line_rese
         let normal = text(&plain_display, "A");
         let script = text(&plain_display, "X");
         let shifted = text(&shifted_display, "X");
-        assert!(script["font"].as_str().unwrap().contains("10px"));
+        assert!(script["font"].as_str().unwrap().contains("8.667px"));
         near(
             &script["baselineY"],
             normal["baselineY"].as_f64().unwrap() + script_shift,
@@ -192,7 +192,7 @@ fn script_paint_size_width_and_explicit_position_remain_independent_of_line_rese
         );
         assert_eq!(script["width"], shifted["width"]);
         assert_eq!(script["font"], shifted["font"]);
-        let reduced = layout(&paragraph(&run("X", 15, ""), spacing));
+        let reduced = layout(&paragraph(&run("X", 13, ""), spacing));
         near(&script["width"], line(&reduced)["width"].as_f64().unwrap());
     }
 }

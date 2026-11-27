@@ -174,7 +174,7 @@ fn a_superscript_page_field_in_a_footer_table_keeps_its_script_size() {
         assert_close(superscript.right, plain.right);
         assert_close(
             (superscript.right - superscript.left) / (plain.right - plain.left),
-            0.75,
+            0.65,
         );
     }
 }

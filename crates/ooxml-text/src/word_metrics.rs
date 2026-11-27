@@ -568,6 +568,21 @@ pub fn word_typography_mask(text: &str) -> Vec<bool> {
         .collect()
 }
 
+/// Size in points of `w:vertAlign` text: 0.65 of the base, on Word's half-point grid.
+pub fn script_size_pt(base_pt: f64) -> f64 {
+    ((base_pt * 2.0 * 0.65 - 0.5 - 1e-9).ceil().max(1.0)) / 2.0
+}
+
+/// Baseline raise in points of superscript text.
+pub fn superscript_raise(base_pt: f64) -> f64 {
+    base_pt - script_size_pt(base_pt)
+}
+
+/// Baseline drop in points of subscript text.
+pub fn subscript_drop(base_pt: f64) -> f64 {
+    0.075 * base_pt
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LineBox, LineSpacingRule, apply_spacing_rule, snap_line_box, snap_line_height};

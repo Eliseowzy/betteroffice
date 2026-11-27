@@ -893,8 +893,8 @@ fn collect_paragraph_font_requirements(
         for (ch, slot) in
             ooxml_text::font_slot_characters(content, complex_script && text.is_some(), hint)
         {
+            slot_use.east_asia |= slot == 2;
             if text.is_some() {
-                slot_use.east_asia |= slot == 2;
                 slot_use.complex_script |= slot == 3;
             }
             if formatting.all_caps != Some(true) || text.is_none() {
@@ -2557,7 +2557,7 @@ fn valid_font_size(size: Option<f64>, fallback: f64) -> f64 {
 fn synthetic_font_px(run: &crate::types::RunFormatting, default_font_size: f64) -> f64 {
     let size = valid_font_size(run.font_size, default_font_size);
     let script_scale = if run.superscript == Some(true) || run.subscript == Some(true) {
-        0.75
+        ooxml_text::script_size_pt(size) / size
     } else {
         1.0
     };
@@ -8582,25 +8582,26 @@ mod tests {
     }
 
     #[test]
-    fn field_font_requirements_skip_script_slots() {
-        for fallback in [
-            None,
-            Some(""),
-            Some("Latin"),
-            Some("漢字"),
-            Some("\u{201c}"),
+    fn field_font_requirements_name_east_asian_slot_only_for_east_asian_results() {
+        for (fallback, east_asia) in [
+            (None, false),
+            (Some(""), false),
+            (Some("Latin"), false),
+            (Some("\u{201c}"), true),
+            (Some("漢字"), true),
         ] {
             let keys = font_requirement_keys(json!({
                 "kind": "field", "fieldType": "PAGE", "fallback": fallback,
                 "fontFamily": "Aptos", "italic": true, "complexScript": true,
                 "fontSlots": {"eastAsia": "SimSun", "cs": "Traditional Arabic", "hint": "eastAsia"}
             }));
-            // A complex-script run keeps its cs slot for text typed into it.
-            assert_eq!(
-                keys,
-                ["aptos|0|1", "calibri|0|0", "traditional arabic|0|1"],
-                "{fallback:?}"
-            );
+            let mut expected = vec!["aptos|0|1", "calibri|0|0"];
+            if east_asia {
+                expected.push("simsun|0|1");
+            }
+            expected.push("traditional arabic|0|1");
+            expected.sort_unstable();
+            assert_eq!(keys, expected, "{fallback:?}");
         }
     }
 
