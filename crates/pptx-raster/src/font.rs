@@ -2,7 +2,7 @@
 
 use ooxml_text::{FontId, FontStore, PathCmd, ShapeFeature, ShapedGlyph, shape};
 use pptx_render::{PositionedTextLine, PositionedTextRun};
-use tiny_skia::{Color, Mask, Paint, Path, Pixmap, Rect, Transform};
+use tiny_skia::{Color, LineJoin, Mask, Paint, Path, Pixmap, Rect, Stroke, Transform};
 
 use crate::{RenderResources, parse_color};
 
@@ -56,6 +56,11 @@ fn paint_run(
     paint.anti_alias = true;
 
     let font = FontId::from_u32(run.font_id);
+    let embolden = run.bold
+        && resources
+            .fonts
+            .metrics(font)
+            .is_ok_and(|metrics| !metrics.is_bold_face());
     let features: &[ShapeFeature] = if run.kerning { &[] } else { &[UNKERNED] };
     let fitted = fitted_pieces(run, baseline - run.baseline_offset_px, |text| {
         shape(resources.fonts, font, text, run.font_size_px, features).ok()
@@ -76,6 +81,14 @@ fn paint_run(
         if !glyph.x.is_finite() || !glyph.y.is_finite() {
             return Err("glyph position must be finite".to_string());
         }
+        let glyph_transform = transform.pre_concat(Transform::from_row(
+            glyph.stretch,
+            0.0,
+            0.0,
+            1.0,
+            glyph.x - glyph.x * glyph.stretch,
+            0.0,
+        ));
         paint_glyph(
             pixmap,
             resources.fonts,
@@ -86,16 +99,24 @@ fn paint_run(
             glyph.x,
             glyph.y,
             &paint,
-            transform.pre_concat(Transform::from_row(
-                glyph.stretch,
-                0.0,
-                0.0,
-                1.0,
-                glyph.x - glyph.x * glyph.stretch,
-                0.0,
-            )),
+            glyph_transform,
             clip,
         )?;
+        if embolden {
+            embolden_glyph(
+                pixmap,
+                resources.fonts,
+                cache,
+                font,
+                glyph.glyph_id,
+                run.font_size_px,
+                glyph.x,
+                glyph.y,
+                &paint,
+                glyph_transform,
+                clip,
+            )?;
+        }
     }
 
     if run.underline {
@@ -453,6 +474,47 @@ fn paint_glyph(
     };
     let scale = size_px / cached.upem;
     ooxml_raster::fill_glyph(pixmap, path, scale, x, y, transform, paint, clip);
+    Ok(())
+}
+
+/// How much synthetic bold widens a stroke, as a share of the em: the outline
+/// grows by half of it on each side.
+pub(crate) const SYNTHETIC_BOLD_EM: f32 = 1.0 / 14.0;
+
+/// Strokes a glyph's outline over its fill, thickening it by
+/// [`SYNTHETIC_BOLD_EM`] without moving it.
+#[allow(clippy::too_many_arguments)]
+fn embolden_glyph(
+    pixmap: &mut Pixmap,
+    fonts: &FontStore,
+    cache: &mut GlyphCache,
+    font: FontId,
+    glyph_id: u32,
+    size_px: f32,
+    x: f32,
+    y: f32,
+    paint: &Paint<'_>,
+    transform: Transform,
+    clip: Option<&Mask>,
+) -> Result<(), String> {
+    let cached = cached_glyph(cache, fonts, font, glyph_id)?;
+    let Some(path) = &cached.path else {
+        return Ok(());
+    };
+    let scale = size_px / cached.upem;
+    let stroke = Stroke {
+        width: cached.upem * SYNTHETIC_BOLD_EM,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    let glyph_transform = Transform::from_row(scale, 0.0, 0.0, -scale, x, y);
+    pixmap.stroke_path(
+        path,
+        paint,
+        &stroke,
+        transform.pre_concat(glyph_transform),
+        clip,
+    );
     Ok(())
 }
 
@@ -937,6 +999,71 @@ mod tests {
         let error = cached_glyph(&mut cache, &second, other, u32::from(glyph))
             .expect_err("refuse a foreign store");
         assert!(error.contains("bound to another font store"), "{error}");
+    }
+
+    #[test]
+    fn synthetic_bold_thickens_non_bold_face() {
+        let mut fonts = FontStore::new();
+        let font = fonts.register(CARLITO.to_vec()).expect("register");
+        assert!(!fonts.metrics(font).unwrap().is_bold_face());
+        let glyph = fonts.glyph_id(font, 'H').unwrap().unwrap();
+        let make_run = |bold: bool| PositionedTextRun {
+            text: "H".into(),
+            start: 0,
+            end: 1,
+            x: 10.0,
+            width: 20.0,
+            font_id: font.to_u32(),
+            font_family: "Carlito".into(),
+            font_size_px: 32.0,
+            bold,
+            italic: false,
+            underline: false,
+            strike: None,
+            color: "#000000".into(),
+            letter_spacing_px: 0.0,
+            baseline_offset_px: 0.0,
+            kerning: true,
+            glyphs: vec![pptx_render::PositionedGlyph {
+                glyph_id: u32::from(glyph),
+                cluster: 0,
+                x: 10.0,
+                advance: 20.0,
+                x_offset: 0.0,
+                y_offset: 40.0,
+            }],
+        };
+        let render_ink = |bold: bool| {
+            let mut pixmap = Pixmap::new(64, 64).unwrap();
+            let resources = RenderResources {
+                fonts: &fonts,
+                images: &std::collections::HashMap::new(),
+                label_font: None,
+            };
+            let mut cache = GlyphCache::default();
+            paint_run(
+                &mut pixmap,
+                &resources,
+                &mut cache,
+                &make_run(bold),
+                40.0,
+                Transform::identity(),
+                None,
+            )
+            .unwrap();
+            pixmap
+                .pixels()
+                .iter()
+                .map(|pixel| u64::from(pixel.alpha()))
+                .sum::<u64>()
+        };
+        let regular_ink = render_ink(false);
+        let bold_ink = render_ink(true);
+        assert!(regular_ink > 0);
+        assert!(
+            bold_ink > regular_ink,
+            "expected synthetic bold ink ({bold_ink}) > regular ink ({regular_ink})"
+        );
     }
 }
 
