@@ -67,7 +67,7 @@ const SCRIPT_SIZE_RATIO: f32 = 0.58;
 const BACKGROUND_FILL_BASE: u32 = 1_001;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
-const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FONTS: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 const BROWSER_FONT_ID: u32 = u32::MAX;
@@ -5159,11 +5159,7 @@ fn resolve_style(
         .as_deref()
         .filter(|color| valid_color(color))
         .map(str::to_owned)
-        .or_else(|| {
-            fallback.and_then(|value| {
-                resolve_color_value_to_hex_with_theme(value.color.as_ref(), Some(theme))
-            })
-        })
+        .or_else(|| fallback.and_then(|value| resolve_paint_color(value.color.as_ref(), theme)))
         .unwrap_or_else(|| "#000000".to_owned());
     let font_size_pt = direct
         .font_size_pt
@@ -6572,7 +6568,7 @@ fn wrap_clusters(
             if cluster.text != "\n"
                 && !cluster.tab
                 && !cluster.text.chars().all(char::is_whitespace)
-                && line_width + cluster.width - cluster.tracking > width
+                && line_width + cluster.width - cluster.tracking > width + FIT_EPSILON_PX
                 && cursor > start
             {
                 end = last_break
@@ -8236,7 +8232,7 @@ fn normalize_family(value: &str) -> String {
 
 fn valid_color(value: &str) -> bool {
     let value = value.strip_prefix('#').unwrap_or(value);
-    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    matches!(value.len(), 6 | 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn points_to_px(value: f32) -> f32 {
