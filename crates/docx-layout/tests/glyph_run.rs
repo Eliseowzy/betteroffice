@@ -2306,3 +2306,55 @@ fn glyph_runs_keep_the_run_family_when_a_slot_has_no_chain() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].font_id, 0);
 }
+
+#[test]
+fn compressed_punctuation_paints_where_measurement_placed_it() {
+    let mut store = store_with_liberation();
+    store
+        .register(
+            betteroffice_fonts::decode(
+                include_bytes!("../../../packages/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+                None,
+                64 << 20,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let text = "（国），国";
+    let glyph_xs = |compress: bool| {
+        let mut input: serde_json::Value =
+            serde_json::from_str(&build_input(text, 0.0, None, false, Some(&[0, 1]))).unwrap();
+        if compress {
+            input["measured"][0]["block"]["attrs"] =
+                serde_json::json!({ "compressPunctuation": true });
+        }
+        let measure = ooxml_text::measure_paragraph_json(
+            &store,
+            &serde_json::json!({
+                "block": input["measured"][0]["block"],
+                "maxWidth": FRAG_WIDTH,
+                "fontChains": input["fontChains"],
+                "defaults": {"fontSize": 12.0, "fontFamily": "Liberation Sans"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        input["measured"][0]["measure"] = serde_json::from_str(&measure).unwrap();
+        let json = build_display_list_json_with_fonts(&input.to_string(), &store).unwrap();
+        let list: DisplayList = serde_json::from_str(&json).unwrap();
+        let line_width = input["measured"][0]["measure"]["lines"][0]["width"]
+            .as_f64()
+            .unwrap();
+        let xs: Vec<f64> = glyph_runs(&list)
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.x - FRAG_X))
+            .collect();
+        (xs, line_width)
+    };
+    let (full, full_width) = glyph_xs(false);
+    assert_eq!(full, [0.0, 16.0, 32.0, 48.0, 64.0]);
+    assert!((full_width - 80.0).abs() < 1e-3);
+    let (compressed, width) = glyph_xs(true);
+    assert_eq!(compressed, full);
+    assert!((width - full_width).abs() < 1e-3, "{width}");
+}

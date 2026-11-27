@@ -238,6 +238,7 @@ pub(crate) fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
         snap_to_grid: attrs.snap_to_grid,
         auto_space_de: attrs.auto_space_de,
         auto_space_dn: attrs.auto_space_dn,
+        compress_punctuation: attrs.compress_punctuation,
     })
 }
 

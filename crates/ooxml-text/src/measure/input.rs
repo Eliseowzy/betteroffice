@@ -515,6 +515,9 @@ pub struct AttrsIn {
     /// digits.
     #[serde(default, rename = "autoSpaceDN")]
     pub auto_space_dn: Option<bool>,
+    /// The document's `w:characterSpacingControl` is `compressPunctuation`.
+    #[serde(default)]
+    pub compress_punctuation: Option<bool>,
 }
 
 /// `ParagraphSpacing`: before/after in px; `line` in px or as a multiplier

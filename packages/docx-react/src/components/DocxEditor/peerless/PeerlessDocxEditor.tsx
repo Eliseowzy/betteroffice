@@ -90,6 +90,7 @@ import type { PeerlessPropertyIntent } from './inputEvents';
 import { useWorkerCollaboration } from './useWorkerCollaboration';
 import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewIdentity } from './viewStore';
 import { useTranslation } from '../../../i18n';
+import { compressesPunctuation } from '../internals/compressPunctuation';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
@@ -639,7 +640,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
         const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines };
         const layout = buildResidentRegionLayoutRequest(metadata, 24, { ...environment,
-          defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null, mediaTokens: settings.current.mediaTokens === true });
+          defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null,
+          compressPunctuation: compressesPunctuation(metadata.package.settings), mediaTokens: settings.current.mediaTokens === true });
         const requirements = JSON.parse(await client.fontRequirements(JSON.stringify(layout))) as ResidentFontRequirement[];
         signal.throwIfAborted();
         measurement ??= createRustMeasureSource({

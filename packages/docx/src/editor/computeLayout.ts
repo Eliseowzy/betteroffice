@@ -2,6 +2,7 @@ import { layoutMetaSummary, type LayoutMetaV1 } from '../yrs/layoutMeta';
 import type { ResidentMeasurementConfig } from '../layout/measure';
 import type { Layout, LayoutOptions, MeasuredBlock } from '../layout/pagination';
 import type { DisplayListHeadersFooters } from '../layout/render/rustDisplayList';
+import { compressesPunctuation } from '../docx/settingsParser';
 import { getHeaderWatermarks } from '../docx/watermarkApi';
 import type { Document, NoteKind, SectionProperties, Watermark } from '../types/document';
 import type { YrsRenderEnv, YrsSession } from '../yrs';
@@ -226,6 +227,7 @@ export function documentRenderEnv(document: Document | null | undefined, colorSc
   return {
     themeColors,
     defaultTabStopTwips: document?.package.settings?.defaultTabStop ?? null,
+    compressPunctuation: compressesPunctuation(document?.package.settings),
     numericIds: {},
     mediaTokens: true,
   };

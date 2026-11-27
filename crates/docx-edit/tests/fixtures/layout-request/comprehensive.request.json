@@ -163,6 +163,7 @@
       }
     ],
     "settings": {
+      "characterSpacingControl": "doNotCompress",
       "compatibilityFlags": {
         "adjustLineHeightInTable": false,
         "allowSpaceOfSameStyleInTable": false,

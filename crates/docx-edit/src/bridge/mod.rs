@@ -99,6 +99,8 @@ pub struct RenderEnv {
     /// Interval between implicit tab stops, passed through to each paragraph.
     /// `None` leaves the layout engine's own default in effect.
     pub default_tab_stop_twips: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compress_punctuation: bool,
     /// Usable page height in px. Images taller than this are scaled down to
     /// fit; `None` or a non-positive value clamps nothing.
     pub page_content_height: Option<f64>,
@@ -5760,6 +5762,7 @@ fn lower_paragraph_attrs(
     }
     result.list_marker_suffix = value_string(values.get("listMarkerSuffix"));
     result.default_tab_stop_twips = env.default_tab_stop_twips;
+    result.compress_punctuation = env.compress_punctuation.then_some(true);
     lower_paragraph_defaults(values, &mut result, env);
 
     result.p_pr_ins = values

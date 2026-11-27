@@ -6,6 +6,7 @@
  */
 
 import type { Document } from '../types/document';
+import { compressesPunctuation } from './settingsParser';
 import type { YrsRenderEnv } from '../yrs';
 import type {
   DocxHeadlessFont,
@@ -95,6 +96,7 @@ export function renderEnvironment(
     themeColors,
     defaultTabStopTwips:
       overrides?.defaultTabStopTwips ?? document.package.settings?.defaultTabStop ?? null,
+    compressPunctuation: compressesPunctuation(document.package.settings),
     numericIds: {},
     showHiddenText: overrides?.showHiddenText ?? false,
   };

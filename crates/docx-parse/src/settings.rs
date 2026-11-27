@@ -87,6 +87,17 @@ pub struct DocumentSettings {
     pub footnote_pr: Option<NoteProperties>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endnote_pr: Option<NoteProperties>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character_spacing_control: Option<String>,
+}
+
+impl DocumentSettings {
+    pub fn compresses_punctuation(&self) -> bool {
+        matches!(
+            self.character_spacing_control.as_deref(),
+            Some("compressPunctuation" | "compressPunctuationAndJapaneseKana")
+        )
+    }
 }
 
 impl Default for DocumentSettings {
@@ -104,6 +115,7 @@ impl Default for DocumentSettings {
             revision_view: None,
             footnote_pr: None,
             endnote_pr: None,
+            character_spacing_control: None,
         }
     }
 }
@@ -176,6 +188,10 @@ pub fn parse_settings_element(root: Option<&XmlElement>) -> DocumentSettings {
         revision_view,
         footnote_pr,
         endnote_pr,
+        character_spacing_control: nonempty_attribute(
+            root.child("w", "characterSpacingControl"),
+            "val",
+        ),
     }
 }
 
@@ -262,6 +278,25 @@ mod tests {
             &mut ParseBudget::new(&limits),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn character_spacing_control_says_whether_punctuation_compresses() {
+        let control = |value: &str| {
+            parse(Some(&format!(
+                r#"<w:settings><w:characterSpacingControl w:val="{value}"/></w:settings>"#
+            )))
+        };
+        assert!(!parse(None).compresses_punctuation());
+        assert!(!control("doNotCompress").compresses_punctuation());
+        assert!(control("compressPunctuation").compresses_punctuation());
+        assert!(control("compressPunctuationAndJapaneseKana").compresses_punctuation());
+        assert_eq!(
+            control("compressPunctuation")
+                .character_spacing_control
+                .as_deref(),
+            Some("compressPunctuation")
+        );
     }
 
     #[test]

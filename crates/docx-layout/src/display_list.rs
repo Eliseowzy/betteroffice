@@ -2334,6 +2334,8 @@ pub(crate) struct ParaAttrsIn {
     auto_space_de: Option<bool>,
     #[serde(default, rename = "autoSpaceDN")]
     auto_space_dn: Option<bool>,
+    #[serde(default)]
+    compress_punctuation: Option<bool>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -7806,7 +7808,8 @@ fn emit_line<'a>(
     let auto_space = ooxml_text::AutoSpace::from_options(
         attrs.and_then(|attrs| attrs.auto_space_de),
         attrs.and_then(|attrs| attrs.auto_space_dn),
-    );
+    )
+    .compressing(attrs.and_then(|attrs| attrs.compress_punctuation));
     let default_bidi_level = base_bidi_level(geom.is_rtl);
     let leading_inline_box = geom.is_first_line
         && attrs
@@ -9634,6 +9637,39 @@ fn try_emit_glyph_runs(
         } else {
             Vec::new()
         };
+        let trims: Vec<(usize, ooxml_text::PunctuationTrim)> =
+            if auto_space.compress_punctuation && direction != ooxml_text::ShapeDirection::Rtl {
+                let mut trims = Vec::new();
+                for (index, g) in glyphs.iter().enumerate() {
+                    let shares_cluster = |other: Option<&ooxml_text::ShapedGlyph>| {
+                        other.is_some_and(|other| other.cluster == g.cluster)
+                    };
+                    if shares_cluster(glyphs.get(index + 1))
+                        || shares_cluster(index.checked_sub(1).and_then(|i| glyphs.get(i)))
+                    {
+                        continue;
+                    }
+                    let mut chars = sub_text[g.cluster as usize..].chars();
+                    let Some(ch) = chars.next() else { continue };
+                    let Some(trim) = auto_space.punctuation_trim(ch, g.x_advance, size_px as f32)
+                    else {
+                        continue;
+                    };
+                    let end = g.cluster as usize + ch.len_utf8();
+                    let next_cluster = glyphs
+                        .iter()
+                        .map(|other| other.cluster as usize)
+                        .filter(|&cluster| cluster > g.cluster as usize)
+                        .min()
+                        .unwrap_or(sub_text.len());
+                    if next_cluster == end {
+                        trims.push((index, trim));
+                    }
+                }
+                trims
+            } else {
+                Vec::new()
+            };
         let has_extra_advance = letter_spacing != 0.0 || ws_px != 0.0 || !auto_gaps.is_empty();
         let cluster_bounds = if has_extra_advance {
             let mut bounds: Vec<usize> =
@@ -9645,7 +9681,7 @@ fn try_emit_glyph_runs(
         } else {
             Vec::new()
         };
-        let mut placed: Vec<PlacedGlyph> = Vec::with_capacity(glyphs.len());
+        let mut natural: Vec<f64> = Vec::with_capacity(glyphs.len());
         for (index, g) in glyphs.iter().enumerate() {
             let mut advance = g.x_advance as f64;
             if has_extra_advance
@@ -9665,9 +9701,27 @@ fn try_emit_glyph_runs(
                     .map(|(_, extra)| extra)
                     .sum::<f64>();
             }
+            natural.push(advance);
+        }
+        let compressible: f64 = trims.iter().map(|(_, trim)| f64::from(trim.trim)).sum();
+        let compression = match exact_width {
+            Some(target) if compressible > 0.0 => {
+                ((natural.iter().sum::<f64>() - target) / compressible).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        let mut placed: Vec<PlacedGlyph> = Vec::with_capacity(glyphs.len());
+        for (index, g) in glyphs.iter().enumerate() {
+            let mut advance = natural[index];
+            let mut shift = 0.0_f64;
+            if let Ok(found) = trims.binary_search_by_key(&index, |(at, _)| *at) {
+                let trim = trims[found].1;
+                shift = f64::from(trim.shift) * compression;
+                advance -= f64::from(trim.trim) * compression;
+            }
             placed.push(PlacedGlyph {
                 id: g.glyph_id,
-                x: round3(x + acc + g.x_offset as f64),
+                x: round3(x + acc + shift + g.x_offset as f64),
                 y: round3(baseline - g.y_offset as f64),
                 cluster: g.cluster,
                 advance: round3(advance),

@@ -672,6 +672,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     }, [
       _theme?.colorScheme,
       document?.package.settings?.defaultTabStop,
+      document?.package.settings?.characterSpacingControl,
       showHiddenText,
       proposalPreview,
       reservations,

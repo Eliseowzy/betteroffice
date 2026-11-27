@@ -43,6 +43,14 @@ export interface DocumentSettings {
   };
   footnotePr?: FootnoteProperties;
   endnotePr?: EndnoteProperties;
+  /** `w:characterSpacingControl`: `doNotCompress`, `compressPunctuation` or `compressPunctuationAndJapaneseKana`. */
+  characterSpacingControl?: string;
+}
+
+/** Whether the settings compress fullwidth punctuation to half an em. */
+export function compressesPunctuation(settings: DocumentSettings | undefined | null): boolean {
+  const control = settings?.characterSpacingControl;
+  return control === 'compressPunctuation' || control === 'compressPunctuationAndJapaneseKana';
 }
 
 export const DEFAULT_TAB_STOP_TWIPS = 720;

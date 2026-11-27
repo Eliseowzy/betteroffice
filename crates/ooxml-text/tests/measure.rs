@@ -3949,3 +3949,118 @@ fn default_tab_stops_follow_the_document_interval() {
         );
     }
 }
+
+#[test]
+fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
+    let mut store = store();
+    store
+        .register(
+            betteroffice_fonts::decode(
+                include_bytes!("../../../packages/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+                None,
+                64 << 20,
+            )
+            .unwrap(),
+        )
+        .expect("Noto Sans SC registers");
+    let lines = |text: &str, max: f64, attrs: Value| {
+        let input = json!({
+            "block": { "kind": "paragraph", "runs": [{ "kind": "text", "text": text }], "attrs": attrs },
+            "maxWidth": max,
+            "fontChains": { "liberation sans|0|0": [0, 1] },
+            "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+        });
+        let out: Value =
+            serde_json::from_str(&measure_paragraph_json(&store, &input.to_string()).unwrap())
+                .unwrap();
+        out["lines"].as_array().unwrap().clone()
+    };
+    let width = |text: &str, attrs: Value| lines(text, 400.0, attrs)[0]["width"].as_f64().unwrap();
+    let on = json!({ "compressPunctuation": true });
+    let em = width("国", json!({}));
+    approx(em, 16.0, "an ideograph at 12pt");
+
+    approx(
+        width("国，国。", on.clone()),
+        4.0 * em,
+        "(a) room to spare keeps full width",
+    );
+    approx(
+        width("（国）", on.clone()),
+        3.0 * em,
+        "(a) brackets keep full width too",
+    );
+    approx(
+        width("（1）", json!({})) - width("（1）", json!({ "autoSpaceDN": false })),
+        0.0,
+        "no auto-space inside fullwidth brackets",
+    );
+
+    let text = "国国，国国国";
+    let tight = 5.5 * em;
+    let off = lines(text, tight, json!({}));
+    let compressed = lines(text, tight, on.clone());
+    assert_eq!(
+        off.len(),
+        2,
+        "without compression the sixth character wraps"
+    );
+    assert_eq!(
+        compressed.len(),
+        1,
+        "(b) half an em short is made up by the comma"
+    );
+    approx(
+        compressed[0]["width"].as_f64().unwrap(),
+        tight,
+        "(b) the line is exactly full",
+    );
+
+    let too_tight = lines(text, 5.0 * em, on.clone());
+    assert_eq!(
+        too_tight.len(),
+        2,
+        "(b) more than one mark's half still wraps"
+    );
+
+    let trailing = lines("国国国国国。", 5.5 * em, on.clone());
+    assert_eq!(
+        trailing.len(),
+        1,
+        "(c) a mark ending the line counts at half width"
+    );
+    approx(
+        trailing[0]["width"].as_f64().unwrap(),
+        5.5 * em,
+        "(c) line width",
+    );
+    assert_eq!(
+        lines("国国国国国。", 5.5 * em, json!({})).len(),
+        2,
+        "(d) off: unchanged"
+    );
+}
+
+#[test]
+fn field_line_metrics_follow_the_east_asian_face_for_east_asian_results() {
+    let mut store = FontStore::new();
+    store.register(FIXTURE.to_vec()).expect("base registers");
+    store.register(CALADEA.to_vec()).expect("alt registers");
+    let line_height = |fallback: &str, east_asia: &str| -> f64 {
+        let input = json!({
+            "block": { "kind": "paragraph", "runs": [
+                { "kind": "field", "fallback": fallback, "fontFamily": "base",
+                  "fontSlots": { "eastAsia": east_asia } }
+            ] },
+            "maxWidth": 500.0,
+            "fontChains": { "base|0|0": [0], "alt|0|0": [1] },
+            "defaults": { "fontSize": 12.0, "fontFamily": "base" }
+        });
+        let out = measure_paragraph_json(&store, &input.to_string()).expect("measures");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["lines"][0]["lineHeight"].as_f64().unwrap()
+    };
+    assert_eq!(line_height("日本", "base"), line_height("日本", "base"));
+    assert_ne!(line_height("日本", "alt"), line_height("日本", "base"));
+    assert_eq!(line_height("12", "alt"), line_height("12", "base"));
+}

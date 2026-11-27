@@ -48,6 +48,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             snap_to_grid: _,
             auto_space_de: _,
             auto_space_dn: _,
+            compress_punctuation: _,
             doc_grid_pitch_px: _,
             p_pr_ins: None,
             p_pr_del: None,

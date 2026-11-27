@@ -168,6 +168,12 @@ fn render_environment(package: &Value) -> Value {
         "defaultTabStopTwips".into(),
         package["settings"]["defaultTabStop"].clone(),
     );
+    if matches!(
+        package["settings"]["characterSpacingControl"].as_str(),
+        Some("compressPunctuation" | "compressPunctuationAndJapaneseKana")
+    ) {
+        env.insert("compressPunctuation".into(), json!(true));
+    }
     env.insert("numericIds".into(), json!({}));
     env.insert("showHiddenText".into(), json!(false));
     let mut toc_ids = Vec::new();

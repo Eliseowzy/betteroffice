@@ -66,7 +66,7 @@ pub mod word_metrics;
 #[cfg(all(target_arch = "wasm32", feature = "base-latin"))]
 compile_error!("Web consumers must load base Latin faces from font assets");
 
-pub use auto_space::{AUTO_SPACE_EM, AutoSpace};
+pub use auto_space::{AUTO_SPACE_EM, AutoSpace, COMPRESSED_PUNCTUATION_EM, PunctuationTrim};
 #[cfg(feature = "base-latin")]
 pub use base_latin::face as base_latin_face;
 pub const BASE_LATIN_FAMILY: &str = "BetterOffice Base Latin";

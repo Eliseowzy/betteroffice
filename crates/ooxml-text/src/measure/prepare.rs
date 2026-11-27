@@ -32,7 +32,7 @@
 //!   `topAndBottom` or block image takes its own line, everything else is
 //!   inline. A dimensionless image is zero-size, never a refusal.
 
-use crate::auto_space::AutoSpace;
+use crate::auto_space::{AutoSpace, is_east_asian_text};
 use crate::caps::{
     BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, WORD_SYNTHETIC_BOLD_EM,
     uppercase_for_language,
@@ -70,11 +70,15 @@ pub(super) struct CharAdv {
     pub is_space: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
+    /// A space beside East Asian text, which a justified line does not squeeze.
+    pub ea_space: bool,
     pub level: u8,
     pub logical_order: u32,
     pub font_size_pt: f32,
     pub metrics_font: FontId,
     pub baseline_shift_px: f32,
+    /// Most this cluster's advance can give up when a line is tight.
+    pub shrink: f32,
 }
 
 impl CharAdv {
@@ -350,8 +354,46 @@ fn prepare_runs_inner(
         }
     }
     apply_auto_space(input, &mut prepared);
+    mark_east_asian_spaces(input, &mut prepared);
+    apply_punctuation_compression(input, &mut prepared);
     Ok(prepared)
 }
+
+fn apply_punctuation_compression(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
+    let attrs = input.block.attrs.as_ref();
+    let spacing = AutoSpace::default().compressing(attrs.and_then(|a| a.compress_punctuation));
+    if !spacing.compress_punctuation {
+        return;
+    }
+    for (run_index, run) in prepared.iter_mut().enumerate() {
+        let PreparedRun::Text(text) = run else {
+            continue;
+        };
+        let Some(source) = input
+            .block
+            .runs
+            .get(run_index)
+            .and_then(|run| run.text.as_deref())
+        else {
+            continue;
+        };
+        let offsets = utf16_chars(source);
+        for cluster in &mut text.chars {
+            if cluster.source_chars != 1 {
+                continue;
+            }
+            let Some(ch) = char_at(&offsets, cluster.utf16_offset) else {
+                continue;
+            };
+            let size_px = pt_to_px(cluster.font_size_pt);
+            if let Some(trim) = spacing.punctuation_trim(ch, cluster.advance, size_px) {
+                cluster.shrink += trim.trim;
+            }
+        }
+    }
+}
+
+const AUTO_SPACE_SHRINK: f32 = 2.0 / 3.0;
 
 /// How many characters of a neighbouring run the shaper can look at.
 const SHAPE_CONTEXT_CHARS: usize = 5;
@@ -502,6 +544,9 @@ fn apply_auto_space(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
     if !auto.any() {
         return;
     }
+    let compress = AutoSpace::default()
+        .compressing(attrs.and_then(|a| a.compress_punctuation))
+        .compress_punctuation;
     let mut widen: Vec<(usize, usize, f32)> = Vec::new();
     let mut previous: Option<(usize, usize, char, f32)> = None;
     for (run_index, run) in prepared.iter().enumerate() {
@@ -544,6 +589,56 @@ fn apply_auto_space(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
             && let Some(cluster) = text.chars.get_mut(cluster_index)
         {
             cluster.advance += extra;
+            if compress {
+                cluster.shrink += extra * AUTO_SPACE_SHRINK;
+            }
+        }
+    }
+}
+
+fn mark_east_asian_spaces(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
+    let mut entries: Vec<(usize, usize, char)> = Vec::new();
+    for (run_index, run) in prepared.iter().enumerate() {
+        let PreparedRun::Text(text) = run else {
+            entries.push((usize::MAX, 0, '\0'));
+            continue;
+        };
+        let Some(source) = input
+            .block
+            .runs
+            .get(run_index)
+            .and_then(|run| run.text.as_deref())
+        else {
+            entries.push((usize::MAX, 0, '\0'));
+            continue;
+        };
+        let offsets = utf16_chars(source);
+        let mut order: Vec<usize> = (0..text.chars.len()).collect();
+        order.sort_by_key(|&index| text.chars[index].utf16_offset);
+        for index in order {
+            let ch = char_at(&offsets, text.chars[index].utf16_offset).unwrap_or('\0');
+            entries.push((run_index, index, ch));
+        }
+    }
+    let mut flagged: Vec<(usize, usize)> = Vec::new();
+    for (position, &(run_index, index, ch)) in entries.iter().enumerate() {
+        if ch != ' ' || run_index == usize::MAX {
+            continue;
+        }
+        let beside = |other: Option<&(usize, usize, char)>| {
+            other.is_some_and(|&(run, _, c)| run != usize::MAX && is_east_asian_text(c))
+        };
+        if beside(position.checked_sub(1).and_then(|i| entries.get(i)))
+            || beside(entries.get(position + 1))
+        {
+            flagged.push((run_index, index));
+        }
+    }
+    for (run_index, index) in flagged {
+        if let Some(PreparedRun::Text(text)) = prepared.get_mut(run_index)
+            && let Some(cluster) = text.chars.get_mut(index)
+        {
+            cluster.ea_space = true;
         }
     }
 }
@@ -1496,11 +1591,13 @@ fn prepare_text_run(
                         ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
                     )
                 }),
+                ea_space: false,
                 level: pc.level,
                 logical_order: pc.source_index as u32,
                 font_size_pt: pc.line_font_size_pt,
                 metrics_font: pc.metrics_font,
                 baseline_shift_px: 0.0,
+                shrink: 0.0,
             });
         }
 
@@ -1682,11 +1779,13 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    ea_space: false,
                     level: 0,
                     logical_order: rng.below(char_count + 5) as u32,
                     font_size_pt: 11.0,
                     metrics_font: FontId(0),
                     baseline_shift_px: 0.0,
+                    shrink: 0.0,
                 })
                 .collect();
             let first = first_cluster_by_char(&clusters, char_count);

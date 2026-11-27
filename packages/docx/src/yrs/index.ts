@@ -689,6 +689,8 @@ export interface YrsRenderEnv {
   fontTheme?: Theme;
   /** The document default tab stop in twips. */
   defaultTabStopTwips?: number | null;
+  /** `w:characterSpacingControl` compresses punctuation: fullwidth pause marks and brackets set in half an em. */
+  compressPunctuation?: boolean;
   /** Current page content height in CSS px, for proportional drawing constraints. */
   pageContentHeight?: number | null;
   /** yrs revision/paragraph id → dense numeric layout id (list markers, revisions). */

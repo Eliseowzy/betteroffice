@@ -35,6 +35,10 @@ pub(crate) fn parse_render_env(env_json: &str) -> EngineResult<crate::bridge::Re
         }
     }
     env.default_tab_stop_twips = value.get("defaultTabStopTwips").and_then(Value::as_f64);
+    env.compress_punctuation = value
+        .get("compressPunctuation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     env.page_content_height = value.get("pageContentHeight").and_then(Value::as_f64);
     env.default_paragraph_style_id = value
         .get("defaultParagraphStyleId")

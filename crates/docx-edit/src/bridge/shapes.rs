@@ -665,6 +665,7 @@ fn shape_paragraph(
         });
     let mut attrs = ParagraphAttrs {
         alignment,
+        compress_punctuation: env.compress_punctuation.then_some(true),
         ..ParagraphAttrs::default()
     };
     super::lower_paragraph_spacing(&values, &mut attrs, env, false);

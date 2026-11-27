@@ -68,6 +68,7 @@
       }
     ],
     "settings": {
+      "characterSpacingControl": "doNotCompress",
       "compatibilityFlags": {
         "adjustLineHeightInTable": false,
         "allowSpaceOfSameStyleInTable": false,
@@ -124,7 +125,7 @@
       "fontScheme": {
         "majorFont": {
           "cs": "",
-          "ea": "ＭＳ ゴシック",
+          "ea": "\uff2d\uff33 \u30b4\u30b7\u30c3\u30af",
           "fonts": {
             "Arab": "Times New Roman",
             "Beng": "Vrinda",
@@ -135,11 +136,11 @@
             "Geor": "Sylfaen",
             "Gujr": "Shruti",
             "Guru": "Raavi",
-            "Hang": "맑은 고딕",
-            "Hans": "宋体",
-            "Hant": "新細明體",
+            "Hang": "\ub9d1\uc740 \uace0\ub515",
+            "Hans": "\u5b8b\u4f53",
+            "Hant": "\u65b0\u7d30\u660e\u9ad4",
             "Hebr": "Times New Roman",
-            "Jpan": "ＭＳ ゴシック",
+            "Jpan": "\uff2d\uff33 \u30b4\u30b7\u30c3\u30af",
             "Khmr": "MoolBoran",
             "Knda": "Tunga",
             "Laoo": "DokChampa",
@@ -161,7 +162,7 @@
         },
         "minorFont": {
           "cs": "",
-          "ea": "ＭＳ 明朝",
+          "ea": "\uff2d\uff33 \u660e\u671d",
           "fonts": {
             "Arab": "Arial",
             "Beng": "Vrinda",
@@ -172,11 +173,11 @@
             "Geor": "Sylfaen",
             "Gujr": "Shruti",
             "Guru": "Raavi",
-            "Hang": "맑은 고딕",
-            "Hans": "宋体",
-            "Hant": "新細明體",
+            "Hang": "\ub9d1\uc740 \uace0\ub515",
+            "Hans": "\u5b8b\u4f53",
+            "Hant": "\u65b0\u7d30\u660e\u9ad4",
             "Hebr": "Arial",
-            "Jpan": "ＭＳ 明朝",
+            "Jpan": "\uff2d\uff33 \u660e\u671d",
             "Khmr": "DaunPenh",
             "Knda": "Tunga",
             "Laoo": "DokChampa",

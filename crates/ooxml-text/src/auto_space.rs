@@ -17,6 +17,9 @@
 /// Asian side's font size. Measured at 0.250 em off Word's PDF exports.
 pub const AUTO_SPACE_EM: f32 = 0.25;
 
+/// How much of its em box compressed punctuation gives up.
+pub const COMPRESSED_PUNCTUATION_EM: f32 = 0.5;
+
 /// Which auto-spacing settings a paragraph has on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSpace {
@@ -24,6 +27,8 @@ pub struct AutoSpace {
     pub latin: bool,
     /// `w:autoSpaceDN`: East Asian text against digits.
     pub numeric: bool,
+    /// `w:characterSpacingControl w:val="compressPunctuation"`.
+    pub compress_punctuation: bool,
 }
 
 impl Default for AutoSpace {
@@ -31,8 +36,17 @@ impl Default for AutoSpace {
         Self {
             latin: true,
             numeric: true,
+            compress_punctuation: false,
         }
     }
+}
+
+/// How a compressed punctuation mark sits: `shift` moves its glyph (negative
+/// is left) and `trim` comes off its advance, both in px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PunctuationTrim {
+    pub shift: f32,
+    pub trim: f32,
 }
 
 impl AutoSpace {
@@ -41,6 +55,34 @@ impl AutoSpace {
         Self {
             latin: latin.unwrap_or(true),
             numeric: numeric.unwrap_or(true),
+            compress_punctuation: false,
+        }
+    }
+
+    pub fn compressing(self, compress_punctuation: Option<bool>) -> Self {
+        Self {
+            compress_punctuation: compress_punctuation.unwrap_or(false),
+            ..self
+        }
+    }
+
+    pub fn punctuation_trim(
+        self,
+        ch: char,
+        advance_px: f32,
+        size_px: f32,
+    ) -> Option<PunctuationTrim> {
+        if !self.compress_punctuation
+            || size_px.is_nan()
+            || size_px <= 0.0
+            || advance_px < size_px * 0.9
+        {
+            return None;
+        }
+        let trim = COMPRESSED_PUNCTUATION_EM * size_px;
+        match punctuation_side(ch)? {
+            Side::Leading => Some(PunctuationTrim { shift: -trim, trim }),
+            Side::Trailing => Some(PunctuationTrim { shift: 0.0, trim }),
         }
     }
 
@@ -72,6 +114,29 @@ impl AutoSpace {
             next_px
         }
     }
+}
+
+enum Side {
+    Leading,
+    Trailing,
+}
+
+fn punctuation_side(ch: char) -> Option<Side> {
+    match ch {
+        '\u{FF08}' | '\u{FF3B}' | '\u{FF5B}' | '\u{3008}' | '\u{300A}' | '\u{300C}'
+        | '\u{300E}' | '\u{3010}' | '\u{3014}' | '\u{3016}' | '\u{3018}' | '\u{201C}'
+        | '\u{2018}' => Some(Side::Leading),
+        '\u{3001}' | '\u{3002}' | '\u{FF0C}' | '\u{FF0E}' | '\u{FF1A}' | '\u{FF1B}'
+        | '\u{FF09}' | '\u{FF3D}' | '\u{FF5D}' | '\u{3009}' | '\u{300B}' | '\u{300D}'
+        | '\u{300F}' | '\u{3011}' | '\u{3015}' | '\u{3017}' | '\u{3019}' | '\u{201D}'
+        | '\u{2019}' => Some(Side::Trailing),
+        _ => None,
+    }
+}
+
+/// Ideographs, kana, hangul and the CJK and fullwidth punctuation around them.
+pub fn is_east_asian_text(ch: char) -> bool {
+    class(ch) == Class::EastAsian || matches!(ch as u32, 0x3001..=0x303F | 0xFF01..=0xFF65)
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -175,5 +240,40 @@ mod tests {
         assert_eq!(no_numeric.extra_em('国', 'a'), 0.25);
         assert_eq!(no_numeric.extra_em('国', '1'), 0.0);
         assert!(!AutoSpace::from_options(Some(false), Some(false)).any());
+    }
+
+    #[test]
+    fn compression_can_give_up_half_of_pause_marks_and_brackets_set_on_a_full_em() {
+        let off = AutoSpace::default();
+        assert_eq!(off.punctuation_trim('，', 16.0, 16.0), None);
+        let on = AutoSpace::default().compressing(Some(true));
+        let trailing = PunctuationTrim {
+            shift: 0.0,
+            trim: 8.0,
+        };
+        let leading = PunctuationTrim {
+            shift: -8.0,
+            trim: 8.0,
+        };
+        for ch in ['，', '。', '、', '：', '；', '）', '》', '」', '”'] {
+            assert_eq!(on.punctuation_trim(ch, 16.0, 16.0), Some(trailing), "{ch}");
+        }
+        for ch in ['（', '《', '「', '“'] {
+            assert_eq!(on.punctuation_trim(ch, 16.0, 16.0), Some(leading), "{ch}");
+        }
+        for ch in ['？', '！', '国', 'a'] {
+            assert_eq!(on.punctuation_trim(ch, 16.0, 16.0), None, "{ch}");
+        }
+        assert_eq!(on.punctuation_trim('“', 7.0, 16.0), None);
+    }
+
+    #[test]
+    fn east_asian_text_covers_ideographs_and_cjk_punctuation_only() {
+        assert!(is_east_asian_text('字'));
+        assert!(is_east_asian_text('，'));
+        assert!(is_east_asian_text('、'));
+        assert!(!is_east_asian_text('a'));
+        assert!(!is_east_asian_text('['));
+        assert!(!is_east_asian_text(' '));
     }
 }

@@ -131,6 +131,16 @@ struct LineState {
     /// Split strips from centered floating exclusions.
     segment_zones: Option<Vec<FloatSegmentIn>>,
     contributions: Vec<LineContribution>,
+    shrink_budget: f32,
+    shrink_marks: u32,
+}
+
+fn usable_shrink(sum: f32, marks: u32) -> f32 {
+    if marks == 0 {
+        0.0
+    } else {
+        sum * 2.0 / (marks as f32 + 1.0)
+    }
 }
 
 /// One advance-bearing piece of the current line, recorded in logical order.
@@ -149,6 +159,8 @@ struct LineContribution {
     shaped_cluster: bool,
     is_space: bool,
     is_fit_space: bool,
+    ea_space: bool,
+    shrink: f32,
 }
 
 /// Fill state: the paragraph's finished lines, the line in progress, and the
@@ -274,6 +286,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             right_offset: first_margins.right,
             segment_zones: first_margins.segments,
             contributions: Vec::new(),
+            shrink_budget: 0.0,
+            shrink_marks: 0,
         },
         p: &p,
         rule,
@@ -605,8 +619,14 @@ impl Filler<'_> {
                 fitting_width
             };
             let carried_room = self.cur.word_room.take();
+            let word_shrink: f32 = word.iter().map(|c| c.shrink).sum();
+            let word_marks = word.iter().filter(|c| c.shrink > 0.0).count() as u32;
+            let shrink_room = usable_shrink(
+                self.cur.shrink_budget + word_shrink,
+                self.cur.shrink_marks + word_marks,
+            );
 
-            if fitting_width > self.cur.available + WRAP_SLACK_PX {
+            if fitting_width - word_shrink > self.cur.available + WRAP_SLACK_PX {
                 // Overlong unbreakable word: fill the remaining space on the
                 // current line, then hard-break with at least one character.
                 let mut chunk_start = 0usize;
@@ -646,7 +666,8 @@ impl Filler<'_> {
             let moves_down = self.cur.width > 0.0
                 && ((t.letter_spacing < 0.0
                     && self.cur.width > self.cur.available + WRAP_SLACK_PX)
-                    || (fitting_width > 0.0 && !self.keeps_word(wrap_width, carried_room)));
+                    || (fitting_width > 0.0
+                        && !self.keeps_word(wrap_width, shrink_room, carried_room)));
             if moves_down {
                 self.start_new_line(ri, utf16_at(t, char_idx))?;
             }
@@ -684,17 +705,19 @@ impl Filler<'_> {
     /// by compressing the spaces: the overflow O must stay within the shrink
     /// limit and at most half of R. A word continuing from the previous run
     /// keeps the R measured where it began.
-    fn keeps_word(&self, wrap_width: f32, carried_room: Option<f32>) -> bool {
-        if self.cur.width + wrap_width <= self.cur.available + WRAP_SLACK_PX {
+    fn keeps_word(&self, wrap_width: f32, shrink_room: f32, carried_room: Option<f32>) -> bool {
+        if self.cur.width + wrap_width - shrink_room <= self.cur.available + WRAP_SLACK_PX {
             return true;
         }
         if !self.p.justify
-            || self.cur.width + wrap_width - self.cur.space_width * self.p.space_shrink_limit
+            || self.cur.width + wrap_width
+                - shrink_room
+                - self.cur.space_width * self.p.space_shrink_limit
                 > self.cur.available + WRAP_SLACK_PX
         {
             return false;
         }
-        let o = self.cur.width + wrap_width - self.cur.available;
+        let o = self.cur.width + wrap_width - shrink_room - self.cur.available;
         let r = carried_room.unwrap_or_else(|| self.room());
         o <= r / 2.0 + WRAP_SLACK_PX
     }
@@ -742,12 +765,14 @@ impl Filler<'_> {
             shaped_cluster: false,
             is_space: false,
             is_fit_space: false,
+            ea_space: false,
+            shrink: 0.0,
         });
     }
 
     fn record_text_clusters(&mut self, run_index: u32, chars: &[CharAdv], spacing: f32) {
         for cluster in chars {
-            if cluster.is_space {
+            if cluster.is_space && !cluster.ea_space {
                 self.cur.space_width += cluster.advance_with_spacing(spacing).max(0.0);
             }
             self.update_max_font(
@@ -755,6 +780,10 @@ impl Filler<'_> {
                 cluster.metrics_font,
                 cluster.baseline_shift_px,
             );
+            self.cur.shrink_budget += cluster.shrink;
+            if cluster.shrink > 0.0 {
+                self.cur.shrink_marks += 1;
+            }
             self.cur.contributions.push(LineContribution {
                 run_index,
                 start_char: cluster.utf16_offset,
@@ -767,6 +796,8 @@ impl Filler<'_> {
                 shaped_cluster: true,
                 is_space: cluster.is_space,
                 is_fit_space: cluster.is_fit_space,
+                ea_space: cluster.ea_space,
+                shrink: cluster.shrink,
             });
         }
     }
@@ -842,14 +873,40 @@ impl Filler<'_> {
             let visible_width = parts.iter().map(|part| part.advance).sum::<f32>();
             let space_width = parts
                 .iter()
-                .filter(|part| part.is_space)
+                .filter(|part| part.is_space && !part.ea_space)
                 .map(|part| part.advance.max(0.0))
                 .sum::<f32>();
             if visible_width > self.cur.available && space_width > 0.0 {
                 let compression = (visible_width - self.cur.available)
                     .min(space_width * self.p.space_shrink_limit);
-                for part in parts.iter_mut().filter(|part| part.is_space) {
+                for part in parts
+                    .iter_mut()
+                    .filter(|part| part.is_space && !part.ea_space)
+                {
                     part.advance -= part.advance.max(0.0) / space_width * compression;
+                }
+                self.cur.width -= compression;
+            }
+        }
+        if self.cur.shrink_budget > 0.0 {
+            let end = self
+                .cur
+                .contributions
+                .iter()
+                .rposition(|part| !part.is_fit_space)
+                .map_or(0, |i| i + 1);
+            let parts = &mut self.cur.contributions[..end];
+            let visible_width = parts.iter().map(|part| part.advance).sum::<f32>();
+            let over = visible_width - self.cur.available;
+            let budget: f32 = parts.iter().map(|part| part.shrink).sum();
+            let room = usable_shrink(
+                budget,
+                parts.iter().filter(|part| part.shrink > 0.0).count() as u32,
+            );
+            if over > WRAP_SLACK_PX && budget > 0.0 {
+                let compression = over.min(room);
+                for part in parts.iter_mut().filter(|part| part.shrink > 0.0) {
+                    part.advance -= part.shrink / budget * compression;
                 }
                 self.cur.width -= compression;
             }
@@ -1103,6 +1160,8 @@ impl Filler<'_> {
             right_offset: margins.right,
             segment_zones: margins.segments,
             contributions: Vec::new(),
+            shrink_budget: 0.0,
+            shrink_marks: 0,
         };
         Ok(())
     }
@@ -1511,6 +1570,14 @@ mod tests {
     use super::*;
     use crate::font_store::FontStore;
 
+    #[test]
+    fn usable_shrink_thins_out_as_marks_are_added() {
+        assert_eq!(usable_shrink(0.0, 0), 0.0);
+        assert!((usable_shrink(6.0, 1) - 6.0).abs() < 1e-4);
+        assert!((usable_shrink(12.0, 2) - 8.0).abs() < 1e-4);
+        assert!((usable_shrink(24.0, 4) - 9.6).abs() < 1e-4);
+    }
+
     const FIXTURE: &[u8] = include_bytes!("../../tests/fonts/LiberationSans-Regular.ttf");
 
     /// "a😀b" with 10px per char: offsets 0/1/3, total UTF-16 length 4.
@@ -1525,11 +1592,13 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    ea_space: false,
                     level: 0,
                     logical_order: 0,
                     font_size_pt: 12.0,
                     metrics_font: id,
                     baseline_shift_px: 0.0,
+                    shrink: 0.0,
                 },
                 CharAdv {
                     utf16_offset: 1,
@@ -1538,11 +1607,13 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    ea_space: false,
                     level: 0,
                     logical_order: 1,
                     font_size_pt: 12.0,
                     metrics_font: id,
                     baseline_shift_px: 0.0,
+                    shrink: 0.0,
                 },
                 CharAdv {
                     utf16_offset: 3,
@@ -1551,11 +1622,13 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    ea_space: false,
                     level: 0,
                     logical_order: 2,
                     font_size_pt: 12.0,
                     metrics_font: id,
                     baseline_shift_px: 0.0,
+                    shrink: 0.0,
                 },
             ],
             shaped: Default::default(),
@@ -1616,11 +1689,13 @@ mod tests {
                     advance,
                     is_space: text == " ",
                     is_fit_space: text == " ",
+                    ea_space: false,
                     level: 0,
                     logical_order: index as u32,
                     font_size_pt: 12.0,
                     metrics_font: font,
                     baseline_shift_px: 0.0,
+                    shrink: 0.0,
                 };
                 offset += utf16_len;
                 cluster
