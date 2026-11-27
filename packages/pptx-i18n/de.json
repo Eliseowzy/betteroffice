@@ -48,6 +48,8 @@
     "textBoxTool": "Textfeld",
     "shapeTool": "Form",
     "fontFamily": "Schriftart",
+    "themeFontHeadings": "{family} (Überschriften)",
+    "themeFontBody": "{family} (Textkörper)",
     "mixed": "Gemischt",
     "decreaseFontSize": "Schriftgrad verkleinern",
     "increaseFontSize": "Schriftgrad vergrößern",

@@ -48,6 +48,8 @@
     "textBoxTool": "텍스트 상자",
     "shapeTool": "도형",
     "fontFamily": "글꼴",
+    "themeFontHeadings": "{family} (제목)",
+    "themeFontBody": "{family} (본문)",
     "mixed": "혼합",
     "decreaseFontSize": "글꼴 크기 줄이기",
     "increaseFontSize": "글꼴 크기 늘리기",

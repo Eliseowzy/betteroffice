@@ -48,6 +48,8 @@
     "textBoxTool": "Текстовое поле",
     "shapeTool": "Фигура",
     "fontFamily": "Шрифт",
+    "themeFontHeadings": "{family} (Заголовки)",
+    "themeFontBody": "{family} (Основной текст)",
     "mixed": "Смешанно",
     "decreaseFontSize": "Уменьшить размер шрифта",
     "increaseFontSize": "Увеличить размер шрифта",

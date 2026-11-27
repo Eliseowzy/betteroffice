@@ -48,6 +48,8 @@
     "textBoxTool": "תיבת טקסט",
     "shapeTool": "צורה",
     "fontFamily": "גופן",
+    "themeFontHeadings": "{family} (כותרות)",
+    "themeFontBody": "{family} (גוף)",
     "mixed": "מעורב",
     "decreaseFontSize": "הקטן גופן",
     "increaseFontSize": "הגדל גופן",

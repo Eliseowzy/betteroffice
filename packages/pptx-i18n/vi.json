@@ -48,6 +48,8 @@
     "textBoxTool": "Hộp văn bản",
     "shapeTool": "Hình",
     "fontFamily": "Phông chữ",
+    "themeFontHeadings": "{family} (Đầu đề)",
+    "themeFontBody": "{family} (Nội dung)",
     "mixed": "Hỗn hợp",
     "decreaseFontSize": "Giảm cỡ phông",
     "increaseFontSize": "Tăng cỡ phông",

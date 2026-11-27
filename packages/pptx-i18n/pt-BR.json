@@ -48,6 +48,8 @@
     "textBoxTool": "Caixa de texto",
     "shapeTool": "Forma",
     "fontFamily": "Fonte",
+    "themeFontHeadings": "{family} (Títulos)",
+    "themeFontBody": "{family} (Corpo)",
     "mixed": "Misto",
     "decreaseFontSize": "Diminuir tamanho da fonte",
     "increaseFontSize": "Aumentar tamanho da fonte",

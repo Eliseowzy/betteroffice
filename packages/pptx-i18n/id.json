@@ -48,6 +48,8 @@
     "textBoxTool": "Kotak Teks",
     "shapeTool": "Bentuk",
     "fontFamily": "Font",
+    "themeFontHeadings": "{family} (Judul)",
+    "themeFontBody": "{family} (Isi)",
     "mixed": "Campuran",
     "decreaseFontSize": "Perkecil ukuran font",
     "increaseFontSize": "Perbesar ukuran font",

@@ -48,6 +48,8 @@
     "textBoxTool": "文本框",
     "shapeTool": "形状",
     "fontFamily": "字体",
+    "themeFontHeadings": "{family} (标题)",
+    "themeFontBody": "{family} (正文)",
     "mixed": "混合",
     "decreaseFontSize": "减小字号",
     "increaseFontSize": "增大字号",

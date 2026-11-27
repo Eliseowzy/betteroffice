@@ -48,6 +48,8 @@
     "textBoxTool": "テキスト ボックス",
     "shapeTool": "図形",
     "fontFamily": "フォント",
+    "themeFontHeadings": "{family} (見出し)",
+    "themeFontBody": "{family} (本文)",
     "mixed": "混在",
     "decreaseFontSize": "フォント サイズを小さくする",
     "increaseFontSize": "フォント サイズを大きくする",

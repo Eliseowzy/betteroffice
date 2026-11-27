@@ -48,6 +48,8 @@
     "textBoxTool": "Pole tekstowe",
     "shapeTool": "Kształt",
     "fontFamily": "Czcionka",
+    "themeFontHeadings": "{family} (Nagłówki)",
+    "themeFontBody": "{family} (Tekst podstawowy)",
     "mixed": "Mieszane",
     "decreaseFontSize": "Zmniejsz rozmiar czcionki",
     "increaseFontSize": "Zwiększ rozmiar czcionki",

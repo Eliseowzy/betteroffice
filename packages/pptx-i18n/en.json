@@ -48,6 +48,8 @@
     "textBoxTool": "Text box",
     "shapeTool": "Shape",
     "fontFamily": "Font family",
+    "themeFontHeadings": "{family} (Headings)",
+    "themeFontBody": "{family} (Body)",
     "mixed": "Mixed",
     "decreaseFontSize": "Decrease font size",
     "increaseFontSize": "Increase font size",

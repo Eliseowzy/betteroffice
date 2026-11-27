@@ -48,6 +48,8 @@
     "textBoxTool": "Cuadro de texto",
     "shapeTool": "Forma",
     "fontFamily": "Fuente",
+    "themeFontHeadings": "{family} (Títulos)",
+    "themeFontBody": "{family} (Cuerpo)",
     "mixed": "Mixto",
     "decreaseFontSize": "Disminuir tamaño de fuente",
     "increaseFontSize": "Aumentar tamaño de fuente",

@@ -48,6 +48,8 @@
     "textBoxTool": "Zone de texte",
     "shapeTool": "Forme",
     "fontFamily": "Police",
+    "themeFontHeadings": "{family} (En-têtes)",
+    "themeFontBody": "{family} (Corps)",
     "mixed": "Mixte",
     "decreaseFontSize": "Réduire la taille de police",
     "increaseFontSize": "Augmenter la taille de police",

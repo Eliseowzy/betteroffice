@@ -48,6 +48,8 @@
     "textBoxTool": "Metin Kutusu",
     "shapeTool": "Şekil",
     "fontFamily": "Yazı Tipi",
+    "themeFontHeadings": "{family} (Başlıklar)",
+    "themeFontBody": "{family} (Gövde)",
     "mixed": "Karma",
     "decreaseFontSize": "Yazı tipi boyutunu küçült",
     "increaseFontSize": "Yazı tipi boyutunu büyüt",

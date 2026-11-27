@@ -48,6 +48,8 @@
     "textBoxTool": "Tekstvak",
     "shapeTool": "Vorm",
     "fontFamily": "Lettertype",
+    "themeFontHeadings": "{family} (Koppen)",
+    "themeFontBody": "{family} (Hoofdtekst)",
     "mixed": "Gemengd",
     "decreaseFontSize": "Tekengrootte verkleinen",
     "increaseFontSize": "Tekengrootte vergroten",

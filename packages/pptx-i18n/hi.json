@@ -48,6 +48,8 @@
     "textBoxTool": "टेक्स्ट बॉक्स",
     "shapeTool": "आकृति",
     "fontFamily": "फ़ॉन्ट परिवार",
+    "themeFontHeadings": "{family} (शीर्षक)",
+    "themeFontBody": "{family} (मुख्य भाग)",
     "mixed": "मिश्रित",
     "decreaseFontSize": "फ़ॉन्ट का आकार घटाएं",
     "increaseFontSize": "फ़ॉन्ट का आकार बढ़ाएं",

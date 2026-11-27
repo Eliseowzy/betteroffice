@@ -40,6 +40,7 @@ export declare class PptxDocument {
   searchTextJson(args: string): string
   storyJson(args: string): string
   storyFormattingJson(args: string): string
+  themeFontsJson(args: string): string
   anchorCaretJson(args: string): string
   resolveCaretAnchorJson(args: string): string
   mediaBytes(partPath: string): Uint8Array

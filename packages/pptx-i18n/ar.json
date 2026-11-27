@@ -48,6 +48,8 @@
     "textBoxTool": "مربع نص",
     "shapeTool": "شكل",
     "fontFamily": "الخط",
+    "themeFontHeadings": "{family} (عناوين)",
+    "themeFontBody": "{family} (نص أساسي)",
     "mixed": "مختلط",
     "decreaseFontSize": "إنقاص حجم الخط",
     "increaseFontSize": "زيادة حجم الخط",
