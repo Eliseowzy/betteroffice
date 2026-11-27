@@ -805,6 +805,8 @@ fn region_frames_with_side_margin_changes<'a>(
                 page_width: None,
                 section_width_known,
                 allow_side_switch: section_width_known && !negative_flow,
+                last_float_fragment_height: None,
+                pre_anchor_wrap: None,
             };
             if matches!(block, LayoutBlock::ColumnBreak(_)) {
                 let count = columns.map_or(1, |c| (c.count.round() as usize).max(1));
@@ -1528,6 +1530,163 @@ fn placed_column_measurement_frames(
 /// Wrap phases each pinned picture frame adds to the phase budget.
 const PIN_RECOVERY_PHASES: usize = 2;
 
+const MAX_WRAP_STABILIZE_ROUNDS: usize = 32;
+
+/// The zone the paragraphs laid out before a legacy (compatibilityMode < 15)
+/// page-anchored floating table on its first page wrap around.
+fn pre_anchor_wrap(
+    measured: &[docx_layout::types::MeasuredBlock],
+    layout: &docx_layout::types::Layout,
+    table_index: usize,
+    table_id: &docx_layout::types::BlockId,
+) -> Option<docx_layout::measure_blocks::PreAnchorWrap> {
+    use docx_layout::types::Fragment;
+    let LayoutBlock::Table(table) = &measured.get(table_index)?.block else {
+        return None;
+    };
+    let floating = table.floating.as_ref()?;
+    if floating.vert_anchor.as_deref() != Some("page")
+        || !(floating.tblp_y.is_some_and(f64::is_finite)
+            || matches!(
+                floating.tblp_y_spec.as_deref(),
+                Some("center" | "bottom" | "outside")
+            ))
+        || table.layout_era() == docx_layout::types::WordLayoutEra::Word2013
+    {
+        return None;
+    }
+    let (page_index, first) = layout
+        .pages
+        .iter()
+        .enumerate()
+        .find_map(|(page_index, page)| {
+            page.fragments.iter().find_map(|fragment| match fragment {
+                Fragment::Table(fragment)
+                    if fragment.block_id == *table_id
+                        && fragment.carried_from_prev != Some(true) =>
+                {
+                    Some((page_index, fragment))
+                }
+                _ => None,
+            })
+        })?;
+    let page = &layout.pages[page_index];
+    let mut anchor = None;
+    for index in (0..table_index).rev() {
+        let LayoutBlock::Paragraph(paragraph) = &measured[index].block else {
+            break;
+        };
+        let top = page.fragments.iter().find_map(|fragment| match fragment {
+            Fragment::Paragraph(fragment)
+                if fragment.block_id == paragraph.id && fragment.from_line == 0 =>
+            {
+                Some(fragment.y)
+            }
+            _ => None,
+        });
+        let Some(top) = top else {
+            break;
+        };
+        anchor = Some((index, top));
+    }
+    let (anchor_block, top) = anchor?;
+    let mut run_extent = 0.0_f64;
+    let mut previous_after = 0.0_f64;
+    for measured in &measured[anchor_block..table_index] {
+        if let (LayoutBlock::Paragraph(paragraph), docx_layout::types::BlockExtent::Paragraph(_)) =
+            (&measured.block, &measured.measure)
+        {
+            run_extent += previous_after.max(docx_layout::paragraph_spacing::get_spacing_before(
+                paragraph,
+            )) + docx_layout::measure_blocks::extent_height(&measured.measure);
+            previous_after = docx_layout::paragraph_spacing::get_spacing_after(paragraph);
+        } else {
+            run_extent +=
+                previous_after + docx_layout::measure_blocks::extent_height(&measured.measure);
+            previous_after = 0.0;
+        }
+    }
+    let zone_top = first.y - top;
+    let height = first.height.min((run_extent - zone_top).max(0.0));
+    Some(docx_layout::measure_blocks::PreAnchorWrap {
+        anchor_block,
+        top: zone_top,
+        height,
+    })
+}
+
+/// Fixed-point state for one round of wrap stabilization.
+#[derive(Clone, PartialEq)]
+struct WrapStabilizeState {
+    offsets: BTreeMap<usize, f64>,
+    widths: Vec<f64>,
+    bands: BTreeMap<usize, Vec<ColumnWidthBand>>,
+    frames: Vec<TableMeasurementFrame>,
+    reflow_breaks: BTreeSet<usize>,
+}
+
+impl WrapStabilizeState {
+    fn converged(&self, previous: &WrapStabilizeState) -> bool {
+        self == previous
+    }
+}
+
+#[cfg(test)]
+mod wrap_stabilize_tests {
+    use super::{BTreeMap, BTreeSet, ColumnWidthBand, TableMeasurementFrame, WrapStabilizeState};
+
+    fn base_state() -> WrapStabilizeState {
+        WrapStabilizeState {
+            offsets: BTreeMap::from([(0, 12.0)]),
+            widths: vec![100.0, 50.0],
+            bands: BTreeMap::from([(
+                1,
+                vec![ColumnWidthBand {
+                    top: 0.0,
+                    bottom: 10.0,
+                    width: 50.0,
+                }],
+            )]),
+            frames: vec![TableMeasurementFrame::from(true)],
+            reflow_breaks: BTreeSet::from([2]),
+        }
+    }
+
+    #[test]
+    fn wrap_state_converges_only_when_two_rounds_match() {
+        let base = base_state();
+        assert!(base.clone().converged(&base));
+        let variants = [
+            WrapStabilizeState {
+                offsets: BTreeMap::from([(0, 13.0)]),
+                ..base.clone()
+            },
+            WrapStabilizeState {
+                widths: vec![101.0, 50.0],
+                ..base.clone()
+            },
+            WrapStabilizeState {
+                bands: BTreeMap::new(),
+                ..base.clone()
+            },
+            WrapStabilizeState {
+                frames: vec![TableMeasurementFrame {
+                    last_float_fragment_height: Some(1.0),
+                    ..TableMeasurementFrame::from(true)
+                }],
+                ..base.clone()
+            },
+            WrapStabilizeState {
+                reflow_breaks: BTreeSet::new(),
+                ..base.clone()
+            },
+        ];
+        for variant in variants {
+            assert!(!variant.converged(&base));
+        }
+    }
+}
+
 fn stabilize_flow_wrapping<F>(
     input: &mut LayoutInput,
     regions: &DocumentRegions,
@@ -1544,6 +1703,17 @@ where
         .filter_map(|(index, measured)| match &measured.block {
             LayoutBlock::Shape(shape) if wraps_by_page_side(shape) => {
                 Some((index, shape.id.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let split_float_tables = input
+        .measured
+        .iter()
+        .enumerate()
+        .filter_map(|(index, measured)| match &measured.block {
+            LayoutBlock::Table(table) if table.floating.is_some() => {
+                Some((index, table.id.clone()))
             }
             _ => None,
         })
@@ -1566,15 +1736,28 @@ where
                     if paragraph.runs.iter().any(|run| matches!(run, Run::Image(_)))
             )
         });
-    if shapes.is_empty() && !has_unequal && !has_continuous_pictures {
+    if shapes.is_empty()
+        && split_float_tables.is_empty()
+        && !has_unequal
+        && !has_continuous_pictures
+    {
         return Ok(false);
+    }
+    let mut cleared_reflow = false;
+    for measured in &mut input.measured {
+        if let LayoutBlock::Paragraph(paragraph) = &mut measured.block
+            && let Some(attrs) = &mut paragraph.attrs
+        {
+            cleared_reflow |= attrs.split_float_reflow_break;
+            attrs.split_float_reflow_break = false;
+        }
     }
     let mut blocks = input
         .measured
         .iter()
         .map(|measured| measured.block.clone())
         .collect::<Vec<_>>();
-    let (mut widths, mut table_wrap_frames, side_margin_changes) =
+    let (widths, table_wrap_frames, side_margin_changes) =
         region_frames_with_side_margin_changes(blocks.iter(), input, regions);
     let pictures = if has_continuous_pictures {
         input
@@ -1598,28 +1781,29 @@ where
         Vec::new()
     };
     let has_continuous_floats = !pictures.is_empty();
-    if shapes.is_empty() && !has_unequal && !has_continuous_floats {
+    if shapes.is_empty() && split_float_tables.is_empty() && !has_unequal && !has_continuous_floats
+    {
         return Ok(false);
     }
     let geometry = initial_float_page_geometry(input, regions);
-    let mut previous_offsets = BTreeMap::new();
-    let mut previous_bands = BTreeMap::new();
+    let mut previous = WrapStabilizeState {
+        offsets: BTreeMap::new(),
+        widths,
+        bands: BTreeMap::new(),
+        frames: table_wrap_frames,
+        reflow_breaks: BTreeSet::new(),
+    };
     let mut visited = if has_unequal || has_continuous_floats {
-        vec![(
-            previous_offsets.clone(),
-            widths.clone(),
-            previous_bands.clone(),
-            table_wrap_frames.clone(),
-        )]
+        vec![previous.clone()]
     } else {
         Vec::new()
     };
     let mut pinned = BTreeSet::new();
-    let mut touched = false;
+    let mut touched = cleared_reflow;
     let max_phases = if has_unequal || has_continuous_floats {
-        32 + input.measured.len()
+        MAX_WRAP_STABILIZE_ROUNDS + input.measured.len()
     } else {
-        shapes.len() + 2
+        MAX_WRAP_STABILIZE_ROUNDS + shapes.len() + split_float_tables.len() * 2
     };
     #[cfg(test)]
     let max_phases = WRAP_PHASE_LIMIT.with(Cell::get).unwrap_or(max_phases);
@@ -1633,8 +1817,8 @@ where
         } else {
             (place(input, phase)?, Vec::new())
         };
-        let mut next_widths = widths.clone();
-        let mut bands =
+        let mut next_widths = previous.widths.clone();
+        let bands =
             placed_column_measurement_frames(input, &layout, &recorded, &unequal, &mut next_widths);
         let offsets = shapes
             .iter()
@@ -1654,7 +1838,129 @@ where
                     })
             })
             .collect::<BTreeMap<_, _>>();
-        let mut next_wrap_frames = table_wrap_frames.clone();
+        let mut next_wrap_frames = previous.frames.clone();
+        let mut next_reflow_breaks = BTreeSet::new();
+        for (index, table_id) in &split_float_tables {
+            next_wrap_frames[*index].last_float_fragment_height = None;
+            let continuation =
+                layout
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(page_index, page)| {
+                        page.fragments
+                            .iter()
+                            .rev()
+                            .find_map(|fragment| match fragment {
+                                docx_layout::types::Fragment::Table(table)
+                                    if table.block_id == *table_id
+                                        && table.carried_from_prev == Some(true)
+                                        && table.is_floating == Some(true) =>
+                                {
+                                    Some((page_index, table))
+                                }
+                                _ => None,
+                            })
+                    });
+            let Some((page_index, table)) = continuation else {
+                let Some((page_index, table)) =
+                    layout
+                        .pages
+                        .iter()
+                        .enumerate()
+                        .find_map(|(page_index, page)| {
+                            page.fragments.iter().find_map(|fragment| match fragment {
+                                docx_layout::types::Fragment::Table(table)
+                                    if table.block_id == *table_id
+                                        && table.carried_from_prev != Some(true)
+                                        && table.is_floating == Some(true) =>
+                                {
+                                    Some((page_index, table))
+                                }
+                                _ => None,
+                            })
+                        })
+                else {
+                    continue;
+                };
+                let paragraph_index = index + 1;
+                let Some(next) = input.measured.get(paragraph_index) else {
+                    continue;
+                };
+                let LayoutBlock::Paragraph(paragraph) = &next.block else {
+                    continue;
+                };
+                let anchor_y = layout.pages.get(page_index).and_then(|page| {
+                    page.fragments.iter().find_map(|fragment| match fragment {
+                        docx_layout::types::Fragment::Paragraph(p)
+                            if p.block_id == paragraph.id && p.from_line == 0 =>
+                        {
+                            Some(p.y)
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some(anchor_y) = anchor_y
+                    && table.y < anchor_y
+                    && table.y + table.height > anchor_y
+                {
+                    next_wrap_frames[*index].last_float_fragment_height =
+                        Some((table.y + table.height - anchor_y).max(0.0));
+                }
+                continue;
+            };
+            let paragraph_index = index + 1;
+            let Some(next) = input.measured.get(paragraph_index) else {
+                continue;
+            };
+            let (
+                LayoutBlock::Paragraph(paragraph),
+                docx_layout::types::BlockExtent::Paragraph(measure),
+            ) = (&next.block, &next.measure)
+            else {
+                continue;
+            };
+            let paragraph_id = paragraph.id.clone();
+            let has_authored_break = docx_layout::break_policy::breaks_before_block(&next.block)
+                .is_some_and(|reason| {
+                    reason != docx_layout::break_policy::AuthoredBreak::Automatic
+                });
+            let first_page = layout.pages.iter().position(|page| page.fragments.iter().any(|fragment| matches!(fragment, docx_layout::types::Fragment::Paragraph(p) if p.block_id == paragraph_id)));
+            if first_page != Some(page_index) {
+                if first_page.is_some_and(|page| page > page_index) {
+                    next_wrap_frames[*index].last_float_fragment_height = Some(0.0);
+                    if !has_authored_break {
+                        next_reflow_breaks.insert(paragraph_index);
+                    }
+                }
+                continue;
+            }
+            let next_page_line = layout.pages.iter().skip(page_index + 1).find_map(|page| {
+                page.fragments.iter().find_map(|fragment| match fragment {
+                    docx_layout::types::Fragment::Paragraph(p) if p.block_id == paragraph_id => {
+                        Some(p.from_line)
+                    }
+                    _ => None,
+                })
+            });
+            if let Some(next_page_line) = next_page_line {
+                let page_height = measure
+                    .lines
+                    .iter()
+                    .take(next_page_line)
+                    .map(|line| line.line_height + line.float_skip_before.unwrap_or(0.0))
+                    .sum::<f64>();
+                next_wrap_frames[*index].last_float_fragment_height =
+                    Some(table.height.min(page_height));
+            } else {
+                next_wrap_frames[*index].last_float_fragment_height = Some(table.height);
+            }
+        }
+        for (index, table_id) in &split_float_tables {
+            let wrap = pre_anchor_wrap(&input.measured, &layout, *index, table_id);
+            next_wrap_frames[*index].pre_anchor_wrap = wrap;
+        }
         if has_continuous_floats {
             for (index, measured) in input.measured.iter().enumerate() {
                 let LayoutBlock::Paragraph(paragraph) = &measured.block else {
@@ -1685,25 +1991,23 @@ where
                     placed.and_then(|(frame, width)| frame.map(|_| width));
             }
         }
-        let frames_changed = next_wrap_frames != table_wrap_frames;
-        if offsets == previous_offsets
-            && next_widths == widths
-            && bands == previous_bands
-            && !frames_changed
-        {
+        let mut state = WrapStabilizeState {
+            offsets,
+            widths: next_widths,
+            bands,
+            frames: next_wrap_frames,
+            reflow_breaks: next_reflow_breaks,
+        };
+        let reflow_changed =
+            state.reflow_breaks != previous.reflow_breaks || (phase == 0 && cleared_reflow);
+        if state.converged(&previous) && !reflow_changed {
             return Ok(touched);
         }
-        let repeated =
-            visited
-                .iter()
-                .position(|(seen_offsets, seen_widths, seen_bands, seen_frames)| {
-                    *seen_offsets == offsets
-                        && *seen_widths == next_widths
-                        && *seen_bands == bands
-                        && *seen_frames == next_wrap_frames
-                });
-        let accept =
-            has_unequal && !frames_changed && (repeated.is_some() || phase + 1 == max_phases);
+        let repeated = visited.iter().position(|seen| *seen == state);
+        let accept = has_unequal
+            && state.frames == previous.frames
+            && !reflow_changed
+            && (repeated.is_some() || phase + 1 == max_phases);
         if let Some(first) = repeated.filter(|_| has_continuous_floats && !has_unequal) {
             let cycling = pictures
                 .iter()
@@ -1711,7 +2015,7 @@ where
                 .filter(|index| {
                     visited[first..]
                         .iter()
-                        .any(|(_, _, _, frames)| frames[*index] != next_wrap_frames[*index])
+                        .any(|seen| seen.frames[*index] != state.frames[*index])
                 })
                 .collect::<Vec<_>>();
             if cycling.is_empty() {
@@ -1719,8 +2023,8 @@ where
             }
             for index in cycling {
                 pinned.insert(index);
-                next_wrap_frames[index].horizontal_frame = None;
-                next_wrap_frames[index].page_width = None;
+                state.frames[index].horizontal_frame = None;
+                state.frames[index].page_width = None;
             }
             visited.clear();
             recovery += PIN_RECOVERY_PHASES;
@@ -1731,43 +2035,51 @@ where
                     continue;
                 }
                 let candidates = &visited[repeated.unwrap_or(0)..];
-                if !candidates.iter().any(|(_, widths, previous_bands, _)| {
-                    widths[index] != next_widths[index]
-                        || previous_bands.get(&index) != bands.get(&index)
+                if !candidates.iter().any(|seen| {
+                    seen.widths[index] != state.widths[index]
+                        || seen.bands.get(&index) != state.bands.get(&index)
                 }) {
                     continue;
                 }
-                let mut narrowest = next_widths[index];
-                for (_, widths, bands, _) in candidates {
-                    narrowest = narrowest.min(widths[index]);
-                    for band in bands.get(&index).into_iter().flatten() {
+                let mut narrowest = state.widths[index];
+                for seen in candidates {
+                    narrowest = narrowest.min(seen.widths[index]);
+                    for band in seen.bands.get(&index).into_iter().flatten() {
                         narrowest = narrowest.min(band.width);
                     }
                 }
-                for band in bands.remove(&index).into_iter().flatten() {
+                for band in state.bands.remove(&index).into_iter().flatten() {
                     narrowest = narrowest.min(band.width);
                 }
-                next_widths[index] = narrowest;
+                state.widths[index] = narrowest;
+            }
+        }
+        for (index, _) in &split_float_tables {
+            let paragraph_index = index + 1;
+            let enabled = state.reflow_breaks.contains(&paragraph_index);
+            let Some(LayoutBlock::Paragraph(paragraph)) = blocks.get_mut(paragraph_index) else {
+                continue;
+            };
+            if enabled {
+                paragraph
+                    .attrs
+                    .get_or_insert_with(Default::default)
+                    .split_float_reflow_break = true;
+            } else if let Some(attrs) = &mut paragraph.attrs {
+                attrs.split_float_reflow_break = false;
             }
         }
         if has_unequal || has_continuous_floats {
-            visited.push((
-                offsets.clone(),
-                next_widths.clone(),
-                bands.clone(),
-                next_wrap_frames.clone(),
-            ));
+            visited.push(state.clone());
         }
-        widths = next_widths;
-        table_wrap_frames = next_wrap_frames;
         let measures = docx_layout::measure_blocks::measure_blocks_with_column_frames(
             &mut blocks,
-            &widths,
-            &table_wrap_frames,
+            &state.widths,
+            &state.frames,
             measurement,
             Some(&geometry),
-            &offsets,
-            &bands,
+            &state.offsets,
+            &state.bands,
         )
         .map_err(docx_layout::LayoutError::Invalid)?;
         for (measured, (block, measure)) in
@@ -1780,8 +2092,7 @@ where
         if accept {
             return Ok(touched);
         }
-        previous_offsets = offsets;
-        previous_bands = bands;
+        previous = state;
     }
     Err(docx_layout::LayoutError::Invalid(
         "anchored shape wrapping did not converge".to_owned(),
@@ -2997,10 +3308,19 @@ fn paragraph_offset_position(start: f64, offset: u32) -> Option<i64> {
         .checked_add(1 + i64::from(offset))
 }
 
+fn split_float_reflow_break(block: &LayoutBlock) -> bool {
+    matches!(
+        block,
+        LayoutBlock::Paragraph(paragraph)
+            if paragraph.attrs.as_ref().is_some_and(|attrs| attrs.split_float_reflow_break)
+    )
+}
+
 fn measured_fingerprint(measured: &MeasuredBlock) -> Result<Fingerprint, String> {
     crate::fingerprint::fingerprint_without_positions(&(
         measured,
         relative_run_position_fingerprint(&measured.block),
+        split_float_reflow_break(&measured.block),
     ))
     .map_err(|error| format!("fingerprint measured block: {error}"))
 }
@@ -3149,6 +3469,7 @@ fn measured_parts_fingerprint(
     crate::fingerprint::fingerprint_without_positions(&(
         MeasuredParts { block, measure },
         relative_run_position_fingerprint(block),
+        split_float_reflow_break(block),
     ))
     .map_err(|error| format!("fingerprint measured block: {error}"))
 }
@@ -13306,6 +13627,139 @@ mod tests {
         )
     }
 
+    fn split_float_reflow_input(
+        page_height: f64,
+    ) -> (
+        LayoutInput,
+        DocumentRegions,
+        docx_layout::measure_blocks::MeasurementConfig,
+    ) {
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
+            {
+                "kind": "table", "id": "split-float", "columnWidths": [430], "layoutMode": "fixed",
+                "rows": [
+                    {"id": "row-1", "height": 300, "heightRule": "exact", "cells": [{
+                        "id": "cell-1", "width": 430,
+                        "blocks": [{"kind": "paragraph", "id": "cell-text-1", "runs": [{"kind": "text", "text": "row 1"}]}]
+                    }]},
+                    {"id": "row-2", "height": 300, "heightRule": "exact", "cells": [{
+                        "id": "cell-2", "width": 430,
+                        "blocks": [{"kind": "paragraph", "id": "cell-text-2", "runs": [{"kind": "text", "text": "row 2"}]}]
+                    }]}
+                ],
+                "floating": {"horzAnchor": "margin", "vertAnchor": "text", "tblpX": 0, "tblpY": 0}
+            },
+            {
+                "kind": "paragraph", "id": "follower", "attrs": {"keepLines": true, "widowControl": false},
+                "runs": [{"kind": "text", "text": "After table words wrap around the final rows of this floating table and continue on the page."}]
+            }
+        ]))
+        .unwrap();
+        let regions: DocumentRegions = serde_json::from_value(json!({"sections": [{
+            "pageSize": {"w": 600, "h": page_height},
+            "margins": {"top": 50, "right": 50, "bottom": 50, "left": 50}
+        }]}))
+        .unwrap();
+        let mut input = LayoutInput {
+            measured: Vec::new(),
+            options: Default::default(),
+        };
+        apply_section_geometry_to_blocks(&mut blocks, &mut input.options, &regions);
+        let (widths, mut frames) = region_table_measurement_frames(blocks.iter(), &input, &regions);
+        frames[0].last_float_fragment_height = Some(50.0);
+        let font = docx_layout::register_measure_font(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let measurement = docx_layout::measure_blocks::MeasurementConfig {
+            font_chains: BTreeMap::from([("liberation sans|0|0".to_owned(), vec![font])]),
+            defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
+            ..Default::default()
+        };
+        let geometry = initial_float_page_geometry(&input, &regions);
+        let measures = docx_layout::measure_blocks::measure_blocks_with_table_frames(
+            &mut blocks,
+            &widths,
+            &frames,
+            &measurement,
+            Some(&geometry),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        input.measured = blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect();
+        (input, regions, measurement)
+    }
+
+    fn set_reflow_page_height(input: &mut LayoutInput, regions: &mut DocumentRegions, height: f64) {
+        input.options.page_size.as_mut().unwrap().h = height;
+        if let Some(size) = &mut input.options.final_page_size {
+            size.h = height;
+        }
+        regions.sections[0].page_size.as_mut().unwrap().h = height;
+    }
+
+    fn remeasure_reflow_input(
+        input: &mut LayoutInput,
+        regions: &DocumentRegions,
+        measurement: &docx_layout::measure_blocks::MeasurementConfig,
+    ) {
+        let mut blocks = input
+            .measured
+            .iter()
+            .map(|measured| measured.block.clone())
+            .collect::<Vec<_>>();
+        let (widths, mut frames) = region_table_measurement_frames(blocks.iter(), input, regions);
+        frames[0].last_float_fragment_height = Some(50.0);
+        let geometry = initial_float_page_geometry(input, regions);
+        let measures = docx_layout::measure_blocks::measure_blocks_with_table_frames(
+            &mut blocks,
+            &widths,
+            &frames,
+            measurement,
+            Some(&geometry),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        for (measured, (block, measure)) in input
+            .measured
+            .iter_mut()
+            .zip(blocks.into_iter().zip(measures))
+        {
+            measured.block = block;
+            measured.measure = measure;
+        }
+    }
+
+    #[test]
+    fn split_float_reflow_is_recomputed_when_the_table_stops_splitting() {
+        let (mut input, mut regions, measurement) = split_float_reflow_input(500.0);
+        assert!(
+            matches!(&input.measured[0].block, LayoutBlock::Table(table) if table.floating.is_some())
+        );
+        for (height, reflow, pages) in [(500.0, true, 3), (1000.0, false, 1), (500.0, true, 3)] {
+            set_reflow_page_height(&mut input, &mut regions, height);
+            if height == 500.0 {
+                remeasure_reflow_input(&mut input, &mut regions, &measurement);
+            }
+            stabilize_flow_wrapping(&mut input, &regions, &measurement, |input, _| {
+                docx_layout::place::layout_document(input)
+            })
+            .unwrap();
+            let layout = docx_layout::place::layout_document(&mut input).unwrap();
+            assert_eq!(
+                split_float_reflow_break(&input.measured[1].block),
+                reflow,
+                "page height {height}, pages {}",
+                layout.pages.len()
+            );
+            assert_eq!(layout.pages.len(), pages, "page height {height}");
+        }
+    }
+
     #[test]
     fn column_anchored_wide_tables_keep_main_margins() {
         for section in [
@@ -13574,6 +14028,31 @@ mod tests {
             measured_fingerprint(&measured(100.0, 8.0)).unwrap()
         );
         assert_ne!(original, measured_fingerprint(&measured(0.0, 7.0)).unwrap());
+    }
+
+    #[test]
+    fn measured_fingerprints_tell_reflow_paragraphs_apart() {
+        let measured = |reflow: bool| {
+            let mut measured = serde_json::from_value::<MeasuredBlock>(serde_json::json!({
+                "block": {
+                    "kind": "paragraph", "id": "p", "pmStart": 0.0, "pmEnd": 10.0,
+                    "runs": [{"kind": "text", "text": "x", "pmStart": 1.0, "pmEnd": 2.0}]
+                },
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0.0}
+            }))
+            .unwrap();
+            if reflow && let LayoutBlock::Paragraph(paragraph) = &mut measured.block {
+                paragraph
+                    .attrs
+                    .get_or_insert_with(Default::default)
+                    .split_float_reflow_break = true;
+            }
+            measured
+        };
+        assert_ne!(
+            measured_fingerprint(&measured(false)).unwrap(),
+            measured_fingerprint(&measured(true)).unwrap()
+        );
     }
 
     #[test]

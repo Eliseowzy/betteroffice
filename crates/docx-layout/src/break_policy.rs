@@ -10,6 +10,8 @@ pub enum AuthoredBreak {
     PageBreakBefore,
     /// A `w:br w:type="page"` run opening the paragraph (§17.3.3.1).
     HardBreakRun,
+    /// Full-width reflow after a split floating table.
+    Automatic,
 }
 
 impl AuthoredBreak {
@@ -27,6 +29,12 @@ pub fn breaks_before_block(block: &LayoutBlock) -> Option<AuthoredBreak> {
         Some(AuthoredBreak::HardBreakRun)
     } else if property {
         Some(AuthoredBreak::PageBreakBefore)
+    } else if matches!(
+        block,
+        LayoutBlock::Paragraph(paragraph)
+            if paragraph.attrs.as_ref().is_some_and(|attrs| attrs.split_float_reflow_break)
+    ) {
+        Some(AuthoredBreak::Automatic)
     } else {
         None
     }
@@ -136,6 +144,20 @@ mod tests {
         );
         assert!(AuthoredBreak::HardBreakRun.keeps_leading_spacing());
         assert!(AuthoredBreak::PageBreakBefore.keeps_leading_spacing());
+    }
+
+    #[test]
+    fn split_float_reflow_uses_an_automatic_break() {
+        let attrs = ParagraphAttrs {
+            split_float_reflow_break: true,
+            ..Default::default()
+        };
+        assert!(serde_json::to_value(&attrs).unwrap()["splitFloatReflowBreak"].is_null());
+        assert_eq!(
+            breaks_before_block(&paragraph(Some(attrs))),
+            Some(AuthoredBreak::Automatic)
+        );
+        assert!(!AuthoredBreak::Automatic.keeps_leading_spacing());
     }
 
     #[test]

@@ -1156,6 +1156,19 @@ pub struct TableMeasurementFrame {
     pub page_width: Option<f64>,
     pub section_width_known: bool,
     pub allow_side_switch: bool,
+    pub last_float_fragment_height: Option<f64>,
+    /// A legacy page-anchored float's first fragment, as a zone the text laid
+    /// out before it on the same page wraps around.
+    pub pre_anchor_wrap: Option<PreAnchorWrap>,
+}
+
+/// Where a float's first fragment sits relative to the first paragraph on its
+/// page that precedes the float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreAnchorWrap {
+    pub anchor_block: usize,
+    pub top: f64,
+    pub height: f64,
 }
 
 impl From<bool> for TableMeasurementFrame {
@@ -1165,6 +1178,8 @@ impl From<bool> for TableMeasurementFrame {
             page_width: None,
             section_width_known: frame,
             allow_side_switch: frame,
+            last_float_fragment_height: None,
+            pre_anchor_wrap: None,
         }
     }
 }
@@ -3105,6 +3120,8 @@ fn extract_floating_zones_recorded(
                             .copied()
                             .filter(|_| frame.section_width_known),
                         frame.allow_side_switch,
+                        frame.last_float_fragment_height,
+                        frame.pre_anchor_wrap,
                         page_geometry,
                         config,
                         &mut zones,
@@ -3381,6 +3398,8 @@ fn extract_table_zone(
     content_width: f64,
     column_width: Option<f64>,
     allow_side_switch: bool,
+    last_fragment_height: Option<f64>,
+    pre_anchor_wrap: Option<PreAnchorWrap>,
     page_geometry: Option<&FloatPageGeometry>,
     config: &MeasurementConfig,
     zones: &mut Vec<AnchoredFloatingZone>,
@@ -3412,8 +3431,23 @@ fn extract_table_zone(
         content_width,
         column_width.filter(|_| allow_side_switch),
     ) {
+        if let Some(height) = last_fragment_height {
+            zone.top_y = 0.0;
+            zone.bottom_y = height;
+        }
         (zone.left_margin, zone.right_margin) =
             clamp_margins(zone.left_margin, zone.right_margin, content_width);
+        if let Some(wrap) = pre_anchor_wrap.filter(|wrap| wrap.anchor_block < block_index) {
+            zones.push(AnchoredFloatingZone {
+                zone: FloatingZone {
+                    top_y: wrap.top,
+                    bottom_y: wrap.top + wrap.height,
+                    ..zone.clone()
+                },
+                anchor_block_index: wrap.anchor_block,
+                margin_relative: false,
+            });
+        }
         zones.push(AnchoredFloatingZone {
             zone,
             anchor_block_index: block_index,
@@ -5971,6 +6005,8 @@ mod tests {
                         page_width: None,
                         section_width_known: true,
                         allow_side_switch: !negative,
+                        last_float_fragment_height: None,
+                        pre_anchor_wrap: None,
                     })
                     .collect();
             assert!(frames[2..].iter().all(|frame| !frame.allow_side_switch));

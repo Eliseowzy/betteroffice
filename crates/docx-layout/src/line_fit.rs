@@ -23,6 +23,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             widow_control: _,
             page_break_before: _,
             page_break_before_run: _,
+            split_float_reflow_break: _,
             style_id: _,
             effective_style_id: _,
             style_name: _,

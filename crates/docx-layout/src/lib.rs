@@ -72,6 +72,7 @@ mod float_plan;
 mod fmath;
 pub mod hooks;
 mod line_fit;
+mod line_geometry;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;

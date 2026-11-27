@@ -39,6 +39,7 @@ use crate::keep_together::{
     paragraph_min_trailing_slice, paragraph_widow_control,
 };
 use crate::line_fit::{slice_fit_height, trailing_leading};
+use crate::line_geometry::{HorizontalLineGeometry, horizontal_line_box, runs_base_is_rtl};
 use crate::page_flow::{PageFlowGeometry, Paginator};
 use crate::paragraph_spacing::{
     apply_contextual_spacing_measured, get_spacing_after, get_spacing_before,
@@ -2027,8 +2028,88 @@ fn layout_paragraph(
         // greedy fit; a fragment always takes at least one line
         let mut lines_height = 0.0f64;
         let mut fitting_lines = 0usize;
+        let mut blocked_by_split_table = false;
 
         for (line_index, line) in lines.iter().enumerate().skip(current_line_index) {
+            let line_top = paginator.state(state_idx).pen_y
+                + reserved_before
+                + lines_height
+                + line.float_skip_before.unwrap_or(0.0)
+                - if line_index == 0 {
+                    dropped_lead_skip
+                } else {
+                    0.0
+                };
+            let attrs = block.attrs.as_ref();
+            let is_rtl = attrs.and_then(|attrs| attrs.bidi).unwrap_or(false)
+                || runs_base_is_rtl(block.runs.iter().filter_map(|run| match run {
+                    Run::Text(text) => Some((text.fmt.rtl == Some(true), text.text.as_str())),
+                    _ => None,
+                }));
+            let indent = attrs.and_then(|attrs| attrs.indent.as_ref());
+            let (indent_left, indent_right) = if is_rtl {
+                (
+                    indent.and_then(|indent| indent.right).unwrap_or(0.0),
+                    indent.and_then(|indent| indent.left).unwrap_or(0.0),
+                )
+            } else {
+                (
+                    indent.and_then(|indent| indent.left).unwrap_or(0.0),
+                    indent.and_then(|indent| indent.right).unwrap_or(0.0),
+                )
+            };
+            let has_list_marker = attrs
+                .and_then(|attrs| attrs.list_marker.as_deref())
+                .is_some_and(|marker| !marker.is_empty())
+                && attrs.and_then(|attrs| attrs.list_marker_hidden) != Some(true);
+            let line_box = horizontal_line_box(
+                HorizontalLineGeometry {
+                    frag_x: paginator.get_column_x(column_index),
+                    frag_width: paginator.get_content_width(),
+                    indent_left,
+                    indent_right,
+                    hanging: indent.and_then(|indent| indent.hanging).unwrap_or(0.0),
+                    first_line: indent.and_then(|indent| indent.first_line).unwrap_or(0.0),
+                    is_first_line: line_index == 0,
+                    is_last_line: line_index + 1 == lines.len(),
+                    is_rtl,
+                    alignment: attrs.and_then(|attrs| attrs.alignment.as_deref()),
+                    has_list_marker,
+                    left_offset: line.left_offset.unwrap_or(0.0),
+                    right_offset: line.right_offset.unwrap_or(0.0),
+                    marker_tab_offset: line.marker_tab_offset.unwrap_or(0.0),
+                    inline_marker_advance: line
+                        .inline_list_marker
+                        .as_ref()
+                        .map_or(0.0, |marker| marker.advance),
+                    marker_font_size_pt: attrs
+                        .and_then(|attrs| attrs.list_marker_font_size.or(attrs.default_font_size)),
+                },
+                line.width,
+            );
+            let previous_wrapped = line_index > 0
+                && (lines[line_index - 1].left_offset.unwrap_or(0.0) > 0.0
+                    || lines[line_index - 1].right_offset.unwrap_or(0.0) > 0.0);
+            let overlaps = paginator.pages[paginator.state(state_idx).page_index]
+                .fragments
+                .iter()
+                .any(|fragment| {
+                    matches!(fragment, Fragment::Table(table)
+                    if table.is_floating == Some(true)
+                        && table.carried_from_prev == Some(true)
+                        && line_top < table.y + table.height
+                        && line_top + line.line_height > table.y
+                        && line_box.left < table.x + table.width
+                        && line_box.right > table.x)
+                });
+            if previous_wrapped
+                && line.left_offset.unwrap_or(0.0) == 0.0
+                && line.right_offset.unwrap_or(0.0) == 0.0
+                && overlaps
+            {
+                blocked_by_split_table = true;
+                break;
+            }
             // floatSkipBefore counts toward fragment height so following
             // blocks flow below the float, not over it
             let line_height = line.line_height + line.float_skip_before.unwrap_or(0.0)
@@ -2055,10 +2136,16 @@ fn layout_paragraph(
             }
         }
 
+        if blocked_by_split_table
+            && (fitting_lines == 0 || paragraph_is_unbreakable(block, measure))
+        {
+            paginator.advance_for_overflow();
+            continue;
+        }
         let remaining_after = lines.len() - (current_line_index + fitting_lines);
         let mut pushed_widow = false;
         let mut pushed_keep = false;
-        if widow_control && remaining_after > 0 {
+        if widow_control && remaining_after > 0 && !blocked_by_split_table {
             if current_line_index == 0 && fitting_lines == 1 {
                 let trailing = trailing_leading(block, &lines[1]);
                 let capacity = paginator.get_column_capacity_with_trailing(trailing);
@@ -2214,7 +2301,7 @@ fn layout_paragraph(
                 paragraph_min_trailing_slice(block, measure) + after + trailing,
                 trailing,
             );
-        } else if pushed_widow || pushed_keep {
+        } else if pushed_widow || pushed_keep || blocked_by_split_table {
             paginator.advance_for_overflow();
         } else if current_line_index < lines.len() {
             paginator.ensure_fits_with_trailing(
@@ -6315,6 +6402,45 @@ mod pagination_rule_tests {
         assert_incremental_matches_full(split.clone(), fitting.clone(), &[1]);
         assert_incremental_matches_full(fitting, split.clone(), &[1]);
         assert_incremental_matches_full(split, blocks(40.0, 45.0, 0.0), &[2]);
+    }
+
+    #[test]
+    fn a_float_taller_than_the_page_keeps_its_offset_and_splits_like_word() {
+        let table = |vert_anchor: &str| {
+            json!({
+                "block": {
+                    "kind": "table", "id": 90, "columnWidths": [60],
+                    "rows": [
+                        {"id": 91, "height": 60, "heightRule": "exact", "cells": []},
+                        {"id": 92, "height": 60, "heightRule": "exact", "cells": []}
+                    ],
+                    "floating": {"vertAnchor": vert_anchor, "horzAnchor": "margin", "tblpX": 20, "tblpY": 25}
+                },
+                "measure": {
+                    "kind": "table", "columnWidths": [60], "totalWidth": 60, "totalHeight": 120,
+                    "rows": [{"height": 60, "cells": []}, {"height": 60, "cells": []}]
+                }
+            })
+        };
+        for (anchor, top) in [("text", 35.0), ("page", 25.0)] {
+            let result = layout(vec![table(anchor)]);
+            let tables: Vec<_> = result
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(page, p)| {
+                    p.fragments.iter().filter_map(move |f| match f {
+                        Fragment::Table(t) => Some((page, t.x, t.y, t.row_start)),
+                        _ => None,
+                    })
+                })
+                .collect();
+            assert_eq!(
+                tables,
+                vec![(0, 30.0, top, 0), (1, 30.0, 10.0, 1)],
+                "{anchor}"
+            );
+        }
     }
 
     #[test]

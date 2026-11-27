@@ -662,6 +662,9 @@ pub struct ParagraphAttrs {
     /// Opens with a hard `w:br w:type="page"` run rather than `w:pageBreakBefore`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_break_before_run: Option<bool>,
+    /// Internal full-width reflow after a split floating table.
+    #[serde(skip)]
+    pub split_float_reflow_break: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
