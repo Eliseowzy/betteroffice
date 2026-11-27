@@ -2094,9 +2094,30 @@ where
         }
         previous = state;
     }
+    if !split_float_tables.is_empty() {
+        let anchors = shapes
+            .iter()
+            .map(|(index, id)| format!("{id:?} at block {index}"))
+            .chain(
+                split_float_tables
+                    .iter()
+                    .map(|(index, id)| format!("{id:?} at block {index}")),
+            )
+            .collect::<Vec<_>>();
+        report_wrap_stabilize_giveup(max_phases + recovery, &anchors);
+        return Ok(touched);
+    }
     Err(docx_layout::LayoutError::Invalid(
         "anchored shape wrapping did not converge".to_owned(),
     ))
+}
+
+fn report_wrap_stabilize_giveup(rounds: usize, anchors: &[String]) {
+    let anchors = anchors.join(", ");
+    eprintln!(
+        "warning: floating-object wrap stabilization did not converge after \
+         {rounds} rounds; keeping the last layout (anchors: {anchors})"
+    );
 }
 
 /// Each header and footer variant `section` shows, with the story it takes.
