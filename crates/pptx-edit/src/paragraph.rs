@@ -189,7 +189,7 @@ fn run_font_themes(direct: &TextStyle, fallback: Option<&RunProperties>) -> RunF
     RunFontThemes {
         latin: ThemeFontSlot::from_reference(latin, "lt"),
         east_asian: fallback
-            .and_then(|fallback| fallback.east_asian_family.as_deref())
+            .and_then(|fallback| fallback.east_asian_font_family.as_deref())
             .and_then(|family| ThemeFontSlot::from_reference(family, "ea")),
     }
 }
@@ -1252,10 +1252,10 @@ fn merge_run_properties(target: &mut RunProperties, source: &RunProperties) {
     if source.font_family.is_some() {
         target.font_family.clone_from(&source.font_family);
     }
-    if source.east_asian_family.is_some() {
+    if source.east_asian_font_family.is_some() {
         target
-            .east_asian_family
-            .clone_from(&source.east_asian_family);
+            .east_asian_font_family
+            .clone_from(&source.east_asian_font_family);
     }
     if source.color.is_some() {
         target.color.clone_from(&source.color);

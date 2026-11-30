@@ -1798,7 +1798,7 @@ fn live_run_east_asian(
         || source
             .runs
             .iter()
-            .all(|run| run.properties.east_asian_family.is_none())
+            .all(|run| run.properties.east_asian_font_family.is_none())
     {
         return vec![Vec::new(); live.len()];
     }
@@ -1814,7 +1814,7 @@ fn live_run_east_asian(
             let from = source_start.max(start);
             let to = source_end.min(end);
             if from < to {
-                let face = &run.properties.east_asian_family;
+                let face = &run.properties.east_asian_font_family;
                 match spans.last_mut() {
                     Some((range, last)) if last == face => range.end = to - start,
                     _ => spans.push((from - start..to - start, face.clone())),
@@ -1860,7 +1860,7 @@ fn whole_run_east_asian(
     properties: &RunProperties,
 ) -> Vec<(std::ops::Range<usize>, Option<String>)> {
     properties
-        .east_asian_family
+        .east_asian_font_family
         .clone()
         .map(|face| vec![(0..text.len(), Some(face))])
         .unwrap_or_default()
@@ -5340,7 +5340,7 @@ fn east_asian_family(
     fallback: Option<&RunProperties>,
     default_script: Option<&str>,
 ) -> Option<String> {
-    let reference = direct.or_else(|| fallback?.east_asian_family.as_deref())?;
+    let reference = direct.or_else(|| fallback?.east_asian_font_family.as_deref())?;
     let script = fallback
         .and_then(|properties| properties.language.as_deref())
         .and_then(theme_script_for_language)
