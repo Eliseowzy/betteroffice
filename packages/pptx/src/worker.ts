@@ -7,7 +7,7 @@ export { themeFontReference, themeFontSlot } from './textFormatting';
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationStoryFormatting, presentationThemeFonts } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationThemeFonts } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 export { decodeBrowserPresentationImage } from './render/browserImage';
@@ -42,6 +42,7 @@ export type {
   PresentationSessionMethods,
   PresentationSessionOpenOptions,
   PresentationSessionState,
+  PresentationSlideLayoutSummary,
   PresentationSlideSummary,
 } from './session/methods';
 /** @internal */
