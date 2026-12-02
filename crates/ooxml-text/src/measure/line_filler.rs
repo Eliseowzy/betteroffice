@@ -373,7 +373,7 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
 /// When `snap_pitch_px` is set and the rule is `auto`, the content box is
 /// first rounded up to a whole number of grid rows, so the rule's multiple
 /// scales the quantized pitch (a pinned `exact`/`atLeast` height never
-/// snaps).
+/// snaps). After spacing, the baseline shifts by up to half the grid surplus.
 ///
 /// `floats` carries the zone list and the paragraph's absolute Y. The line has
 /// no width to narrow, so only a `fullWidthBlock` band moves it, and it drops
@@ -973,7 +973,7 @@ impl Filler<'_> {
             )));
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
-        let content = match self.cur.max_font {
+        let mut content = match self.cur.max_font {
             Some(_) => wm::LineBox {
                 ascent: self.cur.max_ascent,
                 descent: self.cur.max_descent,
@@ -981,10 +981,16 @@ impl Filler<'_> {
             },
             None => self.markless_box(size_px),
         };
+        if self.cur.math_ascent_px > content.ascent {
+            content.ascent = self.cur.math_ascent_px;
+        }
+        if self.cur.math_depth_px > content.descent {
+            content.descent = self.cur.math_depth_px;
+        }
         let ruled = self.ruled_box(content);
+        let text_line_height = ruled.height();
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
-        let text_line_height = ruled.height();
         let mut line_height = text_line_height;
 
         if self.cur.max_image_height_px > line_height {
@@ -1020,8 +1026,8 @@ impl Filler<'_> {
                 } else {
                     0.0
                 };
-                descent = 0.0;
-                line_height = image_h + added;
+                descent = self.cur.math_depth_px;
+                line_height = image_h + descent + added;
                 ascent = image_h;
             } else {
                 line_height = image_h + buffer;
@@ -1896,5 +1902,32 @@ mod tests {
         let lines = fill_at(5.0, std::slice::from_ref(&run));
         let spans: Vec<(u32, u32)> = lines.iter().map(|l| (l.head_char, l.tail_char)).collect();
         assert_eq!(spans, vec![(0, 1), (1, 3), (3, 4)]);
+    }
+
+    #[test]
+    fn inline_math_and_taller_picture_preserves_equation_depth() {
+        let runs = [
+            PreparedRun::InlineImage(PreparedImage {
+                width: 30.0,
+                height: 30.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: Some(12.0),
+                bidi_level: 0,
+            }),
+            PreparedRun::InlineImage(PreparedImage {
+                width: 40.0,
+                height: 80.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: None,
+                bidi_level: 0,
+            }),
+        ];
+        let lines = fill_at(200.0, &runs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ascent, 80.0);
+        assert_eq!(lines[0].descent, 12.0);
+        assert!(lines[0].line_height >= 92.0);
     }
 }

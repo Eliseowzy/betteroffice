@@ -1017,6 +1017,10 @@ pub struct EchoRunFacts {
     pub primary_font: bool,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub letter_spacing: f64,
+    /// East Asian auto-spacing the paragraph turns off: bit 1 `w:autoSpaceDE` (against Latin
+    /// letters), bit 2 `w:autoSpaceDN` (against digits). Both default to on.
+    #[serde(default, skip_serializing_if = "echo_no_bits")]
+    pub auto_space_off: u8,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub position: f64,
     #[serde(default = "echo_scale", skip_serializing_if = "echo_default_scale")]
@@ -1041,6 +1045,10 @@ fn echo_coordinate<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S
 
 fn echo_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn echo_no_bits(value: &u8) -> bool {
+    *value == 0
 }
 
 fn echo_primary() -> bool {
@@ -3456,8 +3464,17 @@ impl NoteItemIn {
 
     /// Whether the item shows the note's opening, where its label and backlink are.
     fn shows_start(&self) -> bool {
-        self.window()
-            .is_none_or(|window| window.block_start == 0 && window.line_start == 0)
+        crate::types::NoteWindow::shows_start(self.window())
+    }
+
+    /// Whether the region lists the item's backlink metadata.
+    fn has_backlink(&self) -> bool {
+        note_item_has_backlink(
+            self.window(),
+            self.anchor_doc_start,
+            self.anchor_doc_end,
+            self.display_label.as_deref(),
+        )
     }
 }
 
@@ -5228,25 +5245,28 @@ impl<'a> ShapeFonts<'a> {
     /// don't belong to `store` fail at shape time and route their run back to
     /// the `TextRunPrimitive` fallback.
     fn build(input: &BuildInput, store: &'a ooxml_text::FontStore) -> Option<ShapeFonts<'a>> {
-        if input.font_chains.is_empty() {
+        Self::from_chains(&input.font_chains, store)
+    }
+
+    fn from_chains(
+        font_chains: &HashMap<String, Vec<u32>>,
+        store: &'a ooxml_text::FontStore,
+    ) -> Option<ShapeFonts<'a>> {
+        if font_chains.is_empty() {
             return None;
         }
-        let coverage_only: HashSet<_> = input
-            .font_chains
+        let coverage_only: HashSet<_> = font_chains
             .get("@betteroffice/fonts/coverage")
             .into_iter()
             .flatten()
             .copied()
             .collect();
-        let symbols_shape = input
-            .font_chains
-            .contains_key("@betteroffice/fonts/coverage-symbols");
-        let paragraph_mark = match input.font_chains.get(PARAGRAPH_MARK_FACE) {
+        let symbols_shape = font_chains.contains_key("@betteroffice/fonts/coverage-symbols");
+        let paragraph_mark = match font_chains.get(PARAGRAPH_MARK_FACE) {
             Some(ids) if ids.len() == 1 => Some(ooxml_text::FontId::from_u32(ids[0])),
             _ => None,
         };
-        let chains = input
-            .font_chains
+        let chains = font_chains
             .iter()
             .filter(|(k, _)| k.as_str() != PARAGRAPH_MARK_FACE)
             .map(|(k, ids)| {
@@ -5282,6 +5302,31 @@ impl<'a> ShapeFonts<'a> {
         );
         self.chains.get(&key)
     }
+}
+
+/// The face the display list shapes each character of `text` with in a glyph run of `family`
+/// (the default family when `None`), `bold` and `italic`, from the display input's
+/// `font_chains`: the face [`try_emit_glyph_runs`] resolves it to. `None` where the run has no
+/// usable chain and would paint as a text primitive instead.
+pub fn display_character_faces(
+    store: &ooxml_text::FontStore,
+    font_chains: &HashMap<String, Vec<u32>>,
+    family: Option<&str>,
+    bold: bool,
+    italic: bool,
+    text: &str,
+) -> Option<Vec<Option<ooxml_text::FontId>>> {
+    let fonts = ShapeFonts::from_chains(font_chains, store)?;
+    let family = family.unwrap_or(DEFAULT_FONT_FAMILY);
+    let chain = fonts.chain_for(family, bold, italic)?;
+    if chain.ids.is_empty() || chain.ids.iter().any(|&id| store.metrics(id).is_err()) {
+        return None;
+    }
+    Some(
+        text.chars()
+            .map(|ch| chain.resolve_with_style(store, ch, bold, italic, family))
+            .collect(),
+    )
 }
 
 fn text_paint_override(
@@ -6067,12 +6112,7 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
             notes: area
                 .notes
                 .iter()
-                .filter(|note| {
-                    note.shows_start()
-                        && (note.anchor_doc_start.is_some()
-                            || note.anchor_doc_end.is_some()
-                            || note.display_label.is_some())
-                })
+                .filter(|note| note.has_backlink())
                 .map(|note| NoteRegionNote {
                     id: note.id,
                     anchor_doc_start: note.anchor_doc_start,
@@ -6089,6 +6129,71 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
         });
     }
     regions
+}
+
+/// Only notes whose opening the page shows, carrying anchor or label data, get backlink
+/// metadata in their region.
+fn note_item_has_backlink(
+    window: Option<crate::types::NoteWindow>,
+    anchor_doc_start: Option<i64>,
+    anchor_doc_end: Option<i64>,
+    label: Option<&str>,
+) -> bool {
+    crate::types::NoteWindow::shows_start(window)
+        && (anchor_doc_start.is_some() || anchor_doc_end.is_some() || label.is_some())
+}
+
+/// Rewrites the backlink anchors of `page`'s note regions to those `layout_page`'s note
+/// areas carry, as building the page from `layout_page` would emit them. Nothing else in a
+/// region reads where a note's reference sits, so after an edit that only moved references,
+/// the rewritten page is the page a rebuild would produce.
+///
+/// Returns `None`, leaving the page untouched, when its regions do not list `layout_page`'s
+/// backlinks one for one (by area, order and note id); otherwise whether an anchor changed.
+/// An unbuilt page shows no regions and has nothing to rewrite.
+#[doc(hidden)]
+pub fn refresh_note_region_anchors(
+    page: &mut DisplayPage,
+    layout_page: &crate::types::Page,
+) -> Option<bool> {
+    if page.unbuilt {
+        return Some(false);
+    }
+    let areas = layout_page.note_areas.as_deref().unwrap_or_default();
+    if areas.len() != page.note_areas.len() {
+        return None;
+    }
+    fn backlinks(
+        area: &crate::types::NoteAreaContract,
+    ) -> impl Iterator<Item = &crate::types::NoteLayoutItemContract> {
+        area.notes.iter().flatten().filter(|note| {
+            note_item_has_backlink(
+                crate::types::NoteWindow::of(note),
+                note.anchor_doc_start,
+                note.anchor_doc_end,
+                note.display_label.as_deref(),
+            )
+        })
+    }
+    for (area, region) in areas.iter().zip(&page.note_areas) {
+        if backlinks(area).count() != region.notes.len()
+            || backlinks(area)
+                .zip(&region.notes)
+                .any(|(note, shown)| note.id != shown.id)
+        {
+            return None;
+        }
+    }
+    let mut changed = false;
+    for (area, region) in areas.iter().zip(&mut page.note_areas) {
+        for (note, shown) in backlinks(area).zip(&mut region.notes) {
+            changed |= shown.anchor_doc_start != note.anchor_doc_start
+                || shown.anchor_doc_end != note.anchor_doc_end;
+            shown.anchor_doc_start = note.anchor_doc_start;
+            shown.anchor_doc_end = note.anchor_doc_end;
+        }
+    }
+    Some(changed)
 }
 
 fn measured_block_height(measured: &MeasuredBlockIn) -> f64 {
@@ -9950,6 +10055,7 @@ fn try_emit_glyph_runs(
             kerning: fmt.kerning_min_pt.unwrap_or(0.0),
             primary_font: echo_font_route && chain.ids.first() == Some(&font),
             letter_spacing: fmt.letter_spacing.unwrap_or(0.0),
+            auto_space_off: u8::from(!auto_space.latin) | (u8::from(!auto_space.numeric) << 1),
             position: fmt.position_px.unwrap_or(0.0),
             scale: fmt.horizontal_scale.unwrap_or(100.0),
             can_empty: false,
