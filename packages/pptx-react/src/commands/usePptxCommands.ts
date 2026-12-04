@@ -128,6 +128,8 @@ export interface PptxCommandInputs {
   baseStyle: EffectiveTextStyle;
   i18n: Translations | undefined;
   t: TFunction;
+  /** The font menu's families; the defaults when absent. */
+  fontFamilies?: readonly string[];
   actions: PptxCommandActions;
   /** Values whose change re-evaluates command state. */
   stamp: readonly unknown[];
@@ -392,7 +394,7 @@ export function usePptxCommandBinding(
         },
         tool: current.activeToolRef.current,
         zoom: current.zoomRef.current,
-        fontFamilies: DEFAULT_FONT_FAMILIES,
+        fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         get themeFonts() {
           return ready && slide ? themeFonts(current, slide.id) : null;
         },

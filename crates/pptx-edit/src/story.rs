@@ -242,6 +242,9 @@ pub(crate) fn import_source_numbering_restarts(
     Ok(())
 }
 
+/// A paragraph's own properties, kept on the pilcrow that ends it.
+const PARAGRAPH_PROPERTY_KEYS: [&str; 4] = ["alignment", "level", "bulletJson", "preservedXml"];
+
 fn append_pilcrow(
     story: &TextRef,
     txn: &mut TransactionMut<'_>,
@@ -711,6 +714,14 @@ impl DeckSession {
     }
 
     fn source_paragraph_xml(&self, story_id: &str) -> EditResult<Vec<String>> {
+        self.source_paragraph_xml_from_snapshot(&self.snapshot()?, story_id)
+    }
+
+    fn source_paragraph_xml_from_snapshot(
+        &self,
+        snapshot: &crate::DeckSnapshot,
+        story_id: &str,
+    ) -> EditResult<Vec<String>> {
         fn find_shape<'a>(
             shapes: &'a [crate::ShapeSnapshot],
             story_id: &str,
@@ -723,11 +734,11 @@ impl DeckSession {
                 }
             })
         }
-        for slide in self.snapshot()?.slides {
+        for slide in &snapshot.slides {
             let Some(shape) = find_shape(&slide.shapes, story_id) else {
                 continue;
             };
-            let Some(part) = slide.source_part_path else {
+            let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
             let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
@@ -742,7 +753,7 @@ impl DeckSession {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,
             };
-            return pptx_parse::text_paragraph_xml(&self.package, &part, &path, &target)
+            return pptx_parse::text_paragraph_xml(&self.package, part, &path, &target)
                 .map_err(|error| EditError::Write(error.to_string()));
         }
         Ok(Vec::new())
@@ -1104,7 +1115,6 @@ impl DeckSession {
         story_id: &str,
         index: u32,
     ) -> EditResult<TextReceipt> {
-        let source_xml = self.source_paragraph_xml(story_id)?;
         let snapshot = self.snapshot()?;
         fn locate<'a>(
             shapes: &'a [crate::ShapeSnapshot],
@@ -1155,8 +1165,8 @@ impl DeckSession {
         }
         let empty_style = serde_json::to_string(&typing_style)
             .map_err(|error| EditError::Json(error.to_string()))?;
-        let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
-        let (story, has_fields, inherited) = {
+        let fields = crate::target::field_paragraphs(&self.package, &snapshot, story_id);
+        let (story, has_fields, marker, properties, own_xml, inherited) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1166,7 +1176,7 @@ impl DeckSession {
                     length: final_pilcrow,
                 });
             }
-            let (offset, properties, mut sources) = paragraph_projections(&story, &txn, story_id)
+            let (offset, properties, sources) = paragraph_projections(&story, &txn, story_id)
                 .into_iter()
                 .find(|(offset, _, _)| *offset >= index)
                 .unwrap();
@@ -1181,34 +1191,31 @@ impl DeckSession {
                 .find(|(position, _)| *position == offset)
                 .unwrap()
                 .1;
-            let preserved_xml = map_string(&properties, &txn, "preservedXml").or_else(|| {
-                map_string(&properties, &txn, PARA_ID)
-                    .and_then(|id| {
-                        id.strip_prefix(&format!("para:{story_id}:"))
-                            .map(str::to_owned)
-                    })
-                    .and_then(|index| index.parse::<usize>().ok())
-                    .and_then(|index| source_xml.get(index).cloned())
-            });
-            let sources = if marker == properties && sources.is_empty() {
+            let inherited = if marker == properties && sources.is_empty() {
                 None
             } else {
-                for source in &mut sources {
-                    if source.xml.is_none() {
-                        source.xml = source
-                            .id
-                            .strip_prefix(&format!("para:{story_id}:"))
-                            .and_then(|index| index.parse::<usize>().ok())
-                            .and_then(|index| source_xml.get(index).cloned());
-                    }
-                }
-                Some(
-                    serde_json::to_string(&sources)
-                        .map_err(|error| EditError::Json(error.to_string()))?,
-                )
+                let sources = serde_json::to_string(&sources)
+                    .map_err(|error| EditError::Json(error.to_string()))?;
+                Some((marker.clone(), properties.clone(), sources))
             };
-            let inherited = Some((marker, properties, sources, preserved_xml));
-            (story, has_fields, inherited)
+            // A properties-only template keeps source run languages and links out of new text.
+            let own_xml = map_string(&properties, &txn, "preservedXml")
+                .or_else(|| sources.first().and_then(|source| source.xml.clone()))
+                .or_else(|| {
+                    let stored = crate::table::storage_key(&txn, story_id).ok()?;
+                    let prefix = format!("para:{stored}:");
+                    let source_index = |id: &str| id.strip_prefix(&prefix)?.parse::<usize>().ok();
+                    let index = match sources.first() {
+                        Some(source) => source_index(&source.id),
+                        None => source_index(&map_string(&properties, &txn, PARA_ID)?),
+                    }?;
+                    self.source_paragraph_xml_from_snapshot(&snapshot, story_id)
+                        .ok()?
+                        .into_iter()
+                        .nth(index)
+                })
+                .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
+            (story, has_fields, marker, properties, own_xml, inherited)
         };
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
@@ -1224,14 +1231,21 @@ impl DeckSession {
         if has_fields {
             pilcrow.insert(&mut txn, "hasFields", true);
         }
-        if let Some((marker, properties, sources, preserved_xml)) = &inherited {
-            let targets = if marker == properties {
-                vec![pilcrow]
-            } else {
-                vec![marker.clone(), pilcrow]
-            };
-            for target in targets {
-                for key in ["alignment", "level", "bulletJson", "preservedXml"] {
+        // The new pilcrow ends the leading half: it takes the paragraph's own
+        // properties, as the marker keeps them for the trailing half.
+        for key in PARAGRAPH_PROPERTY_KEYS {
+            if let Some(Out::Any(value)) = properties.get(&txn, key) {
+                pilcrow.insert(&mut txn, key, value);
+            }
+        }
+        if let Some(xml) = own_xml {
+            pilcrow.insert(&mut txn, "preservedXml", xml);
+        }
+        pilcrow.insert(&mut txn, "emptyStyleJson", empty_style.as_str());
+        marker.insert(&mut txn, "emptyStyleJson", empty_style.as_str());
+        if let Some((marker, properties, sources)) = inherited {
+            for target in [marker, pilcrow] {
+                for key in PARAGRAPH_PROPERTY_KEYS {
                     match properties.get(&txn, key) {
                         Some(Out::Any(value)) => {
                             target.insert(&mut txn, key, value);
@@ -1241,16 +1255,8 @@ impl DeckSession {
                         }
                     }
                 }
-                if let Some(sources) = sources {
-                    target.insert(&mut txn, "sourceParagraphs", sources.as_str());
-                } else if let Some(xml) = preserved_xml {
-                    target.insert(&mut txn, "preservedXml", xml.as_str());
-                }
-                target.insert(&mut txn, "emptyStyleJson", empty_style.as_str());
+                target.insert(&mut txn, "sourceParagraphs", sources.as_str());
             }
-        }
-        if let Some((marker, _, _, _)) = &inherited {
-            marker.insert(&mut txn, "emptyStyleJson", empty_style.as_str());
         }
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
