@@ -442,6 +442,7 @@ impl From<ComposedStroke> for Stroke {
             color: stroke.color_hex,
             width: stroke.width_px,
             dashed: stroke.dash,
+            dash_style: None,
             paint: None,
             join: stroke.join,
             head_end: None,
