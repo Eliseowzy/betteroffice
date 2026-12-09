@@ -179,7 +179,7 @@ export type PptxEditStep = {
 } | {
     op: 'setSlideBackground';
     target: PptxSlideTarget;
-    /** A solid or gradient fill; `null` removes the slide's own background. */
+    /** A solid, gradient, or pattern fill. `null` removes the slide's own background. */
     background: ShapeFill | null;
     /** The effective background, as `snapshot()` reports it. */
     expect?: {
@@ -535,6 +535,12 @@ export declare function createBrowserFrameImages(decode: (bytes: Uint8Array, err
 };
 
 // ---- render/browserImage.d.ts ----
+/** @internal */
+export declare const MAX_BITMAP_PIXELS = 33554432;
+/** @internal */
+export declare const MAX_SVG_BYTES = 4194304;
+/** @internal */
+export declare const MAX_IMAGE_DIMENSION = 4096;
 export interface PresentationImageDecodeOptions {
     maxDimension?: number;
 }
@@ -548,14 +554,24 @@ export declare function setImageDecodeScale(source: CanvasImageSource, scale: {
 }): void;
 export declare function browserPresentationImageBlob(bytes: Uint8Array): Blob;
 export declare function needsElementDecode(blob: Blob): boolean;
+/** @internal */
+export declare function isSvgImage(bytes: Uint8Array): boolean;
+/** @internal */
+export declare function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<HTMLImageElement>;
 export declare function decodeBrowserPresentationImage(bytes: Uint8Array, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
 export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
+/** @internal */
+export declare function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined;
+/** @internal */
+export declare function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined;
 /**
  * A metafile's display bytes: `resolve`'s replay of it, unless the browser
  * path already draws it (a plain bitmap wrapper). Other images are unchanged.
  * @internal
  */
 export declare function metafileImageBytes(bytes: Uint8Array, resolve?: () => Uint8Array | undefined): Uint8Array;
+/** @internal */
+export declare function isVectorMetafile(bytes: Uint8Array): boolean;
 
 // ---- render/canvas.d.ts ----
 import type { ImageEffect, SlideDisplayList } from '../types';
@@ -610,6 +626,8 @@ export declare function slideBackingStore(list: Pick<SlideDisplayList, 'width' |
 };
 export declare function sizeCanvasForSlide(canvas: SlideCanvasLike, list: Pick<SlideDisplayList, 'width' | 'height'>, dpr: number, scale?: number): void;
 export declare function paintSlide(ctx: CanvasRenderingContext2D, list: SlideDisplayList, dpr?: number, scale?: number, options?: PaintSlideOptions): Promise<void>;
+/** @internal */
+export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
@@ -782,6 +800,11 @@ export declare function navigateGeometry(index: NavigationIndex & {
 }, selection: PresentationCommandSelected | null, motion: PresentationCommandMotion, extend: boolean, text?: string): PresentationCommandSelection | null;
 export {};
 
+// ---- session/commandOperations.d.ts ----
+import { type PresentationHandle } from '../wasm/loader';
+import type { PresentationCommandMutation } from './commandProtocol';
+export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null;
+
 // ---- session/commandProtocol.d.ts ----
 import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';
 import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
@@ -795,7 +818,9 @@ import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetSha
 import type { PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame } from './methods';
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
-export type PresentationCommandAccessMethods = Pick<PresentationHandle, 'snapshot' | 'story' | 'findText' | 'validateEdits' | 'exportStructured' | 'exportMarkdown' | 'searchText' | 'listProposals' | 'comments' | 'previewProposal' | 'layoutProposalSlide' | 'layoutProposalDiffSlide' | 'layoutProposalDiffSlideById' | 'proposalSlideStrip' | 'layoutSlide' | 'encodeStateVector' | 'encodeStateAsUpdate'>;
+/** @internal */
+export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", "story", "findText", "validateEdits", "exportStructured", "exportMarkdown", "searchText", "listProposals", "comments", "previewProposal", "layoutProposalSlide", "layoutProposalDiffSlide", "layoutProposalDiffSlideById", "proposalSlideStrip", "layoutSlide", "encodeStateVector", "encodeStateAsUpdate", "isProposalsAvailable", "anchorCaret", "resolveCaretAnchor", "mediaBytes", "readCommandContent", "layouts", "metafileSvg"];
+export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn' | 'setShapeFill' | 'setShapeStroke' | 'setShapeAdjust' | 'removeShape' | 'bringShapeToFront' | 'sendShapeToBack' | 'bringShapeForward' | 'sendShapeBackward' | 'insertSlide' | 'deleteSlide' | 'moveSlide' | 'duplicateSlide' | 'setSlideNotes' | 'addComment' | 'replyToComment' | 'setCommentStatus' | 'setCommentPosition' | 'removeComment' | 'setCommentFlavor' | 'propose' | 'acceptProposal' | 'rejectProposal'>;
@@ -1067,6 +1092,7 @@ export interface PresentationCommandOutcome {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled';
     reason?: PresentationCommandRefusalReason;
+    staleProposalTargets?: string[];
     committed: boolean;
 }
 export interface PresentationCommandToolbarContext {
@@ -1539,7 +1565,9 @@ export declare function takePresentationFontWorker(source: Uint8Array | ArrayBuf
 export {};
 
 // ---- session/frame.d.ts ----
-import type { SlideDisplayList } from '../types';
+import type { ImagePrimitive, SlideDisplayList, SlidePrimitive } from '../types';
+/** @internal */
+export declare function frameImages(primitives: readonly SlidePrimitive[]): IterableIterator<ImagePrimitive>;
 export declare function frameAssetIds(displayList: SlideDisplayList): Set<string>;
 
 // ---- session/methods.d.ts ----
@@ -3477,11 +3505,17 @@ export interface ShapeGradient {
         color: ColorValue;
     }>;
 }
+export interface PatternFill {
+    preset: string;
+    fg: ColorValue;
+    bg: ColorValue;
+}
 /** An authored fill as the deck stores it. */
 export interface ShapeFill {
     type: string;
     color?: ColorValue;
     gradient?: ShapeGradient;
+    pattern?: PatternFill;
 }
 export interface ShapeLineEnd {
     type: string;
@@ -4885,6 +4919,8 @@ export declare function initWasm(input?: WasmInitInput): Promise<void>;
 export declare function isWasmAvailable(): boolean;
 export declare function wasmVersion(): string;
 export declare function inspectPresentation(bytes: Uint8Array, options?: InspectPresentationOptions): unknown;
+/** @internal */
+export declare function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']>;
 /**
  * Exports PPTX bytes as structured content whose anchors address the returned snapshot. No
  * session, DOM or font is involved. Throws `PptxExportError` for refused options and an `Error`
@@ -4960,7 +4996,9 @@ export type { PptxWorkerSession, PptxWorkerSessionOptions } from './session/comm
 /** @internal */
 export { presentationSharedInputs } from './session/commandSharedInput';
 /** @internal */
-export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+/** @internal */
+export { prepareCommandOperation } from './session/commandOperations';
 /** @internal */
 export { frameAssetIds } from './session/frame';
 /** @internal */

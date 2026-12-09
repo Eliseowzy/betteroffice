@@ -110,7 +110,9 @@ test('the font menu lists the fontFamilies prop, or the default families without
     zoom: 1, setZoom() {}, review: { open: false, selectedId: null, diff: false, presenting: false },
     proposals: [], setReview() {}, exportPng: async () => {}, fontFamilies,
   }), { initialProps: {} });
-  const families = () => hook.result.current.getState('fontFamily').options?.map((option) => option.args.family);
+  const families = () => hook.result.current.getState('fontFamily').options?.map((option) => (
+    'family' in option.args ? option.args.family : undefined
+  ));
   expect(families()).toEqual([...DEFAULT_FONT_FAMILIES]);
   hook.rerender({ fontFamilies: ['Brand Sans', 'Brand Serif'] });
   expect(families()).toEqual(['Brand Sans', 'Brand Serif']);
