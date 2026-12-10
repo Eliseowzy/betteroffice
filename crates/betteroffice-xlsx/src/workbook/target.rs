@@ -288,7 +288,7 @@ fn capped_cell_targets(keys: &[String], cells: &[CellAddress]) -> (Vec<CellTarge
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
 
-fn parse_cell(text: &str) -> Option<CellRef> {
+pub(super) fn parse_cell(text: &str) -> Option<CellRef> {
     CellRef::parse_a1(&text.to_ascii_uppercase())
         .ok()
         .map(|cell| CellRef::new(cell.row, cell.col))
@@ -384,6 +384,18 @@ impl Workbook {
         keys: &[String],
         target: &RangeTarget,
     ) -> std::result::Result<Resolved, EditFailure> {
+        let sheet = self.resolve_target_sheet(keys, target)?;
+        let range = parse_range(&target.range).map_err(|message| {
+            failure(EditFailureCode::InvalidStep, message, Some(target.clone()))
+        })?;
+        Ok(Resolved { sheet, range })
+    }
+
+    pub(super) fn resolve_target_sheet(
+        &self,
+        keys: &[String],
+        target: &RangeTarget,
+    ) -> std::result::Result<SheetId, EditFailure> {
         let refused = |code, message: String| failure(code, message, Some(target.clone()));
         let Some(index) = keys.iter().position(|key| *key == target.sheet_id) else {
             return Err(refused(
@@ -397,12 +409,7 @@ impl Workbook {
                 format!("no sheet has the id {:?}", target.sheet_id),
             ));
         }
-        let range = parse_range(&target.range)
-            .map_err(|message| refused(EditFailureCode::InvalidStep, message))?;
-        Ok(Resolved {
-            sheet: SheetId(index as u32),
-            range,
-        })
+        Ok(SheetId(index as u32))
     }
 
     fn sheet_lock(&self, sheet: SheetId) -> Option<SheetLock> {
@@ -495,6 +502,7 @@ impl Workbook {
         operation: &EditOperation,
         target: Resolved,
         allow_protected: bool,
+        fill_source: Option<CellRange>,
     ) -> Option<(EditFailureCode, String)> {
         let workbook_wide = matches!(
             operation,
@@ -510,12 +518,24 @@ impl Workbook {
         };
         match operation {
             EditOperation::ReplaceText { .. } => None,
+            EditOperation::FillRange { .. } => self
+                .locked_cell(
+                    target.sheet,
+                    target
+                        .iter()
+                        .filter(|at| fill_source.is_none_or(|source| !source.contains(*at))),
+                )
+                .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => self
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
-            EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {
+            EditOperation::SetNumberFormat { .. }
+            | EditOperation::PatchStyle { .. }
+            | EditOperation::ApplyFormat { .. } => {
                 if format_cells {
                     None
                 } else {

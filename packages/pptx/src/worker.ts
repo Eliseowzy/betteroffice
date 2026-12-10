@@ -10,6 +10,8 @@ export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatti
 export { presentationMetadata, presentationStoryFormatting, presentationThemeFonts } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
+/** @internal */
+export { prepareTextFamilies } from './render/textFamilies';
 export { decodeBrowserPresentationImage } from './render/browserImage';
 /** @experimental */
 export { createPptxWorkerEditorSession } from './session/editorSession';
