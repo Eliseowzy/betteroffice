@@ -217,7 +217,7 @@ fn saves_a_header_edit() {
 }
 
 #[test]
-fn refuses_comments() {
+fn saves_added_comment() {
     let session = open(&package(&body()));
     let alpha = key(&session, "body", "Alpha");
     let range = serde_json::json!([{
@@ -235,7 +235,11 @@ fn refuses_comments() {
             "\"Note\"",
         )
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::Comments);
+    let saved = save(&session);
+    let saved_parts = parts(&saved.bytes);
+    let comments_xml = String::from_utf8(saved_parts["word/comments.xml"].clone()).unwrap();
+    assert!(comments_xml.contains("Note"), "{comments_xml}");
+    assert!(document_xml(&saved.bytes).contains("commentRangeStart"));
 }
 
 #[test]

@@ -511,16 +511,17 @@ impl EditingDoc {
         if unchanged {
             return Ok(None);
         }
-        self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
+        let source_comments = self.source_comments()?;
+        let comments = saved_comments(self, &source_comments)?;
         let written = written_body_paragraphs(
             &plan,
             &body_part,
             retain_plain_text_edits,
-            self.section_margins_json() != "{}",
+            self.section_margins_json() != "{}" || comments.changed,
         )?;
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
@@ -529,8 +530,13 @@ impl EditingDoc {
             }
             .into());
         }
-        let (output, source_model, save_revision_ids) =
-            self.project_document_for_native_save(&projection_input(options, None))?;
+        let comments_override = comments
+            .changed
+            .then(|| (comments.comments, comments.session_ids));
+        let (output, source_model, save_revision_ids) = self.project_document_for_native_save(
+            &projection_input(options, None),
+            comments_override,
+        )?;
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
@@ -572,11 +578,13 @@ impl EditingDoc {
             determinism,
             save_options(options),
             plan,
+            comments.removed_comment_ids,
         )?;
         let check_body_source = !written.has_table_patches
             && !written.has_section_edits
             && !written.auxiliary_parts_edited
-            && !section_plan_present;
+            && !section_plan_present
+            && !comments.changed;
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
@@ -662,6 +670,7 @@ impl EditingDoc {
         }
         let (output, _, save_revision_ids) = self.project_document_for_native_save(
             &projection_input(options, Some(BTreeSet::from([BODY_STORY.to_owned()]))),
+            None,
         )?;
         let content = &output.document.package.document.content;
         self.refuse_paragraph_section_edits(content, &keys)?;
@@ -1566,6 +1575,7 @@ fn save_request(
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
     plan: ParagraphSavePlan,
+    removed_comment_ids: Vec<String>,
 ) -> Result<(S13SaveRequest, bool), SessionSaveError> {
     let mut package = document.package;
     let wire = &mut package.document;
@@ -1626,7 +1636,7 @@ fn save_request(
     )
     .map_err(|error| SessionSaveError::Write(error.0.to_owned()))?;
     let section_plan_present = section_plan.is_some();
-    let paragraph_ids = s13_paragraph_ids(plan, body_part, section_plan);
+    let paragraph_ids = s13_paragraph_ids(plan, body_part, section_plan, removed_comment_ids);
 
     let mut request = package_request(package, determinism, options);
     request.paragraph_ids = Some(paragraph_ids);
@@ -1637,6 +1647,7 @@ fn s13_paragraph_ids(
     plan: ParagraphSavePlan,
     body_part: &str,
     section_plan: Option<crate::save::sections::SectionPlan>,
+    removed_comment_ids: Vec<String>,
 ) -> S13ParagraphIds {
     let section_edits = section_plan.as_ref().and_then(|sp| sp.plan.clone());
     let model_body = section_plan.is_some() && section_edits.is_none();
@@ -1722,7 +1733,7 @@ fn s13_paragraph_ids(
         .collect();
 
     S13ParagraphIds {
-        removed_comment_ids: Vec::new(),
+        removed_comment_ids,
         section_edits,
         assignments: plan
             .assignments
@@ -1914,4 +1925,226 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
     .pop()
     .map(|(_, bytes)| bytes)
     .ok_or_else(|| format!("source part {part} is missing"))
+}
+
+struct SavedComments {
+    comments: Vec<docx_parse::comments::Comment>,
+    session_ids: BTreeMap<u64, String>,
+    removed_comment_ids: Vec<String>,
+    changed: bool,
+}
+
+fn saved_comments(
+    doc: &EditingDoc,
+    source: &[docx_parse::comments::Comment],
+) -> Result<SavedComments, SessionSaveError> {
+    use docx_parse::comments::Comment;
+    use docx_parse::inline::{Run, RunType};
+    use docx_parse::serializer::xml_writer::js_number;
+    use yrs::Any;
+
+    let listed = doc
+        .list_comments()
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+
+    let mut used_ids: BTreeSet<i64> = source.iter().map(|c| c.id as i64).collect();
+    let mut next_id = used_ids.iter().copied().max().map_or(0, |m| m + 1);
+    let mut assigned: BTreeMap<String, f64> = BTreeMap::new();
+    for entry in &listed {
+        let numeric = entry
+            .id
+            .parse::<i64>()
+            .ok()
+            .filter(|&n| n >= 0 && n.to_string() == entry.id);
+        let id = if let Some(n) = numeric {
+            used_ids.insert(n);
+            n as f64
+        } else {
+            while used_ids.contains(&next_id) {
+                next_id += 1;
+            }
+            let allocated = next_id;
+            used_ids.insert(allocated);
+            next_id += 1;
+            allocated as f64
+        };
+        assigned.insert(entry.id.clone(), id);
+    }
+
+    let mut held: BTreeMap<String, &crate::CommentInfo> =
+        listed.iter().map(|c| (c.id.clone(), c)).collect();
+    let mut changed = false;
+    let mut removed_comment_ids = Vec::new();
+
+    let parent_of = |parent_id: Option<&str>| -> Option<f64> {
+        let parent_id = parent_id?;
+        if let Some(&id) = assigned.get(parent_id) {
+            return Some(id);
+        }
+        parent_id
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && js_number(*n) == parent_id)
+    };
+
+    let build_comment_body = |body: &Any| -> (Vec<Paragraph>, Vec<BlockContent>) {
+        match body {
+            Any::String(text) => {
+                let paragraphs: Vec<Paragraph> = text
+                    .split('\n')
+                    .map(|line| {
+                        let content = if line.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![ParagraphContent::Inline(InlineNode::Run(Run {
+                                node_type: RunType::Run,
+                                formatting: None,
+                                property_changes: None,
+                                content: vec![RunContent::Text {
+                                    text: line.to_owned(),
+                                    preserve_space: None,
+                                }],
+                                direction_scopes: Vec::new(),
+                            }))]
+                        };
+                        Paragraph {
+                            node_type: "paragraph".to_owned(),
+                            para_id: None,
+                            repeated_para_id: None,
+                            para_id_attribute: None,
+                            text_id: None,
+                            extra_attributes: Vec::new(),
+                            source_ordinal: None,
+                            formatting: None,
+                            p_pr_ins: None,
+                            p_pr_del: None,
+                            property_changes: None,
+                            content,
+                            list_rendering: None,
+                            rendered_page_break_before: None,
+                            section_properties: None,
+                        }
+                    })
+                    .collect();
+                (paragraphs, Vec::new())
+            }
+            Any::Array(_) => {
+                let json = serde_json::to_value(body).unwrap_or(serde_json::Value::Null);
+                let blocks: Vec<BlockContent> = serde_json::from_value(json).unwrap_or_default();
+                let paragraphs: Vec<Paragraph> = blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        BlockContent::Paragraph(p) => Some((**p).clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (paragraphs, blocks)
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    };
+
+    let mut comments = Vec::with_capacity(source.len().max(listed.len()));
+    for comment in source {
+        let key = js_number(comment.id);
+        let Some(entry) = held.remove(&key) else {
+            changed = true;
+            removed_comment_ids.push(key);
+            continue;
+        };
+        let empty_entry = entry.author.is_empty()
+            && entry.date.is_empty()
+            && matches!(entry.body, Any::Null | Any::Undefined)
+            && !entry.done
+            && entry.parent_id.is_none();
+        if empty_entry {
+            comments.push(comment.clone());
+            continue;
+        }
+        let prior_blocks = if !comment.block_content.is_empty() {
+            serde_json::to_value(&comment.block_content).unwrap_or(serde_json::Value::Null)
+        } else {
+            serde_json::to_value(&comment.content).unwrap_or(serde_json::Value::Null)
+        };
+        let body_changed = !matches!(entry.body, Any::Null | Any::Undefined)
+            && !json_equal(
+                &serde_json::to_value(&entry.body).unwrap_or(serde_json::Value::Null),
+                &prior_blocks,
+            );
+        let date = if entry.date == comment.date.as_deref().unwrap_or("") {
+            comment.date.clone()
+        } else if entry.date.is_empty() {
+            None
+        } else {
+            Some(entry.date.clone())
+        };
+        let parent_id = parent_of(entry.parent_id.as_deref());
+        if !body_changed
+            && entry.author == comment.author
+            && date == comment.date
+            && entry.done == comment.done.unwrap_or(false)
+            && parent_id == comment.parent_id
+        {
+            comments.push(comment.clone());
+            continue;
+        }
+        changed = true;
+        let mut next = comment.clone();
+        next.author = entry.author.clone();
+        next.date = date;
+        next.done = Some(entry.done);
+        next.parent_id = parent_id;
+        if !next.status.is_empty() {
+            next.status = if entry.done {
+                "resolved".to_owned()
+            } else {
+                "active".to_owned()
+            };
+        }
+        if body_changed {
+            let (paragraphs, blocks) = build_comment_body(&entry.body);
+            next.content = paragraphs;
+            next.block_content = blocks;
+        }
+        comments.push(next);
+    }
+
+    let mut session_ids: BTreeMap<u64, String> = BTreeMap::new();
+    for (id_str, &numeric) in &assigned {
+        if js_number(numeric) != *id_str {
+            session_ids.insert(numeric.to_bits(), id_str.clone());
+        }
+    }
+
+    for entry in held.into_values() {
+        changed = true;
+        let id = assigned[&entry.id];
+        if js_number(id) != entry.id {
+            session_ids.insert(id.to_bits(), entry.id.clone());
+        }
+        let (content, block_content) = build_comment_body(&entry.body);
+        comments.push(Comment {
+            id,
+            author: entry.author.clone(),
+            initials: None,
+            date: (!entry.date.is_empty()).then(|| entry.date.clone()),
+            content,
+            parent_id: parent_of(entry.parent_id.as_deref()),
+            done: Some(entry.done),
+            status: String::new(),
+            author_id: None,
+            durable_id: None,
+            para_id: None,
+            date_utc: None,
+            palette_index: 0.0,
+            block_content,
+        });
+    }
+
+    Ok(SavedComments {
+        comments,
+        session_ids,
+        removed_comment_ids,
+        changed,
+    })
 }

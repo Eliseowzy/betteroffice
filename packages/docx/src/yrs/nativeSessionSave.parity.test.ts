@@ -58,11 +58,11 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'comments': [
-    'comments',
-    'comments',
-    'comments',
-    'comments',
-    'comments',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'content-controls': [
     'saved',

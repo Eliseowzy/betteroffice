@@ -138,6 +138,7 @@ pub(super) fn project(
                 story.state.paragraph_index += 1;
                 story.state.offset += 1;
                 story.state.paragraph_start = story.state.offset;
+                story.state.inline_start = story.state.offset;
             }
             SegmentContent::OtherEmbed { kind, payload } if container(kind, payload) => {
                 let source_id = container_id(&mut story, kind, payload);
@@ -191,6 +192,9 @@ pub(super) fn project(
                 }
                 witnesses.clear();
                 story.state.offset += 1;
+                if items.is_empty() {
+                    story.state.inline_start = story.state.offset;
+                }
             }
             SegmentContent::OtherEmbed { kind, .. } => {
                 let offset = story.state.offset;
@@ -210,6 +214,14 @@ pub(super) fn project(
                             breaks.push(kind);
                         }
                     }
+                }
+                if items.iter().all(|placed| {
+                    matches!(
+                        &placed.segment.content,
+                        SegmentContent::OtherEmbed { kind, .. } if breaks::block_break_kind(kind).is_some()
+                    )
+                }) {
+                    story.state.inline_start = story.state.offset;
                 }
             }
         }
@@ -1567,7 +1579,7 @@ fn carry_side_markers(
         let mut projected = std::mem::take(content).into_iter();
         content.extend(source.iter().filter_map(|inline| {
             if let Some(kind) = side_marker_kind(inline) {
-                if kind == "bookmarks" {
+                if matches!(kind, "bookmarks" | "commentRanges") {
                     return None;
                 }
                 (!projected.as_slice().contains(inline)).then(|| {
@@ -1585,11 +1597,6 @@ pub(super) fn has_revision_ranges(block: &BlockContent) -> bool {
     matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.iter().any(|content| {
         matches!(content, ParagraphContent::RangeStart(_) | ParagraphContent::RangeEnd(_))
     }))
-}
-
-pub(super) fn has_comment_ranges(block: &BlockContent) -> bool {
-    matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.iter()
-        .any(|content| matches!(content, ParagraphContent::CommentRange(_))))
 }
 
 pub(super) fn clamp_sections(body: &mut S9DocumentBodyWire) {

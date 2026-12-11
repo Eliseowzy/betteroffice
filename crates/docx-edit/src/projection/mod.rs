@@ -342,7 +342,6 @@ struct SourceStory {
     containers: BTreeMap<String, BlockContent>,
     children: Mutex<BTreeMap<String, Arc<SourceStory>>>,
     table_cells: Mutex<BTreeMap<String, Vec<Vec<usize>>>>,
-    has_comment_ranges: bool,
     has_revision_ranges: bool,
 }
 
@@ -361,7 +360,6 @@ impl SourceStory {
                     self.paragraphs
                         .entry(key)
                         .or_insert_with(|| Arc::clone(source));
-                    self.has_comment_ranges |= story::has_comment_ranges(block);
                     self.has_revision_ranges |= story::has_revision_ranges(block);
                     paragraph += 1;
                 }
@@ -551,6 +549,9 @@ struct ProjectionContext<'a, 'doc> {
     native_save: bool,
     inheritance: &'a mut RunInheritance,
     theme: &'a docx_parse::theme::Theme,
+    package_comments: &'a [docx_parse::comments::Comment],
+    comment_session_ids: Option<&'a BTreeMap<u64, String>>,
+    has_comment_reference_style: bool,
     visiting: BTreeSet<String>,
 }
 
@@ -598,6 +599,9 @@ impl ProjectionContext<'_, '_> {
             native_save: self.native_save,
             inheritance: self.inheritance,
             theme: self.theme,
+            package_comments: self.package_comments,
+            comment_session_ids: self.comment_session_ids,
+            has_comment_reference_style: self.has_comment_reference_style,
             visiting: std::mem::take(&mut self.visiting),
         };
         let result = story::project(&mut child, id, state);
@@ -615,6 +619,7 @@ struct StoryState {
     paragraph_index: usize,
     offset: usize,
     paragraph_start: usize,
+    inline_start: usize,
     table_index: usize,
     sdt_index: usize,
     table_paragraph_formatting: Option<Value>,
@@ -913,16 +918,33 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
     ) -> Result<ProjectionOutput, ProjectionError> {
-        self.project_package(input, false)
+        self.project_package(input, false, None)
             .map(|(output, _, _)| output)
+    }
+
+    pub(crate) fn source_comments(
+        &self,
+    ) -> Result<Vec<docx_parse::comments::Comment>, ProjectionError> {
+        let mut cache = self.projection.lock().unwrap();
+        cache.prepare_source(self)?;
+        Ok(cache
+            .source()?
+            .envelope
+            .document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default())
     }
 
     pub(crate) fn project_document_for_native_save(
         &self,
         input: &ProjectionInput,
+        comments_override: Option<(Vec<docx_parse::comments::Comment>, BTreeMap<u64, String>)>,
     ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError>
     {
-        let (output, source, ids) = self.project_package(input, true)?;
+        let (output, source, ids) = self.project_package(input, true, comments_override)?;
         Ok((output, source, ids.unwrap_or_default()))
     }
 
@@ -930,6 +952,7 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
         native_save: bool,
+        comments_override: Option<(Vec<docx_parse::comments::Comment>, BTreeMap<u64, String>)>,
     ) -> Result<PackageProjection, ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
@@ -945,6 +968,22 @@ impl EditingDoc {
             (source.document(self)?, Arc::clone(&source.envelope))
         };
         apply_host_metadata(&mut document, &input.host);
+        let comment_session_ids = if let Some((comments, session_ids)) = comments_override {
+            document.package.document.comments = if comments.is_empty() {
+                None
+            } else {
+                Some(comments)
+            };
+            Some(session_ids)
+        } else {
+            None
+        };
+        let package_comments: Vec<docx_parse::comments::Comment> = document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default();
         let mut projections = BTreeMap::new();
         let mut save_revision_ids = native_save.then(SaveRevisionIds::default);
         {
@@ -985,6 +1024,8 @@ impl EditingDoc {
                     blocks,
                     native_save,
                     save_revision_ids.as_mut(),
+                    &package_comments,
+                    comment_session_ids.as_ref(),
                 )?;
                 projections.insert(id, projection);
             }
@@ -1071,8 +1112,26 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection =
-            self.project_root(&mut cache, &txn, id, input, override_blocks, false, None)?;
+        let package_comments: Vec<docx_parse::comments::Comment> = cache
+            .source()?
+            .envelope
+            .document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default();
+        let mut projection = self.project_root(
+            &mut cache,
+            &txn,
+            id,
+            input,
+            override_blocks,
+            false,
+            None,
+            &package_comments,
+            None,
+        )?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }
@@ -1087,6 +1146,8 @@ impl EditingDoc {
         override_blocks: Option<&[BlockContent]>,
         native_save: bool,
         save_revision_ids: Option<&mut SaveRevisionIds>,
+        package_comments: &[docx_parse::comments::Comment],
+        comment_session_ids: Option<&BTreeMap<u64, String>>,
     ) -> Result<StoryProjection, ProjectionError> {
         if let Some(blocks) = override_blocks {
             return Ok(stories_aux_dispatch::project_root(id, blocks));
@@ -1181,6 +1242,18 @@ impl EditingDoc {
                 .as_ref()
                 .map_or(Some(&package.theme), Option::as_ref)
                 .unwrap_or(&default_theme);
+            let has_comment_reference_style = input
+                .host
+                .styles
+                .as_ref()
+                .unwrap_or(&package.styles)
+                .as_ref()
+                .is_some_and(|styles| {
+                    styles
+                        .styles
+                        .iter()
+                        .any(|s| s.style_id == "CommentReference")
+                });
             let mut context = ProjectionContext {
                 doc: self,
                 txn,
@@ -1192,6 +1265,9 @@ impl EditingDoc {
                 native_save,
                 inheritance: &mut cache.styles.as_mut().expect("style resolver initialized").1,
                 theme,
+                package_comments,
+                comment_session_ids,
+                has_comment_reference_style,
                 markers: &markers,
                 visiting: BTreeSet::from([id.to_owned()]),
             };
@@ -1246,7 +1322,7 @@ impl EditingDoc {
         }
 
         let input = projection_input_json(input_json)?;
-        let (output, source, _) = self.project_package(&input, false)?;
+        let (output, source, _) = self.project_package(&input, false, None)?;
         Ok(serde_json::to_string(&WireOutput {
             envelope: S9WireEnvelope {
                 wire_version: source.wire_version,
@@ -1935,7 +2011,7 @@ mod tests {
             );
         }
         assert!(
-            doc.project_story("body", &input)
+            !doc.project_story("body", &input)
                 .unwrap()
                 .deferred
                 .iter()

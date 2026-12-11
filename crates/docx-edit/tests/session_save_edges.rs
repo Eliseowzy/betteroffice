@@ -473,10 +473,10 @@ fn refuses_removing_a_source_comment() {
     )
     .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Comments))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("commentRangeStart"), "{xml}");
+    assert!(xml.contains("Body"), "{xml}");
 }
 
 #[test]

@@ -1,20 +1,24 @@
 use std::collections::{BTreeSet, HashMap};
 
+use docx_parse::BlockContent;
+use docx_parse::comments::Comment;
 use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{
     BookmarkEnd, BookmarkEndType, BookmarkStart, BookmarkStartType, ContentPosition, InlineNode,
-    RunPropertyChange,
+    Run, RunContent, RunPropertyChange, RunType,
 };
 use docx_parse::paragraph::{
-    Paragraph, ParagraphContent, ParagraphPropertyChange, TrackedChangeInfo,
+    CommentRange as DocxCommentRange, Paragraph, ParagraphContent, ParagraphPropertyChange,
+    TrackedChangeInfo,
 };
+use docx_parse::serializer::xml_writer::js_number;
 use serde_json::Value;
 use yrs::Any;
 
 use super::boundaries::{Boundary, BoundaryKind, insert_boundaries, paragraph_content_length};
 use super::{
-    Attrs, Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks,
-    StoryPosition, json_value, runs,
+    Attrs, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
+    ProjectionHooks, StoryPosition, attr_string, json_value, runs,
 };
 use crate::save::revision_ids::{SaveRevisionIds, js_space};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
@@ -22,9 +26,24 @@ use crate::{ParagraphProperties, SegmentContent, StorySegment};
 pub(super) struct Hooks;
 pub(super) const MARKS: &[&str] = &["ins", "del"];
 
+#[derive(Clone)]
+struct StoryCommentRange {
+    id: f64,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone)]
+struct ReferenceRunMeta {
+    formatting: Option<TextFormatting>,
+    property_changes: Option<Vec<RunPropertyChange>>,
+}
+
 #[derive(Default)]
 pub(super) struct StoryData {
     raw_mark_offsets: Vec<usize>,
+    comment_ranges: Vec<StoryCommentRange>,
+    reference_runs: HashMap<u64, ReferenceRunMeta>,
 }
 
 impl StoryData {
@@ -146,9 +165,183 @@ fn make_bookmark_marker(boundary: &Boundary<BookmarkMeta>) -> ParagraphContent {
     }
 }
 
+fn make_comment_marker(boundary: &Boundary<()>) -> ParagraphContent {
+    ParagraphContent::CommentRange(DocxCommentRange {
+        node_type: match boundary.kind {
+            BoundaryKind::Start => "commentRangeStart".to_owned(),
+            BoundaryKind::End => "commentRangeEnd".to_owned(),
+        },
+        id: boundary.id,
+        offset: None,
+    })
+}
+
+fn collect_reference_runs(blocks: &[BlockContent], out: &mut HashMap<u64, ReferenceRunMeta>) {
+    fn visit_inlines(nodes: &[InlineNode], out: &mut HashMap<u64, ReferenceRunMeta>) {
+        for node in nodes {
+            match node {
+                InlineNode::Run(run) => {
+                    for entry in &run.content {
+                        if let RunContent::CommentReference { id: Some(id) } = entry {
+                            out.entry(id.to_bits()).or_insert_with(|| ReferenceRunMeta {
+                                formatting: run.formatting.clone(),
+                                property_changes: run.property_changes.clone(),
+                            });
+                        }
+                    }
+                }
+                InlineNode::Hyperlink(link) => {
+                    visit_inlines(&link.children, out);
+                    if let Some(structured) = &link.structured_children {
+                        visit_inlines(structured, out);
+                    }
+                }
+                InlineNode::InlineSdt(sdt) => visit_inlines(&sdt.content, out),
+                InlineNode::Tracked(tracked) => visit_inlines(&tracked.content, out),
+                _ => {}
+            }
+        }
+    }
+    for block in blocks {
+        match block {
+            BlockContent::Paragraph(paragraph) => {
+                for entry in &paragraph.content {
+                    match entry {
+                        ParagraphContent::Inline(node) => {
+                            visit_inlines(std::slice::from_ref(node), out)
+                        }
+                        ParagraphContent::Tracked(tracked) => visit_inlines(&tracked.content, out),
+                        _ => {}
+                    }
+                }
+            }
+            BlockContent::BlockSdt(sdt) => collect_reference_runs(&sdt.content, out),
+            BlockContent::Table(table) => {
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        collect_reference_runs(&cell.content, out);
+                    }
+                }
+            }
+            BlockContent::RawXml(_) => {}
+        }
+    }
+}
+
+fn restore_comment_references(
+    paragraph: &mut Paragraph,
+    reference_runs: &HashMap<u64, ReferenceRunMeta>,
+    comments: &[Comment],
+    has_comment_reference_style: bool,
+) {
+    let mut held: BTreeSet<u64> = BTreeSet::new();
+    for child in &mut paragraph.content {
+        if let ParagraphContent::Inline(InlineNode::Run(run)) = child {
+            for entry in &run.content {
+                if let RunContent::CommentReference { id: Some(id) } = entry {
+                    let bits = id.to_bits();
+                    held.insert(bits);
+                    if let Some(source) = reference_runs.get(&bits) {
+                        run.formatting = source.formatting.clone();
+                        run.property_changes = source.property_changes.clone();
+                    }
+                }
+            }
+        }
+    }
+    let has_unheld_end = paragraph.content.iter().any(|child| {
+        matches!(
+            child,
+            ParagraphContent::CommentRange(range)
+                if range.node_type == "commentRangeEnd" && !held.contains(&range.id.to_bits())
+        )
+    });
+    if !has_unheld_end {
+        return;
+    }
+    let comment_parents: HashMap<u64, f64> = comments
+        .iter()
+        .filter_map(|c| c.parent_id.map(|parent| (c.id.to_bits(), parent)))
+        .collect();
+    let old = std::mem::take(&mut paragraph.content);
+    let mut next = Vec::with_capacity(old.len());
+    for child in old {
+        let maybe_id = match &child {
+            ParagraphContent::CommentRange(range)
+                if range.node_type == "commentRangeEnd" && !held.contains(&range.id.to_bits()) =>
+            {
+                Some(range.id)
+            }
+            _ => None,
+        };
+        next.push(child);
+        let Some(id) = maybe_id else {
+            continue;
+        };
+        let Some(&parent) = comment_parents.get(&id.to_bits()) else {
+            continue;
+        };
+        let mut seen = BTreeSet::from([id.to_bits()]);
+        let mut cursor = Some(parent);
+        let mut source_meta: Option<&ReferenceRunMeta> = None;
+        while let Some(curr) = cursor {
+            if !seen.insert(curr.to_bits()) {
+                break;
+            }
+            if let Some(meta) = reference_runs.get(&curr.to_bits()) {
+                source_meta = Some(meta);
+                break;
+            }
+            cursor = comment_parents.get(&curr.to_bits()).copied();
+        }
+        let formatting = if has_comment_reference_style {
+            let mut fmt = source_meta
+                .and_then(|m| m.formatting.clone())
+                .unwrap_or_default();
+            fmt.style_id = Some("CommentReference".to_owned());
+            Some(fmt)
+        } else {
+            source_meta.and_then(|m| m.formatting.clone())
+        };
+        held.insert(id.to_bits());
+        next.push(runs::inline(Run {
+            node_type: RunType::Run,
+            formatting,
+            property_changes: None,
+            content: vec![RunContent::CommentReference { id: Some(id) }],
+            direction_scopes: Vec::new(),
+        }));
+    }
+    paragraph.content = next;
+}
+
 impl ProjectionHooks for Hooks {
     fn family(&self) -> ProjectionFamily {
         ProjectionFamily::Markers
+    }
+
+    fn lower(
+        &self,
+        _context: &mut ProjectionContext<'_, '_>,
+        _story: &mut StoryPosition<'_>,
+        input: LoweringInput<'_>,
+    ) -> Result<Lowered, ProjectionError> {
+        if input.kind == "field"
+            && attr_string(input.payload, "modelKind") == Some("commentReference")
+        {
+            let id = input
+                .payload
+                .get("commentId")
+                .and_then(crate::bridge::any_number);
+            return Ok(Lowered::Inline(vec![runs::inline(Run {
+                node_type: RunType::Run,
+                formatting: None,
+                property_changes: None,
+                content: vec![RunContent::CommentReference { id }],
+                direction_scopes: Vec::new(),
+            })]));
+        }
+        Ok(Lowered::Deferred)
     }
 
     fn setup_story(
@@ -157,11 +350,40 @@ impl ProjectionHooks for Hooks {
         story: &mut StoryPosition<'_>,
         _segments: &[StorySegment],
     ) -> Result<(), ProjectionError> {
-        if context.source.has_comment_ranges || context.markers.has_comments(story.id) {
-            story
-                .result
-                .defer(self.family(), "commentRanges", story.id, None);
+        story.state.markers.comment_ranges.clear();
+        for comment in context.package_comments {
+            let session_id = context
+                .comment_session_ids
+                .and_then(|map| map.get(&comment.id.to_bits()))
+                .cloned()
+                .unwrap_or_else(|| js_number(comment.id));
+            let Ok(anchors) = context.doc.resolve_comment(&session_id) else {
+                continue;
+            };
+            let mut min_start: Option<usize> = None;
+            let mut max_end: Option<usize> = None;
+            for anchor in anchors {
+                if anchor.story != story.id {
+                    continue;
+                }
+                let start = anchor.start as usize;
+                let end = anchor.end as usize;
+                min_start = Some(min_start.map_or(start, |m| m.min(start)));
+                max_end = Some(max_end.map_or(end, |m| m.max(end)));
+            }
+            if let (Some(start), Some(end)) = (min_start, max_end) {
+                story.state.markers.comment_ranges.push(StoryCommentRange {
+                    id: comment.id,
+                    start,
+                    end,
+                });
+            }
         }
+        story.state.markers.reference_runs.clear();
+        collect_reference_runs(
+            &context.source.blocks,
+            &mut story.state.markers.reference_runs,
+        );
         story.state.markers.raw_mark_offsets = context.markers.raw_offsets(context.txn, story.id);
         if context.source.has_revision_ranges {
             story
@@ -242,6 +464,38 @@ impl ProjectionHooks for Hooks {
             let content = std::mem::take(&mut paragraph.content);
             paragraph.content = insert_boundaries(content, bookmarks, make_bookmark_marker);
         }
+        if !story.state.markers.comment_ranges.is_empty() {
+            let mut comment_boundaries = Vec::new();
+            for range in &story.state.markers.comment_ranges {
+                if range.start >= story.state.paragraph_start && range.start <= story.state.offset {
+                    comment_boundaries.push(Boundary {
+                        id: range.id,
+                        kind: BoundaryKind::Start,
+                        offset: range.start.saturating_sub(story.state.inline_start),
+                        data: (),
+                    });
+                }
+                if range.end >= story.state.paragraph_start && range.end <= story.state.offset {
+                    comment_boundaries.push(Boundary {
+                        id: range.id,
+                        kind: BoundaryKind::End,
+                        offset: range.end.saturating_sub(story.state.inline_start),
+                        data: (),
+                    });
+                }
+            }
+            if !comment_boundaries.is_empty() {
+                let content = std::mem::take(&mut paragraph.content);
+                paragraph.content =
+                    insert_boundaries(content, comment_boundaries, make_comment_marker);
+            }
+        }
+        restore_comment_references(
+            paragraph,
+            &story.state.markers.reference_runs,
+            context.package_comments,
+            context.has_comment_reference_style,
+        );
         if story.state.markers.raw_mark_offsets[story
             .state
             .markers
