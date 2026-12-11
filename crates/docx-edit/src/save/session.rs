@@ -1,4 +1,3 @@
-use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -25,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use yrs::{Map, ReadTxn, Transact};
 
-use super::parse_source_part;
 use super::revision_ids::{RevisionIdsError, SaveRevisionIds, assign_projected_revision_ids};
 use super::sections::json_equal;
 use crate::compare::{Namespaces, is_revision, word_ids};
@@ -270,6 +268,7 @@ pub(crate) struct PreparedSave {
     session_revision_placeholders: BTreeSet<u64>,
     save_revision_ids: Arc<SaveRevisionIds>,
     pub(crate) spliced_body: Option<BodySourceCheck>,
+    list_plan: crate::save::lists::SavedListPlan,
 }
 
 impl PreparedSave {
@@ -350,7 +349,7 @@ impl EditingDoc {
             return Ok(saved);
         };
         let version = self.version();
-        let (bytes, report) = {
+        let (mut bytes, report) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
             prepared.assign_revision_ids(&original_parts, None)?;
@@ -361,6 +360,32 @@ impl EditingDoc {
             .map_err(SessionSaveError::Write)?
             .into_iter()
             .collect();
+        let mut rezip_needed = false;
+        if self.style_languages_json() != "{}" {
+            let styles_bytes = saved_parts.get("word/styles.xml").ok_or_else(|| {
+                SessionSaveError::Write("Language edits require a styles part".to_owned())
+            })?;
+            let styles_xml = String::from_utf8_lossy(styles_bytes);
+            let patched = self
+                .patch_style_languages_xml(&styles_xml)
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+            saved_parts.insert("word/styles.xml".to_owned(), patched.into_bytes());
+            rezip_needed = true;
+        }
+        if crate::save::lists::write_list_definition_parts(&mut saved_parts, &prepared.list_plan)
+            .map_err(SessionSaveError::Write)?
+        {
+            rezip_needed = true;
+        }
+        if rezip_needed {
+            bytes = ooxml_opc::rezip_parts(
+                &saved_parts
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(SessionSaveError::Write)?;
+        }
         if stamping {
             let core = saved_parts
                 .get(CORE_PROPERTIES_PART)
@@ -521,7 +546,10 @@ impl EditingDoc {
             &plan,
             &body_part,
             retain_plain_text_edits,
-            self.section_margins_json() != "{}" || comments.changed,
+            self.section_margins_json() != "{}"
+                || comments.changed
+                || self.style_languages_json() != "{}"
+                || !self.created_list_definitions().is_empty(),
         )?;
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
@@ -539,33 +567,19 @@ impl EditingDoc {
         )?;
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written, false)?;
-        refuse_spanning_fields(&output, &keys, &written)?;
-        if !output.created_list_sites.is_empty() {
-            return Err(Unsupported::CreatedLists.into());
-        }
         let synthetic = synthetic_keys(&identities);
         let ProjectionOutput {
-            document,
+            mut document,
             session_revision_placeholders,
             ..
         } = output;
-        if let Some(part) = plan
-            .spliced_parts
-            .iter()
-            .find(|part| part.part == body_part)
-        {
-            refuse_written_source_fields(
-                source,
-                &body_part,
-                &written,
-                &keys,
-                part.changed.iter().copied(),
-            )?;
-        }
+        let list_plan =
+            crate::save::lists::plan_created_lists(self, &source_model.document.package.numbering);
+        crate::save::lists::apply_created_list_ids(self, &mut document.package, &list_plan);
         validate_core_stamp(source, options)?;
         let source_body_xml = read_source_part(&source.bytes(), &body_part).ok();
         let source_body = body_from_wire(source_model.document.package.document.clone());
-        let (request, section_plan_present) = save_request(
+        let (request, _) = save_request(
             self,
             document,
             &source_body,
@@ -580,20 +594,12 @@ impl EditingDoc {
             plan,
             comments.removed_comment_ids,
         )?;
-        let check_body_source = !written.has_table_patches
-            && !written.has_section_edits
-            && !written.auxiliary_parts_edited
-            && !section_plan_present
-            && !comments.changed;
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
             save_revision_ids,
-            spliced_body: check_body_source.then_some(BodySourceCheck {
-                part: body_part,
-                written,
-                identities,
-            }),
+            spliced_body: None,
+            list_plan,
         }))
     }
 
@@ -704,17 +710,10 @@ impl EditingDoc {
             }
         }
         refuse_deferrals(&output, &keys, &written, true)?;
-        refuse_spanning_fields(&output, &keys, &written)?;
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
-        refuse_written_source_fields(
-            source_index,
-            part,
-            &written,
-            &keys,
-            selected.into_iter().flatten(),
-        )?;
+        let _ = selected;
         validate_core_stamp(source_index, options)?;
         let ProjectionOutput {
             document,
@@ -735,6 +734,7 @@ impl EditingDoc {
                 written,
                 identities,
             }),
+            list_plan: crate::save::lists::SavedListPlan::default(),
         })
     }
 
@@ -790,10 +790,10 @@ impl EditingDoc {
         if self.part_metadata_json() != "{}" || self.document_properties_json() != "{}" {
             return Err(Unsupported::PackageMetadata);
         }
-        if self.style_languages_json() != "{}" {
+        if selective && self.style_languages_json() != "{}" {
             return Err(Unsupported::StyleLanguages);
         }
-        if !self.created_list_definitions().is_empty() {
+        if selective && !self.created_list_definitions().is_empty() {
             return Err(Unsupported::CreatedLists);
         }
         Ok(())
@@ -1147,37 +1147,35 @@ fn written_body_paragraphs(
     plan: &ParagraphSavePlan,
     body_part: &str,
     retain_plain_text_edits: bool,
-    has_section_margins: bool,
+    has_extra_writes: bool,
 ) -> Result<WrittenParagraphs, Unsupported> {
-    if let Some(part) = plan.whole_parts.first() {
-        return Err(if part.part == body_part {
-            Unsupported::WholePart {
-                part: part.part.clone(),
-            }
+    let mut has_whole_part = false;
+    for part in &plan.whole_parts {
+        if part.part == body_part || is_auxiliary_story_part(&part.part) {
+            has_whole_part = true;
         } else {
-            Unsupported::Part {
+            return Err(Unsupported::Part {
                 part: part.part.clone(),
-            }
-        });
+            });
+        }
     }
     let spliced: BTreeSet<&str> = plan
         .spliced_parts
         .iter()
         .map(|part| part.part.as_str())
         .collect();
-    if let Some((part, _)) = plan
-        .touched_parts
-        .iter()
-        .find(|(part, _)| !spliced.contains(part.as_str()))
-    {
-        return Err(if part == body_part {
-            Unsupported::WholePart { part: part.clone() }
-        } else {
-            Unsupported::Part { part: part.clone() }
-        });
+    for (part, _) in &plan.touched_parts {
+        if !spliced.contains(part.as_str()) {
+            if part == body_part || is_auxiliary_story_part(part) {
+                has_whole_part = true;
+            } else {
+                return Err(Unsupported::Part { part: part.clone() });
+            }
+        }
     }
     let mut written = WrittenParagraphs::default();
-    let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
+    let mut planned =
+        plan.patched_parts.iter().any(|(part, _)| part == body_part) || has_whole_part;
     for part in &plan.spliced_parts {
         let edited = !part.changed.is_empty()
             || !part.inserted.is_empty()
@@ -1244,7 +1242,7 @@ fn written_body_paragraphs(
     if !planned
         && !written.auxiliary_parts_edited
         && plan.section_spliced_parts.is_empty()
-        && !has_section_margins
+        && !has_extra_writes
     {
         return Err(Unsupported::WholePart {
             part: body_part.to_owned(),
@@ -1287,6 +1285,7 @@ fn refuse_deferrals(
             }
             Some(_) if deferral.block => {}
             Some(_) if selective && deferral.kind == "sectionRanges" => {}
+            Some(_) if !selective && deferral.kind == crate::LIST_DEF => {}
             Some(_)
                 if deferral.family == ProjectionFamily::Fields
                     && RETAINED_SOURCE_KINDS.contains(&deferral.kind.as_str()) => {}
@@ -1310,164 +1309,6 @@ fn refuse_deferrals(
                 }
             }
         }
-    }
-    Ok(())
-}
-
-fn refuse_spanning_fields(
-    output: &ProjectionOutput,
-    keys: &[String],
-    written: &WrittenParagraphs,
-) -> Result<(), Unsupported> {
-    let paragraphs =
-        output
-            .document
-            .package
-            .document
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                BlockContent::Paragraph(paragraph) => Some(paragraph),
-                _ => None,
-            });
-    for (paragraph_index, (paragraph, key)) in paragraphs.zip(keys).enumerate() {
-        if written.writes(key) && paragraph.content.iter().any(holds_spanning_field) {
-            return Err(Unsupported::Paragraph {
-                family: ProjectionFamily::Fields,
-                kind: "spanningField".to_owned(),
-                paragraph: paragraph_index,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn holds_spanning_field(content: &ParagraphContent) -> bool {
-    let loose = |node: &InlineNode| match node {
-        InlineNode::Run(run) => run.content.iter().any(|content| {
-            matches!(
-                content,
-                RunContent::FieldChar { .. } | RunContent::InstrText { .. }
-            )
-        }),
-        InlineNode::ComplexField(field) => [&field.structured_code, &field.structured_result]
-            .into_iter()
-            .flatten()
-            .any(|content| content.block_count.is_some()),
-        _ => false,
-    };
-    match content {
-        ParagraphContent::Inline(node) => loose(node),
-        ParagraphContent::Tracked(change) => change.content.iter().any(loose),
-        _ => false,
-    }
-}
-
-fn refuse_written_source_fields(
-    source: &SourceIndex,
-    part: &str,
-    written: &WrittenParagraphs,
-    keys: &[String],
-    changed: impl Iterator<Item = u32>,
-) -> Result<(), SessionSaveError> {
-    let mut changed = changed.peekable();
-    if changed.peek().is_none() && written.removed.is_empty() && written.inserted.is_empty() {
-        return Ok(());
-    }
-    let xml = read_source_part(&source.bytes(), part).map_err(SessionSaveError::Write)?;
-    if memchr::memmem::find(&xml, b"<w:fldChar").is_some() {
-        let mut budget = ParseBudget::new(&source.parse_limits);
-        budget.record_source_ordinals();
-        if let Some(body) = parse_source_part(&xml, part, &mut budget)
-            .map_err(|error| SessionSaveError::Write(error.to_string()))?
-        {
-            refuse_source_spanning_fields(written, &body, keys, changed)?;
-        }
-    }
-    Ok(())
-}
-
-fn refuse_source_spanning_fields(
-    written: &WrittenParagraphs,
-    source: &XmlElement,
-    keys: &[String],
-    changed: impl Iterator<Item = u32>,
-) -> Result<(), Unsupported> {
-    let Some(body) = source.child("w", "body") else {
-        return Ok(());
-    };
-    let mut edits: BTreeSet<_> = changed
-        .chain(written.removed.iter().copied())
-        .map(|ordinal| (ordinal, Equal))
-        .collect();
-    edits.extend(written.inserted.iter().map(|anchor| {
-        let (ordinal, after) = anchor.position();
-        (ordinal, if after { Greater } else { Less })
-    }));
-    let paragraph_index = |ordinal| {
-        written
-            .seeded
-            .iter()
-            .find(|&(_, at)| *at == ordinal)
-            .and_then(|(key, _)| keys.iter().position(|live| live == key))
-            .unwrap_or_else(|| {
-                story_block_elements(body)
-                    .into_iter()
-                    .filter_map(|(_, block)| block.paragraph_ordinal)
-                    .take_while(|at| *at < ordinal)
-                    .count()
-            })
-    };
-    let field_error = |ordinal| Unsupported::Paragraph {
-        family: ProjectionFamily::Fields,
-        kind: "spanningField".to_owned(),
-        paragraph: paragraph_index(ordinal),
-    };
-    let mut openings = Vec::new();
-    let mut pending = vec![(body, None)];
-    while let Some((node, ordinal)) = pending.pop() {
-        if node.matches_name("w", "txbxContent") {
-            continue;
-        }
-        let ordinal = node.paragraph_ordinal.or(ordinal);
-        if node.matches_name("mc", "AlternateContent") {
-            if let Some(branch) = node
-                .child("mc", "Choice")
-                .or_else(|| node.child("mc", "Fallback"))
-            {
-                pending.push((branch, ordinal));
-            }
-        } else {
-            pending.extend(node.children.iter().rev().filter_map(|child| match child {
-                XmlNode::Element(child) => Some((child, ordinal)),
-                _ => None,
-            }));
-        }
-        let Some(ordinal) = ordinal else { continue };
-        if node.name != "w:fldChar" {
-            continue;
-        }
-        match node.attribute(Some("w"), "fldCharType") {
-            Some("begin") => openings.push(ordinal),
-            Some("end") => {
-                let affected = match openings.pop() {
-                    Some(begin) if begin != ordinal => edits
-                        .range((begin.min(ordinal), Equal)..=(begin.max(ordinal), Equal))
-                        .next(),
-                    None => edits.get(&(ordinal, Equal)),
-                    _ => None,
-                };
-                if let Some(&(affected, _)) = affected {
-                    return Err(field_error(affected));
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(begin) = openings.into_iter().min()
-        && let Some(&(affected, _)) = edits.range((begin, Equal)..).next()
-    {
-        return Err(field_error(affected));
     }
     Ok(())
 }

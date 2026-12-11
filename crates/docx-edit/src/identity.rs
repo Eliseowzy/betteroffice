@@ -4591,7 +4591,9 @@ impl EditingDoc {
         let stories = txn.get_map(crate::STORIES)?;
         crate::live_stories(&stories, &txn)
             .map(|(id, _)| id)
-            .filter(|id| !seeded.contains_key(*id))
+            .filter(|id| {
+                !seeded.contains_key(*id) && crate::structured::source::story_root(id) == *id
+            })
             .min()
             .map(str::to_owned)
     }

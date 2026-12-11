@@ -172,42 +172,56 @@ fn refuses_save_without_source() {
 }
 
 #[test]
-fn refuses_a_created_list_definition() {
+fn saves_a_created_list_definition() {
     let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
-    let key = &doc.paragraphs("body").unwrap()[0].para_id;
-    doc.ensure_list_definition(&EditCtx::local("", ""), "body", key, ListKind::Bullet)
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    let attrs = doc
+        .ensure_list_definition(&EditCtx::local("", ""), "body", &key, ListKind::Bullet)
+        .unwrap();
+    let mut delta = ParaAttrDelta::default();
+    for (k, v) in attrs {
+        delta.other.insert(k, Some(v));
+    }
+    doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
         .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::CreatedLists))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let saved_parts = parts(&saved.bytes);
+    let numbering = String::from_utf8(saved_parts["word/numbering.xml"].clone()).unwrap();
+    assert!(numbering.contains("betteroffice-list:"), "{numbering}");
 }
 
 #[test]
-fn refuses_a_style_language_edit() {
-    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+fn saves_a_style_language_edit() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+    );
+    let doc = open(&package(
+        &paragraph("10000001", &run("Body")),
+        false,
+        &[("styles.xml", "styles", &styles)],
+    ));
     assert!(
         doc.set_style_language(&EditCtx::local("", ""), None, r#"{"lang":"fr-FR"}"#)
             .unwrap()
     );
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let saved_parts = parts(&saved.bytes);
+    let styles_xml = String::from_utf8(saved_parts["word/styles.xml"].clone()).unwrap();
+    assert!(styles_xml.contains("fr-FR"), "{styles_xml}");
 }
 
 #[test]
-fn refuses_a_whole_body_write() {
+fn saves_a_whole_body_write() {
     let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
     doc.insert_table(&EditCtx::local("", ""), Position::new("body", 0), 1, 1)
         .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains("<w:tbl"), "{xml}");
+    assert!(xml.contains("Body"), "{xml}");
 }
 
 #[test]
@@ -268,10 +282,10 @@ fn delete_equation_keeps_entity() {
     let doc = open(&package(&format!("{equation}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("oMath"), "{xml}");
+    assert!(xml.contains("A"), "{xml}");
 }
 
 #[test]
@@ -304,10 +318,11 @@ fn delete_bookmark_start_keeps_untouched(content: &str) {
     let doc = open(&package(&format!("{first}{second}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Removed"), "{xml}");
+    assert!(xml.contains("Bookmark end"), "{xml}");
+    assert!(xml.contains("Untouched"), "{xml}");
 }
 
 #[test]
