@@ -274,14 +274,13 @@ pub(super) fn lower_plain<'a>(
     Ok((projected, false))
 }
 
-pub(super) fn make_run(
+pub(super) fn make_run_formatting(
     context: &mut ProjectionContext<'_, '_>,
     state: &StoryState,
     paragraph_attrs: &Attrs,
-    text: &str,
     attrs: &Properties,
     source: Option<&TextFormatting>,
-) -> Result<Run, ProjectionError> {
+) -> Result<Option<TextFormatting>, ProjectionError> {
     let style = attrs
         .get("runStyle")
         .and_then(|style| style.get("styleId"))
@@ -295,7 +294,23 @@ pub(super) fn make_run(
     };
     let inherited = direct(&inherited.into_iter().collect());
     let live = direct(attrs);
-    let formatting = relative(attrs, &live, &inherited, source, context.theme)?;
+    relative(attrs, &live, &inherited, source, context.theme)
+}
+
+pub(super) fn direct_properties(attrs: &Properties) -> Properties {
+    direct(attrs)
+}
+
+pub(super) fn make_run(
+    context: &mut ProjectionContext<'_, '_>,
+    state: &StoryState,
+    paragraph_attrs: &Attrs,
+    text: &str,
+    attrs: &Properties,
+    source: Option<&TextFormatting>,
+) -> Result<Run, ProjectionError> {
+    let live = direct(attrs);
+    let formatting = make_run_formatting(context, state, paragraph_attrs, attrs, source)?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,

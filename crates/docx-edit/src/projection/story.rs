@@ -12,6 +12,7 @@ use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
 
 use super::breaks::{self, BlockBreakKind, LiveParagraphBreaks};
+use super::drawings;
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, StoryState, attr_string, embed_hook,
@@ -491,6 +492,7 @@ fn finish_paragraph(
         content = breaks::with_live_leading_page(content, live_breaks);
     }
     if let Some(source) = source {
+        drawings::restore_nested_ordinals(&mut content, &source.content);
         carry_side_markers(story, &mut content, &source.content);
     }
     if context.native_save
@@ -667,6 +669,49 @@ fn lower_items(
                         direction_scopes: Vec::new(),
                     })])
                 }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "image" => {
+                    Some(vec![InlineNode::Run(drawings::image_run_from_payload(
+                        context,
+                        payload,
+                        &item.attributes,
+                    )?)])
+                }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                    Some(vec![InlineNode::Run(drawings::shape_run_from_payload(
+                        context,
+                        &story.state,
+                        attrs,
+                        payload,
+                        &item.attributes,
+                    )?)])
+                }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "opaqueDrawing" => Some(
+                    drawings::opaque_drawing_run_from_payload(
+                        context,
+                        &story.state,
+                        attrs,
+                        payload,
+                        &item.attributes,
+                    )?
+                    .map(InlineNode::Run)
+                    .into_iter()
+                    .collect(),
+                ),
+                SegmentContent::OtherEmbed { kind, payload } if kind == "horizontalRule" => {
+                    Some(vec![InlineNode::Run(drawings::horizontal_rule_run(
+                        context,
+                        &story.state,
+                        attrs,
+                        payload,
+                        &item.attributes,
+                    )?)])
+                }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "chart" => Some(
+                    drawings::chart_run_from_payload(context, payload, &item.attributes)?
+                        .map(InlineNode::Run)
+                        .into_iter()
+                        .collect(),
+                ),
                 _ => None,
             };
             if let Some(children) = children {

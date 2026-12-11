@@ -312,16 +312,18 @@ fn refuses_removing_a_paragraph_inside_a_table_cell() {
 }
 
 #[test]
-fn refuses_typing_beside_a_shape() {
-    let session = open(&package(&body()));
+fn typing_beside_a_shape_keeps_its_alternate_content() {
+    let source = package(&body());
+    let session = open(&source);
     let beta = key(&session, "body", "Beta");
     session
         .insert_text("body", &beta, 4, " still", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "shape"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("Beta still keeps a shape"));
+    assert!(xml.contains(r#"name="Box""#));
+    assert!(xml.contains("wps:wsp"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -499,16 +501,18 @@ fn typing_after_an_untouched_table_keeps_the_table() {
 }
 
 #[test]
-fn refuses_typing_beside_a_shape_after_an_untouched_table() {
-    let session = open(&package(&body_with_table()));
+fn typing_beside_a_shape_after_an_untouched_table_keeps_both() {
+    let source = package(&body_with_table());
+    let session = open(&source);
     let beta = key(&session, "body", "Beta");
     session
         .insert_text("body", &beta, 5, " still", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "shape"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(TWO_CELL_TABLE));
+    assert!(xml.contains(r#"name="Box""#));
+    assert!(xml.contains("wps:wsp"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]

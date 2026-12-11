@@ -86,11 +86,11 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'images': [
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'lists': [
     'saved',
@@ -114,10 +114,10 @@ const SWEEP: Record<string, string[]> = {
     'body paragraph # holding unprojected Fields/unsourcedNoteRef',
   ],
   'opaque-drawings': [
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
     'saved',
   ],
   'page-break-beside-field': [
@@ -156,11 +156,11 @@ const SWEEP: Record<string, string[]> = {
     'a section edit',
   ],
   'shapes': [
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'a whole write of word/document.xml',
   ],
   'tables': [
     'saved',
@@ -320,12 +320,14 @@ describe('native session save', () => {
     });
   }
 
-  it('refuses to write a paragraph holding a shape', () => {
+  it('writes a paragraph holding a shape identically to saveYrsDocx', async () => {
     const { raw, session } = open(sourceDocx());
     try {
       const beta = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Beta'))!.paraId;
       session.insertText({ story: 'body', ...at(beta, 4) }, ' still');
-      expect(refusal(nativeSave(raw))).toBe('body paragraph # holding unprojected Fields/shape');
+      const { native, typescript } = await bothSaves(raw, session);
+      if (typeof native === 'string') throw new Error(native);
+      expect(differences(native, typescript)).toEqual([]);
     } finally {
       session.destroy();
     }

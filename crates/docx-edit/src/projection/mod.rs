@@ -15,6 +15,7 @@ use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
 mod boundaries;
 mod breaks;
+mod drawings;
 mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
@@ -556,6 +557,27 @@ struct ProjectionContext<'a, 'doc> {
 }
 
 impl ProjectionContext<'_, '_> {
+    pub(super) fn resolve_media_src(&self, src: &str) -> Result<String, ProjectionError> {
+        if !src.starts_with("media:") {
+            return Ok(src.to_owned());
+        }
+        if let Some(url) = self
+            .input
+            .host
+            .media_urls
+            .as_ref()
+            .and_then(|urls| urls.get(src))
+        {
+            return Ok(url.clone());
+        }
+        if let Some(index) = docx_parse::media::media_token_index(src)
+            && let Some(table) = self.doc.media_table()
+        {
+            return table.data_url(index).map_err(ProjectionError::SourceParse);
+        }
+        Ok(src.to_owned())
+    }
+
     #[allow(dead_code)]
     fn project_content_story(
         &mut self,

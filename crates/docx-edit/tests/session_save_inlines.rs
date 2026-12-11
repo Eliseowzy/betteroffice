@@ -223,3 +223,62 @@ fn saves_suggested_deletion_inside_a_hyperlink() {
         r#"<w:del w:id="1" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:hyperlink w:anchor="dest"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:del>"#
     ));
 }
+
+#[test]
+fn saves_edits_beside_inline_image_and_preserves_media() {
+    let body = concat!(
+        r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Before </w:t></w:r>"#,
+        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Pic"/>"#,
+        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+        r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic>"#,
+        r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+    );
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82";
+    let ns_img = concat!(
+        r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+        r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,
+        r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
+        r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#
+    );
+    let bytes = ooxml_opc::rezip_parts(&[
+        (
+            "[Content_Types].xml".to_owned(),
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.as_bytes().to_vec(),
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.as_bytes().to_vec(),
+        ),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>"#.as_bytes().to_vec(),
+        ),
+        (
+            "word/document.xml".to_owned(),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns_img}><w:body>{body}{UNTOUCHED}{SECTION}</w:body></w:document>"#
+            )
+            .into_bytes(),
+        ),
+        ("word/media/image.png".to_owned(), png.to_vec()),
+    ])
+    .unwrap();
+
+    let session = open(&bytes);
+    let p0 = &paragraph_list(&session)[0].0;
+    session
+        .insert_text("body", p0, 0, "Edited ", None, None)
+        .unwrap();
+
+    let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+    let unzipped: BTreeMap<String, Vec<u8>> = ooxml_opc::unzip_parts(&saved.bytes)
+        .unwrap()
+        .into_iter()
+        .collect();
+    let doc = String::from_utf8(unzipped["word/document.xml"].clone()).unwrap();
+    assert!(doc.contains("Edited Before "));
+    assert!(doc.contains(r#"r:embed="rIdImg""#));
+    assert!(doc.contains(UNTOUCHED));
+    assert_eq!(unzipped["word/media/image.png"], png);
+}

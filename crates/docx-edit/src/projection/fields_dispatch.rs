@@ -6,11 +6,11 @@ use docx_parse::inline::{Hyperlink, HyperlinkType, InlineNode};
 use docx_parse::paragraph::Paragraph;
 use yrs::Any;
 
-use super::breaks;
 use super::{
     Attrs, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, runs::AuthoredRuns, story::opaque_type,
 };
+use super::{breaks, drawings, runs};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct Hooks;
@@ -128,20 +128,70 @@ impl ProjectionHooks for Hooks {
 
     fn lower(
         &self,
-        _context: &mut ProjectionContext<'_, '_>,
-        _story: &mut StoryPosition<'_>,
+        context: &mut ProjectionContext<'_, '_>,
+        story: &mut StoryPosition<'_>,
         input: LoweringInput<'_>,
     ) -> Result<Lowered, ProjectionError> {
-        if input.kind == "opaque" && opaque_type(input.payload) == Some("pageBreak") {
-            return Ok(Lowered::Blocks(StoryProjection {
-                blocks: vec![BlockContent::Paragraph(Arc::new(
-                    breaks::page_break_paragraph(),
-                ))],
-                paragraph_session_keys: vec![String::new()],
-                ..StoryProjection::default()
-            }));
+        let paragraph_attrs = story.state.attributes.clone();
+        match input.kind {
+            "opaque" if opaque_type(input.payload) == Some("pageBreak") => {
+                Ok(Lowered::Blocks(StoryProjection {
+                    blocks: vec![BlockContent::Paragraph(Arc::new(
+                        breaks::page_break_paragraph(),
+                    ))],
+                    paragraph_session_keys: vec![String::new()],
+                    ..StoryProjection::default()
+                }))
+            }
+            "image" => Ok(Lowered::Inline(vec![runs::inline(
+                drawings::image_run_from_payload(
+                    context,
+                    input.payload,
+                    &input.segment.attributes,
+                )?,
+            )])),
+            "shape" => Ok(Lowered::Inline(vec![runs::inline(
+                drawings::shape_run_from_payload(
+                    context,
+                    &story.state,
+                    &paragraph_attrs,
+                    input.payload,
+                    &input.segment.attributes,
+                )?,
+            )])),
+            "opaqueDrawing" => Ok(Lowered::Inline(
+                drawings::opaque_drawing_run_from_payload(
+                    context,
+                    &story.state,
+                    &paragraph_attrs,
+                    input.payload,
+                    &input.segment.attributes,
+                )?
+                .map(runs::inline)
+                .into_iter()
+                .collect(),
+            )),
+            "horizontalRule" => Ok(Lowered::Inline(vec![runs::inline(
+                drawings::horizontal_rule_run(
+                    context,
+                    &story.state,
+                    &paragraph_attrs,
+                    input.payload,
+                    &input.segment.attributes,
+                )?,
+            )])),
+            "chart" => Ok(Lowered::Inline(
+                drawings::chart_run_from_payload(
+                    context,
+                    input.payload,
+                    &input.segment.attributes,
+                )?
+                .map(runs::inline)
+                .into_iter()
+                .collect(),
+            )),
+            _ => Ok(Lowered::Deferred),
         }
-        Ok(Lowered::Deferred)
     }
 
     fn wrap(
