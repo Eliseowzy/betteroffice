@@ -125,9 +125,8 @@ describe('Native DOCX projection parity', () => {
       expect(deletion.content).toMatchObject([{ type: 'hyperlink' }]);
       expect(isSessionRevisionInfo(deletion.info)).toBe(true);
       const native = nativeProjection(raw, base.originalBuffer!);
-      expect(native.deferred).toContainEqual({ family: 'fields', kind: 'hyperlink', storyId: 'body', paragraph: 0 });
-      expect(native.deferred).toContainEqual({ family: 'markers', kind: 'del', storyId: 'body', paragraph: 0 });
-      expect(native.sessionRevisionPlaceholders).toEqual([]);
+      expect(native.deferred.filter((entry) => entry.storyId === 'body' && entry.paragraph === 0)).toEqual([]);
+      expect(native.sessionRevisionPlaceholders).toEqual([deletion.info.id]);
       expect(check(session, ts, native, source)).toEqual([]);
     } finally {
       session.destroy();

@@ -53,9 +53,9 @@ const SWEEP: Record<string, string[]> = {
   'bookmarks-fields': [
     'saved',
     'body paragraph # holding unprojected Fields/unsourcedField',
-    'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/bookmarks',
+    'saved',
+    'body paragraph # holding unprojected Fields/unsourcedField',
+    'body paragraph # holding unprojected Fields/unsourcedField',
   ],
   'comments': [
     'comments',
@@ -79,11 +79,11 @@ const SWEEP: Record<string, string[]> = {
     'body paragraph # holding unprojected Fields/spanningField',
   ],
   'hyperlinks': [
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'images': [
     'body paragraph # holding unprojected Fields/image',
@@ -121,11 +121,11 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'page-break-beside-field': [
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'a whole write of word/document.xml',
+    'saved',
+    'a whole write of word/document.xml',
   ],
   'pagination-flags': [
     'saved',

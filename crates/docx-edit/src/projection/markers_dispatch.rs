@@ -1,8 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 
-use docx_parse::paragraph::{Paragraph, TrackedChangeInfo};
+use docx_parse::inline::{
+    BookmarkEnd, BookmarkEndType, BookmarkStart, BookmarkStartType, ContentPosition, InlineNode,
+};
+use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo};
 use yrs::Any;
 
+use super::boundaries::{Boundary, BoundaryKind, insert_boundaries, paragraph_content_length};
 use super::{
     Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, StoryPosition,
 };
@@ -15,6 +19,125 @@ pub(super) const MARKS: &[&str] = &["ins", "del", "rPrChange"];
 #[derive(Default)]
 pub(super) struct StoryData {
     raw_mark_offsets: Vec<usize>,
+}
+
+impl StoryData {
+    pub(super) fn has_raw_marks_in_range(&self, start: usize, end: usize) -> bool {
+        self.raw_mark_offsets[self
+            .raw_mark_offsets
+            .partition_point(|offset| *offset < start)..]
+            .first()
+            .is_some_and(|offset| *offset <= end)
+    }
+}
+
+struct BookmarkMeta {
+    name: Option<String>,
+    col_first: Option<f64>,
+    col_last: Option<f64>,
+    raw_offset: f64,
+}
+
+fn bookmark_boundaries(
+    props: Option<&ParagraphProperties>,
+    content: &[ParagraphContent],
+) -> Vec<Boundary<BookmarkMeta>> {
+    let Some(Any::Array(entries)) = props.and_then(|props| props.values.get("bookmarks")) else {
+        return Vec::new();
+    };
+    let content_len: usize = content.iter().map(paragraph_content_length).sum();
+    let mut result = Vec::new();
+    for raw in entries.iter() {
+        let Any::Map(bookmark) = raw else { continue };
+        let Some(id) = bookmark.get("id").and_then(crate::bridge::any_number) else {
+            continue;
+        };
+        let raw_offset = bookmark
+            .get("offset")
+            .and_then(crate::bridge::any_number)
+            .unwrap_or(0.0);
+        let offset = if raw_offset >= 0.0 {
+            raw_offset as usize
+        } else {
+            0
+        };
+        let name = match bookmark.get("name") {
+            Some(Any::String(name)) => Some(name.to_string()),
+            _ => None,
+        };
+        let col_first = bookmark.get("colFirst").and_then(crate::bridge::any_number);
+        let col_last = bookmark.get("colLast").and_then(crate::bridge::any_number);
+        match bookmark.get("kind") {
+            Some(Any::String(kind)) if kind.as_ref() == "start" => result.push(Boundary {
+                id,
+                kind: BoundaryKind::Start,
+                offset,
+                data: BookmarkMeta {
+                    name,
+                    col_first,
+                    col_last,
+                    raw_offset,
+                },
+            }),
+            Some(Any::String(kind)) if kind.as_ref() == "end" => result.push(Boundary {
+                id,
+                kind: BoundaryKind::End,
+                offset,
+                data: BookmarkMeta {
+                    name,
+                    col_first,
+                    col_last,
+                    raw_offset,
+                },
+            }),
+            _ => {
+                result.push(Boundary {
+                    id,
+                    kind: BoundaryKind::Start,
+                    offset: 0,
+                    data: BookmarkMeta {
+                        name: name.clone(),
+                        col_first,
+                        col_last,
+                        raw_offset: 0.0,
+                    },
+                });
+                result.push(Boundary {
+                    id,
+                    kind: BoundaryKind::End,
+                    offset: content_len,
+                    data: BookmarkMeta {
+                        name,
+                        col_first,
+                        col_last,
+                        raw_offset: content_len as f64,
+                    },
+                });
+            }
+        }
+    }
+    result
+}
+
+fn make_bookmark_marker(boundary: &Boundary<BookmarkMeta>) -> ParagraphContent {
+    let position = Some(ContentPosition {
+        offset: Some(boundary.data.raw_offset),
+    });
+    match boundary.kind {
+        BoundaryKind::Start => ParagraphContent::Inline(InlineNode::BookmarkStart(BookmarkStart {
+            node_type: BookmarkStartType::BookmarkStart,
+            id: boundary.id,
+            name: boundary.data.name.clone().unwrap_or_default(),
+            col_first: boundary.data.col_first,
+            col_last: boundary.data.col_last,
+            position,
+        })),
+        BoundaryKind::End => ParagraphContent::Inline(InlineNode::BookmarkEnd(BookmarkEnd {
+            node_type: BookmarkEndType::BookmarkEnd,
+            id: boundary.id,
+            position,
+        })),
+    }
 }
 
 impl ProjectionHooks for Hooks {
@@ -116,14 +239,13 @@ impl ProjectionHooks for Hooks {
             story.defer_here(self.family(), "pPrChange");
             paragraph.property_changes = source.and_then(|source| source.property_changes.clone());
         }
-        if live("bookmarks") {
-            story
-                .result
-                .defer(self.family(), "bookmarks", story.id, index);
-        } else {
-            paragraph
-                .content
-                .retain(|entry| !matches!(entry.node_type(), "bookmarkStart" | "bookmarkEnd"));
+        paragraph
+            .content
+            .retain(|entry| !matches!(entry.node_type(), "bookmarkStart" | "bookmarkEnd"));
+        let bookmarks = bookmark_boundaries(props, &paragraph.content);
+        if !bookmarks.is_empty() {
+            let content = std::mem::take(&mut paragraph.content);
+            paragraph.content = insert_boundaries(content, bookmarks, make_bookmark_marker);
         }
         if story.state.markers.raw_mark_offsets[story
             .state

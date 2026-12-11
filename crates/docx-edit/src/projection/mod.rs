@@ -13,6 +13,8 @@ use crate::save::revision_ids::SaveRevisionIds;
 use crate::seed::{RunInheritance, SourceMetadata};
 use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
+mod boundaries;
+mod breaks;
 mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;

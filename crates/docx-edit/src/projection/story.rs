@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
+use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, RunType, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
@@ -11,6 +11,7 @@ use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
 
+use super::breaks::{self, BlockBreakKind, LiveParagraphBreaks};
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, StoryState, attr_string, embed_hook,
@@ -18,9 +19,9 @@ use super::{
 };
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
-struct PlacedSegment {
+pub(super) struct PlacedSegment {
     offset: usize,
-    segment: StorySegment,
+    pub(super) segment: StorySegment,
     projected: Option<Vec<ParagraphContent>>,
 }
 
@@ -57,9 +58,11 @@ pub(super) fn project(
     for hook in HOOKS {
         hook.setup_story(context, &mut story, &segments)?;
     }
-    let relocated_breaks = relocated_breaks(context, id, &segments);
+    let trailing_by_paragraph = trailing_breaks_by_paragraph(&segments);
     let segments = tabs_as_embeds(segments);
     let mut items = Vec::new();
+    let mut witnesses: Vec<BlockBreakKind> = Vec::new();
+    let mut breaks: Vec<BlockBreakKind> = Vec::new();
     let mut raw_blocks = RawBlocks::new(&context.source.blocks);
     let mut deferred_stories = BTreeSet::from([id.to_owned()]);
     for segment in segments {
@@ -72,6 +75,7 @@ pub(super) fn project(
                     segment,
                     projected: None,
                 });
+                witnesses.clear();
             }
             SegmentContent::Pilcrow(properties) => {
                 let saved = saved_ids
@@ -82,14 +86,53 @@ pub(super) fn project(
                 if let Some(source) = &source {
                     raw_blocks.before_paragraph(source, &mut story);
                 }
-                finish_paragraph(
+                let live_trailing = trailing_by_paragraph
+                    .get(&properties.para_id)
+                    .map_or(&[][..], Vec::as_slice);
+                let live_breaks = LiveParagraphBreaks {
+                    leading: &breaks,
+                    trailing: live_trailing,
+                    leading_page: matches!(
+                        properties.values.get("pageBreakBeforeRun"),
+                        Some(Any::Bool(true))
+                    ),
+                };
+                let mut paragraph = finish_paragraph(
                     context,
                     &mut story,
                     &items,
                     Some(properties),
                     saved,
                     source.as_deref(),
-                )?;
+                    &live_breaks,
+                )?
+                .expect("pilcrow always finishes a paragraph");
+                let trailing = breaks::trailing_block_breaks(&paragraph.content);
+                let leading = breaks::leading_block_breaks(&paragraph);
+                let consumed = if leading.len() <= breaks.len()
+                    && leading.iter().zip(&breaks).all(|(a, b)| a == b)
+                {
+                    leading.len()
+                } else {
+                    0
+                };
+                let pending = &breaks[consumed..];
+                if !pending.is_empty() {
+                    let mut content: Vec<_> =
+                        pending.iter().copied().map(breaks::break_run).collect();
+                    content.append(&mut paragraph.content);
+                    paragraph.content = content;
+                }
+                story
+                    .result
+                    .paragraph_session_keys
+                    .push(properties.para_id.clone());
+                story
+                    .result
+                    .blocks
+                    .push(BlockContent::Paragraph(Arc::new(paragraph)));
+                witnesses = trailing;
+                breaks.clear();
                 items.clear();
                 story.state.paragraph_index += 1;
                 story.state.offset += 1;
@@ -145,30 +188,70 @@ pub(super) fn project(
                     }
                     Lowered::Deferred => {}
                 }
+                witnesses.clear();
                 story.state.offset += 1;
             }
             SegmentContent::OtherEmbed { kind, .. } => {
                 let offset = story.state.offset;
                 story.state.offset += 1;
-                if matches!(kind.as_str(), "pageBreak" | "columnBreak")
-                    && let Ok(offset) = u32::try_from(offset)
-                    && let Some(&owner) = relocated_breaks.get(&offset)
-                {
-                    story
-                        .result
-                        .defer(ProjectionFamily::Fields, kind, id, Some(owner));
-                    continue;
-                }
+                let break_kind = breaks::block_break_kind(kind);
                 items.push(PlacedSegment {
                     offset,
                     segment,
                     projected: None,
                 });
+                match break_kind {
+                    None => witnesses.clear(),
+                    Some(kind) => {
+                        if let Some(position) = witnesses.iter().position(|w| *w == kind) {
+                            witnesses.remove(position);
+                        } else {
+                            breaks.push(kind);
+                        }
+                    }
+                }
             }
         }
     }
     if !items.is_empty() {
-        finish_paragraph(context, &mut story, &items, None, None, None)?;
+        let empty_breaks = LiveParagraphBreaks {
+            leading: &[],
+            trailing: &[],
+            leading_page: false,
+        };
+        if let Some(mut paragraph) =
+            finish_paragraph(context, &mut story, &items, None, None, None, &empty_breaks)?
+        {
+            if !breaks.is_empty() {
+                let mut content: Vec<_> = breaks.drain(..).map(breaks::break_run).collect();
+                content.append(&mut paragraph.content);
+                paragraph.content = content;
+            }
+            story.result.paragraph_session_keys.push(String::new());
+            story
+                .result
+                .blocks
+                .push(BlockContent::Paragraph(Arc::new(paragraph)));
+        }
+    }
+    if !breaks.is_empty() {
+        let pending: Vec<_> = breaks.into_iter().map(breaks::break_run).collect();
+        if let Some(BlockContent::Paragraph(previous)) = story
+            .result
+            .blocks
+            .iter_mut()
+            .rev()
+            .find(|block| matches!(block, BlockContent::Paragraph(_)))
+        {
+            Arc::make_mut(previous).content.extend(pending);
+        } else {
+            let paragraph = paragraph::new(None, None, None, pending);
+            story.result.paragraph_session_keys.push(String::new());
+            story
+                .result
+                .blocks
+                .push(BlockContent::Paragraph(Arc::new(paragraph)));
+        }
     }
     raw_blocks.finish(&mut story);
     for hook in HOOKS {
@@ -177,42 +260,32 @@ pub(super) fn project(
     Ok(story.result)
 }
 
-fn relocated_breaks(
-    context: &ProjectionContext<'_, '_>,
-    id: &str,
-    segments: &[StorySegment],
-) -> HashMap<u32, usize> {
-    let Some(metadata) = context.source_metadata else {
-        return HashMap::new();
-    };
-    let provenance = &metadata.read().provenance;
-    let Some((_, relocated)) = provenance.by_story.get(id) else {
-        return HashMap::new();
-    };
-    if relocated.is_empty() {
-        return HashMap::new();
+fn trailing_breaks_by_paragraph(segments: &[StorySegment]) -> HashMap<String, Vec<BlockBreakKind>> {
+    let mut trailing: HashMap<String, Vec<BlockBreakKind>> = HashMap::new();
+    let mut closing: Option<String> = None;
+    for segment in segments {
+        match &segment.content {
+            SegmentContent::Pilcrow(properties) => {
+                closing = Some(properties.para_id.clone());
+                trailing.insert(properties.para_id.clone(), Vec::new());
+            }
+            SegmentContent::OtherEmbed { kind, .. } => {
+                if let (Some(break_kind), Some(para_id)) =
+                    (breaks::block_break_kind(kind), closing.as_deref())
+                {
+                    if let Some(list) = trailing.get_mut(para_id) {
+                        list.push(break_kind);
+                    }
+                } else {
+                    closing = None;
+                }
+            }
+            SegmentContent::Text(_) => {
+                closing = None;
+            }
+        }
     }
-    let paragraphs: HashMap<_, _> = segments
-        .iter()
-        .filter_map(|segment| match &segment.content {
-            SegmentContent::Pilcrow(properties) => Some(properties.para_id.as_str()),
-            _ => None,
-        })
-        .enumerate()
-        .map(|(index, key)| (key, index))
-        .collect();
-    let mut resolved = HashMap::new();
-    relocated
-        .iter()
-        .filter_map(|&index| {
-            let relocated = &provenance.relocated[index];
-            let paragraph = *paragraphs.get(relocated.para_id.as_str())?;
-            Some((
-                relocated.pin.resolve(context.txn, &mut resolved)?,
-                paragraph,
-            ))
-        })
-        .collect()
+    trailing
 }
 
 fn tabs_as_embeds(segments: Vec<StorySegment>) -> Vec<StorySegment> {
@@ -385,19 +458,37 @@ fn finish_paragraph(
     properties: Option<&ParagraphProperties>,
     saved_id: Option<String>,
     source: Option<&Paragraph>,
-) -> Result<(), ProjectionError> {
+    live_breaks: &LiveParagraphBreaks<'_>,
+) -> Result<Option<Paragraph>, ProjectionError> {
     let empty = Attrs::new();
     let attrs = properties.map_or(&empty, |properties| &properties.values);
     story.state.attributes.clone_from(attrs);
-    let first_deferral = story.result.deferred.len();
     let source_key = properties.map(|properties| properties.para_id.as_str());
-    let mut content = lower_items(context, story, attrs, items, source, source_key)?;
+    let mut content = lower_items(
+        context,
+        story,
+        attrs,
+        items,
+        source,
+        source_key,
+        live_breaks,
+    )?;
     if properties.is_none() && content.is_empty() {
-        for deferral in &mut story.result.deferred[first_deferral..] {
-            deferral.paragraph = matches!(deferral.kind.as_str(), "pageBreak" | "columnBreak")
-                .then(|| story.state.paragraph_index.saturating_sub(1));
-        }
-        return Ok(());
+        return Ok(None);
+    }
+    let holds_kept_element = story
+        .state
+        .markers
+        .has_raw_marks_in_range(story.state.paragraph_start, story.state.offset)
+        || items.iter().any(|item| {
+            matches!(
+                &item.segment.content,
+                SegmentContent::OtherEmbed { kind, .. } if kind == "rawInline"
+            )
+        })
+        || source.is_some_and(|source| breaks::holds_kept_word_inline(&source.content));
+    if holds_kept_element {
+        content = breaks::with_live_leading_page(content, live_breaks);
     }
     if let Some(source) = source {
         carry_side_markers(story, &mut content, &source.content);
@@ -423,15 +514,7 @@ fn finish_paragraph(
     for hook in HOOKS {
         hook.finish_paragraph(context, story, properties, source, &mut paragraph)?;
     }
-    story
-        .result
-        .paragraph_session_keys
-        .push(properties.map_or_else(String::new, |props| props.para_id.clone()));
-    story
-        .result
-        .blocks
-        .push(BlockContent::Paragraph(Arc::new(paragraph)));
-    Ok(())
+    Ok(Some(paragraph))
 }
 
 fn lower_items(
@@ -441,9 +524,18 @@ fn lower_items(
     items: &[PlacedSegment],
     source: Option<&Paragraph>,
     source_key: Option<&str>,
+    live_breaks: &LiveParagraphBreaks<'_>,
 ) -> Result<Vec<ParagraphContent>, ProjectionError> {
     let authored = runs::AuthoredRuns::new(source, attrs)?;
     fields_dispatch::defer_boundary_content(story, attrs, &authored);
+    let recorded_breaks = || {
+        let base = if !authored.boundaries().is_empty() {
+            authored.boundaries().to_vec()
+        } else {
+            breaks::source_break_boundaries(source)
+        };
+        breaks::live_run_boundaries(&base, live_breaks)
+    };
     let plain = |item: &PlacedSegment| {
         item.projected.is_none()
             && matches!(item.segment.content, SegmentContent::Text(_))
@@ -453,7 +545,20 @@ fn lower_items(
                 .any(|kind| has_mark(&item.segment, kind))
     };
     if items.iter().all(plain) {
-        return runs::lower_plain(context, story, attrs, &text_items(items), &authored, None);
+        let (content, restored) = runs::lower_plain(
+            context,
+            story,
+            attrs,
+            &text_items(items),
+            &authored,
+            None,
+            Some(live_breaks),
+        )?;
+        return Ok(if restored {
+            content
+        } else {
+            breaks::restore_recorded_breaks(content, items, &recorded_breaks(), live_breaks)
+        });
     }
 
     let mut offsets = Vec::with_capacity(items.len() + 1);
@@ -463,8 +568,6 @@ fn lower_items(
         match &item.segment.content {
             SegmentContent::Text(text) => live.extend(text.chars()),
             SegmentContent::OtherEmbed { kind, .. } if kind == "tab" => live.push('\t'),
-            SegmentContent::OtherEmbed { kind, .. }
-                if matches!(kind.as_str(), "pageBreak" | "columnBreak") => {}
             SegmentContent::OtherEmbed { .. } => live.push('\u{fffc}'),
             SegmentContent::Pilcrow(_) => unreachable!("pilcrows close segments"),
         }
@@ -474,6 +577,7 @@ fn lower_items(
     let live_range = |start: usize, end: usize| offsets[start]..offsets[end];
     let mut fallback = SourceInlines::new(source);
     let mut content = Vec::new();
+    let mut open_hyperlink = false;
     let paragraph_end = story.state.offset;
     let mut index = 0;
     while index < items.len() {
@@ -481,27 +585,117 @@ fn lower_items(
         let item = &placed.segment;
         story.state.offset = placed.offset;
         if let Some(projected) = &placed.projected {
+            open_hyperlink = false;
             content.extend_from_slice(projected);
             index += 1;
             continue;
         }
         if plain(placed) {
+            open_hyperlink = false;
             let end = items[index..]
                 .iter()
                 .position(|item| !plain(item))
                 .map_or(items.len(), |count| index + count);
             let text = text_items(&items[index..end]);
-            content.extend(runs::lower_plain(
+            let (runs, _) = runs::lower_plain(
                 context,
                 story,
                 attrs,
                 &text,
                 &authored,
                 Some(mapped.slice(live_range(index, end))),
-            )?);
+                None,
+            )?;
+            content.extend(runs);
             index = end;
             continue;
         }
+        if let SegmentContent::OtherEmbed { kind, .. } = &item.content
+            && breaks::block_break_kind(kind).is_some()
+            && !has_mark(item, "ins")
+            && !has_mark(item, "del")
+            && !has_mark(item, "hyperlink")
+            && !has_mark(item, "fieldResult")
+            && !has_mark(item, "rPrChange")
+        {
+            open_hyperlink = false;
+            index += 1;
+            continue;
+        }
+        let untracked_hyperlink = fields_dispatch::hyperlink_key(&item.attributes).filter(|_| {
+            !has_mark(item, "ins")
+                && !has_mark(item, "del")
+                && !has_mark(item, "rPrChange")
+                && !has_mark(item, "fieldResult")
+        });
+        if let Some(link_key) = untracked_hyperlink {
+            let children: Option<Vec<InlineNode>> = match &item.content {
+                SegmentContent::Text(text) => {
+                    let mark = runs::attributes(&item.attributes)?;
+                    let mut slices = mapped.slice(live_range(index, index + 1));
+                    if slices.is_empty() {
+                        slices.push((text.clone(), None));
+                    }
+                    Some(
+                        slices
+                            .into_iter()
+                            .map(|(text, source)| {
+                                runs::make_run(context, &story.state, attrs, &text, &mark, source)
+                                    .map(InlineNode::Run)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                }
+                SegmentContent::OtherEmbed { kind, .. } if kind == "tab" => {
+                    Some(vec![InlineNode::Run(Run {
+                        node_type: RunType::Run,
+                        formatting: None,
+                        property_changes: None,
+                        content: vec![RunContent::Tab],
+                        direction_scopes: Vec::new(),
+                    })])
+                }
+                SegmentContent::OtherEmbed { kind, .. } if kind == "break" => {
+                    Some(vec![InlineNode::Run(Run {
+                        node_type: RunType::Run,
+                        formatting: None,
+                        property_changes: None,
+                        content: vec![RunContent::Break {
+                            break_type: None,
+                            clear: None,
+                        }],
+                        direction_scopes: Vec::new(),
+                    })])
+                }
+                _ => None,
+            };
+            if let Some(children) = children {
+                let link_history = fields_dispatch::hyperlink_history(&item.attributes);
+                let reuse = open_hyperlink
+                    && matches!(
+                        content.last(),
+                        Some(ParagraphContent::Inline(InlineNode::Hyperlink(prev)))
+                            if fields_dispatch::current_hyperlink_key(prev) == link_key.as_str()
+                                && prev.history == link_history
+                    );
+                if !reuse && let Some(link) = fields_dispatch::create_hyperlink(&item.attributes) {
+                    content.push(ParagraphContent::Inline(InlineNode::Hyperlink(Box::new(
+                        link,
+                    ))));
+                }
+                if let Some(ParagraphContent::Inline(InlineNode::Hyperlink(link))) =
+                    content.last_mut()
+                {
+                    for child in children {
+                        fields_dispatch::add_to_hyperlink(link, child);
+                    }
+                    open_hyperlink = true;
+                }
+                index += 1;
+                continue;
+            }
+        }
+        open_hyperlink = false;
         let mut lowered = match &item.content {
             SegmentContent::Text(text) => {
                 let mark = runs::attributes(&item.attributes)?;
@@ -524,13 +718,22 @@ fn lower_items(
                             None,
                         ));
                     }
-                    let runs = slices
+                    let link_template = fields_dispatch::create_hyperlink(&item.attributes);
+                    let nodes = slices
                         .into_iter()
                         .map(|(text, source)| {
-                            runs::make_run(context, &story.state, attrs, &text, &mark, source)
-                                .map(InlineNode::Run)
+                            let run =
+                                runs::make_run(context, &story.state, attrs, &text, &mark, source)?;
+                            Ok(match &link_template {
+                                Some(template) => {
+                                    let mut link = template.clone();
+                                    link.children.push(InlineNode::Run(run));
+                                    InlineNode::Hyperlink(Box::new(link))
+                                }
+                                None => InlineNode::Run(run),
+                            })
                         })
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<Vec<_>, ProjectionError>>()?;
                     match content.last_mut() {
                         Some(ParagraphContent::Tracked(previous))
                             if previous.node_type == node_type
@@ -539,12 +742,12 @@ fn lower_items(
                                 && previous.info.author == info.author
                                 && previous.info.date == info.date =>
                         {
-                            previous.content.extend(runs);
+                            previous.content.extend(nodes);
                         }
                         _ => content.push(ParagraphContent::Tracked(TrackedInline {
                             node_type: node_type.to_owned(),
                             info,
-                            content: runs,
+                            content: nodes,
                         })),
                     }
                     index = end;
@@ -676,7 +879,12 @@ fn lower_items(
         index += 1;
     }
     story.state.offset = paragraph_end;
-    Ok(content)
+    Ok(breaks::restore_recorded_breaks(
+        content,
+        items,
+        &recorded_breaks(),
+        live_breaks,
+    ))
 }
 
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
@@ -686,9 +894,8 @@ fn tracked_mark(
     story: &mut StoryPosition<'_>,
     item: &StorySegment,
 ) -> Option<(&'static str, TrackedChangeInfo)> {
-    let other = fields_dispatch::MARKS
+    let other = ["fieldResult", "rPrChange"]
         .iter()
-        .chain(&["rPrChange"])
         .any(|kind| has_mark(item, kind));
     let (key, kind) = match (has_mark(item, "ins"), has_mark(item, "del")) {
         _ if other => return None,
@@ -1189,6 +1396,9 @@ fn carry_side_markers(
         let mut projected = std::mem::take(content).into_iter();
         content.extend(source.iter().filter_map(|inline| {
             if let Some(kind) = side_marker_kind(inline) {
+                if kind == "bookmarks" {
+                    return None;
+                }
                 (!projected.as_slice().contains(inline)).then(|| {
                     story.defer_here(ProjectionFamily::Markers, kind);
                     inline.clone()

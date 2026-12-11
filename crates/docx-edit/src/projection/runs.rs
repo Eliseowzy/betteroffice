@@ -7,6 +7,7 @@ use docx_parse::theme::{Theme, resolve_theme_font_ref};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::breaks::{self, LiveParagraphBreaks, RecordedBreak};
 use super::paragraph::{good, same_option, set};
 use super::{
     Attrs, ProjectionContext, ProjectionError, ProjectionFamily, StoryPosition, StoryState, decode,
@@ -58,15 +59,17 @@ const BOOLEAN_MARKS: &[&str] = &[
 type Properties = Map<String, Value>;
 pub(super) type SourceRun<'a> = (String, Option<&'a TextFormatting>);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OriginalBoundary {
-    text: String,
-    marks_key: Option<String>,
-    formatting: Option<TextFormatting>,
-    breaks: Option<Vec<Value>>,
-    note_marks: Option<Vec<Value>>,
-    property_changes: Option<Vec<docx_parse::inline::RunPropertyChange>>,
+pub(super) struct OriginalBoundary {
+    pub(super) text: String,
+    pub(super) marks_key: Option<String>,
+    pub(super) formatting: Option<TextFormatting>,
+    pub(super) breaks: Option<Vec<RecordedBreak>>,
+    pub(super) note_marks: Option<Vec<Value>>,
+    pub(super) property_changes: Option<Vec<docx_parse::inline::RunPropertyChange>>,
+    pub(super) inline: Option<bool>,
+    pub(super) formats_run: Option<bool>,
 }
 
 pub(super) struct AuthoredRuns<'a> {
@@ -129,6 +132,10 @@ impl<'a> AuthoredRuns<'a> {
         })
     }
 
+    pub(super) fn boundaries(&self) -> &[OriginalBoundary] {
+        &self.boundaries
+    }
+
     fn sources(&self, live: impl FnOnce() -> String) -> Vec<SourceRun<'_>> {
         if let Some(source) = self.source {
             source_runs(source)
@@ -150,7 +157,8 @@ pub(super) fn lower_plain<'a>(
     items: &[(&str, &Attrs)],
     authored: &'a AuthoredRuns<'_>,
     mapped_sources: Option<Vec<SourceRun<'a>>>,
-) -> Result<Vec<ParagraphContent>, ProjectionError> {
+    live_breaks: Option<&LiveParagraphBreaks<'_>>,
+) -> Result<(Vec<ParagraphContent>, bool), ProjectionError> {
     let live: String = items.iter().map(|(text, _)| *text).collect();
     let restore_boundaries = mapped_sources.is_none();
     let sources = mapped_sources.unwrap_or_else(|| authored.sources(|| live.clone()));
@@ -166,9 +174,10 @@ pub(super) fn lower_plain<'a>(
             &live,
             items,
             &live_attrs,
+            live_breaks,
         )?
     {
-        return Ok(content);
+        return Ok((content, true));
     }
 
     let source_text: String = sources.iter().map(|(text, _)| text.as_str()).collect();
@@ -262,7 +271,7 @@ pub(super) fn lower_plain<'a>(
     if let Some((run, _, _)) = current {
         projected.push(inline(run));
     }
-    Ok(projected)
+    Ok((projected, false))
 }
 
 pub(super) fn make_run(
@@ -882,35 +891,41 @@ fn restore(
     text: &str,
     items: &[(&str, &Attrs)],
     attrs: &[Properties],
+    live_breaks: Option<&LiveParagraphBreaks<'_>>,
 ) -> Result<Option<Vec<ParagraphContent>>, ProjectionError> {
-    if boundaries.is_empty()
-        || boundaries.iter().any(|boundary| {
-            boundary
-                .breaks
-                .as_ref()
-                .is_some_and(|breaks| !breaks.is_empty())
-                || boundary
-                    .note_marks
-                    .as_ref()
-                    .is_some_and(|marks| !marks.is_empty())
-        })
-        || text
-            != boundaries
-                .iter()
-                .map(|boundary| boundary.text.as_str())
-                .collect::<String>()
+    if boundaries.is_empty() {
+        return Ok(None);
+    }
+    let recorded_owned;
+    let recorded: &[OriginalBoundary] = match live_breaks {
+        Some(live) => {
+            recorded_owned = breaks::live_run_boundaries(boundaries, live);
+            &recorded_owned
+        }
+        None => boundaries,
+    };
+    if recorded.iter().any(|boundary| {
+        boundary
+            .note_marks
+            .as_ref()
+            .is_some_and(|marks| !marks.is_empty())
+    }) || text
+        != recorded
+            .iter()
+            .map(|boundary| boundary.text.as_str())
+            .collect::<String>()
     {
         return Ok(None);
     }
-    let source_matches = sources.len() == boundaries.len()
+    let source_matches = sources.len() == recorded.len()
         && sources
             .iter()
-            .zip(boundaries)
+            .zip(recorded)
             .all(|((text, _), boundary)| text == &boundary.text);
     let mut current = items.iter().zip(attrs).peekable();
     let mut consumed = 0;
-    let mut result = Vec::with_capacity(boundaries.len());
-    for (index, boundary) in boundaries.iter().enumerate() {
+    let mut result = Vec::with_capacity(recorded.len());
+    for (index, boundary) in recorded.iter().enumerate() {
         let expected = marks_key(boundary.marks_key.as_deref())?;
         let mut remaining = boundary.text.encode_utf16().count();
         while remaining != 0 {
@@ -940,10 +955,14 @@ fn restore(
             formatting.font_family = source.and_then(|source| source.font_family.clone());
             formatting.language = source.and_then(|source| source.language.clone());
         }
-        let content = run_content(&boundary.text, &direct(&expected));
-        if !content.iter().all(is_plain) {
+        let expected_direct = direct(&expected);
+        if !run_content(&boundary.text, &expected_direct)
+            .iter()
+            .all(is_plain)
+        {
             return Ok(None);
         }
+        let content = breaks::boundary_content(boundary, &expected_direct);
         result.push(inline(Run {
             node_type: RunType::Run,
             formatting: (formatting != TextFormatting::default()).then_some(formatting),
@@ -955,7 +974,12 @@ fn restore(
     if current.next().is_some() {
         return Ok(None);
     }
-    for boundary in boundaries {
+    if let Some(live) = live_breaks
+        && !breaks::paragraph_breaks_are_live(&result, live)
+    {
+        return Ok(None);
+    }
+    for boundary in recorded {
         if boundary.property_changes.is_some() {
             story.defer_here(ProjectionFamily::Markers, "rPrChange");
         }
@@ -1215,7 +1239,7 @@ fn edit_midpoint(
     None
 }
 
-fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
+pub(super) fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
     let fonts: Vec<_> = ["ascii", "hAnsi", "eastAsia", "cs"]
         .into_iter()
         .filter_map(|slot| {
@@ -1310,6 +1334,8 @@ mod tests {
             breaks: None,
             note_marks: None,
             property_changes: None,
+            inline: None,
+            formats_run: None,
         };
         let attrs = json!({"underline":{"style":"single","color":{"rgb":"FF0000"}}});
         assert!(
@@ -1320,6 +1346,7 @@ mod tests {
                 "A",
                 &[("A", &Attrs::new())],
                 &[attrs.as_object().unwrap().clone()],
+                None,
             )
             .unwrap()
             .is_some()
