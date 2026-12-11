@@ -547,6 +547,7 @@ impl EditingDoc {
             &body_part,
             retain_plain_text_edits,
             self.section_margins_json() != "{}"
+                || self.part_metadata_json() != "{}"
                 || comments.changed
                 || self.style_languages_json() != "{}"
                 || !self.created_list_definitions().is_empty(),
@@ -592,6 +593,7 @@ impl EditingDoc {
             determinism,
             save_options(options),
             plan,
+            comments.changed,
             comments.removed_comment_ids,
         )?;
         Ok(Some(PreparedSave {
@@ -787,7 +789,10 @@ impl EditingDoc {
         if selective && self.section_margins_json() != "{}" {
             return Err(Unsupported::Sections);
         }
-        if self.part_metadata_json() != "{}" || self.document_properties_json() != "{}" {
+        if self.document_properties_json() != "{}"
+            || (selective && self.part_metadata_json() != "{}")
+            || (!selective && has_non_section_part_metadata(&self.part_metadata_json()))
+        {
             return Err(Unsupported::PackageMetadata);
         }
         if selective && self.style_languages_json() != "{}" {
@@ -1416,6 +1421,7 @@ fn save_request(
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
     plan: ParagraphSavePlan,
+    comments_changed: bool,
     removed_comment_ids: Vec<String>,
 ) -> Result<(S13SaveRequest, bool), SessionSaveError> {
     let mut package = document.package;
@@ -1461,8 +1467,8 @@ fn save_request(
 
     let output_body = body_from_wire(wire.clone());
     let live_sections = doc.list_sections().unwrap_or_default();
-    let metadata_unchanged =
-        doc.part_metadata_json() == "{}" && doc.document_properties_json() == "{}";
+    let metadata_unchanged = !has_non_section_part_metadata(&doc.part_metadata_json())
+        && doc.document_properties_json() == "{}";
     let section_plan = crate::save::sections::section_save_plan(
         crate::save::sections::SectionPlanInput {
             source: Some(source_body),
@@ -1477,7 +1483,13 @@ fn save_request(
     )
     .map_err(|error| SessionSaveError::Write(error.0.to_owned()))?;
     let section_plan_present = section_plan.is_some();
-    let paragraph_ids = s13_paragraph_ids(plan, body_part, section_plan, removed_comment_ids);
+    let paragraph_ids = s13_paragraph_ids(
+        plan,
+        body_part,
+        section_plan,
+        comments_changed,
+        removed_comment_ids,
+    );
 
     let mut request = package_request(package, determinism, options);
     request.paragraph_ids = Some(paragraph_ids);
@@ -1488,8 +1500,10 @@ fn s13_paragraph_ids(
     plan: ParagraphSavePlan,
     body_part: &str,
     section_plan: Option<crate::save::sections::SectionPlan>,
+    comments_changed: bool,
     removed_comment_ids: Vec<String>,
 ) -> S13ParagraphIds {
+    const COMMENTS_PART: &str = "word/comments.xml";
     let section_edits = section_plan.as_ref().and_then(|sp| sp.plan.clone());
     let model_body = section_plan.is_some() && section_edits.is_none();
     let edits_sha = section_edits.as_ref().map(|e| e.sha256.as_str());
@@ -1505,7 +1519,10 @@ fn s13_paragraph_ids(
 
     let spliced_parts = all_spliced
         .into_iter()
-        .filter(|part| !(model_body && part.part == body_part))
+        .filter(|part| {
+            !(model_body && part.part == body_part)
+                && !(comments_changed && part.part == COMMENTS_PART)
+        })
         .map(|part| {
             let filter_section_only = section_edits.is_some() && part.part == body_part;
             let section_only: BTreeSet<u32> = if filter_section_only {
@@ -1558,14 +1575,20 @@ fn s13_paragraph_ids(
     let patched_parts = plan
         .patched_parts
         .into_iter()
-        .filter(|(part, _)| section_plan.is_none() || part != body_part)
+        .filter(|(part, _)| {
+            (section_plan.is_none() || part != body_part)
+                && !(comments_changed && part == COMMENTS_PART)
+        })
         .map(|(part, para_ids)| S13PatchedPart { part, para_ids })
         .collect();
 
     let whole_parts = plan
         .whole_parts
         .into_iter()
-        .filter(|part| !(part.part == body_part && (model_body || section_edits.is_some())))
+        .filter(|part| {
+            !(part.part == body_part && (model_body || section_edits.is_some()))
+                && !(comments_changed && part.part == COMMENTS_PART)
+        })
         .map(|part| S13WholePart {
             part: part.part,
             sha256: part.sha256,
@@ -1579,6 +1602,7 @@ fn s13_paragraph_ids(
         assignments: plan
             .assignments
             .into_iter()
+            .filter(|(part, _, _)| !(comments_changed && part == COMMENTS_PART))
             .map(|(part, ordinal, para_id)| S13ParagraphId {
                 part,
                 ordinal,
@@ -1789,7 +1813,7 @@ fn saved_comments(
         .map_err(|error| SessionSaveError::Write(error.to_string()))?;
 
     let mut used_ids: BTreeSet<i64> = source.iter().map(|c| c.id as i64).collect();
-    let mut next_id = used_ids.iter().copied().max().map_or(0, |m| m + 1);
+    let mut next_id = used_ids.iter().copied().max().unwrap_or(0).max(0) + 1;
     let mut assigned: BTreeMap<String, f64> = BTreeMap::new();
     for entry in &listed {
         let numeric = entry
@@ -1987,5 +2011,25 @@ fn saved_comments(
         session_ids,
         removed_comment_ids,
         changed,
+    })
+}
+
+fn has_non_section_part_metadata(json: &str) -> bool {
+    if json == "{}" {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(json)
+    else {
+        return true;
+    };
+    root.iter().any(|(key, value)| {
+        if key != "body" {
+            return true;
+        }
+        let Some(obj) = value.as_object() else {
+            return true;
+        };
+        obj.keys()
+            .any(|k| !matches!(k.as_str(), "finalSectionProperties" | "sections"))
     })
 }

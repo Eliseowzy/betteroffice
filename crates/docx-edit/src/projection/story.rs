@@ -20,6 +20,7 @@ use super::{
 use super::{drawings, fields, sdt};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
+#[derive(Clone)]
 pub(super) struct PlacedSegment {
     offset: usize,
     pub(super) segment: StorySegment,
@@ -477,6 +478,8 @@ fn finish_paragraph(
     let attrs = properties.map_or(&empty, |properties| &properties.values);
     story.state.attributes.clone_from(attrs);
     let source_key = properties.map(|properties| properties.para_id.as_str());
+    let items_cow = filter_projected_field_results(items);
+    let items = items_cow.as_ref();
     let mut content = lower_items(
         context,
         story,
@@ -1623,4 +1626,49 @@ pub(super) fn clamp_sections(body: &mut S9DocumentBodyWire) {
         section.content_end = end;
         start = end;
     }
+}
+
+fn any_i64(value: &Any) -> Option<i64> {
+    match value {
+        Any::BigInt(n) => Some(*n),
+        Any::Number(n) if n.is_finite() && n.fract() == 0.0 => Some(*n as i64),
+        _ => None,
+    }
+}
+
+fn filter_projected_field_results(
+    items: &[PlacedSegment],
+) -> std::borrow::Cow<'_, [PlacedSegment]> {
+    let mut owners: Vec<(i64, usize)> = Vec::new();
+    for (position, item) in items.iter().enumerate() {
+        if let SegmentContent::OtherEmbed { kind, payload } = &item.segment.content
+            && kind == "field"
+            && let Some(Any::Map(projection)) = payload.get("resultProjection")
+            && let Some(id) = projection.get("id").and_then(any_i64)
+        {
+            owners.push((id, position));
+        }
+    }
+    if owners.is_empty() {
+        return std::borrow::Cow::Borrowed(items);
+    }
+    let filtered = items
+        .iter()
+        .enumerate()
+        .filter(|(position, item)| {
+            let Some(Any::Map(marker)) = item.segment.attributes.get("fieldResult") else {
+                return true;
+            };
+            let Some(id) = marker.get("id").and_then(any_i64) else {
+                return true;
+            };
+            let has_index = marker.get("index").and_then(any_i64).is_some();
+            !(has_index
+                && owners
+                    .iter()
+                    .any(|&(owner_id, owner_pos)| owner_id == id && owner_pos > *position))
+        })
+        .map(|(_, item)| item.clone())
+        .collect();
+    std::borrow::Cow::Owned(filtered)
 }

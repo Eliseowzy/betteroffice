@@ -334,6 +334,8 @@ struct SourceStructure {
     #[serde(skip)]
     body_paragraph_properties: HashMap<String, BTreeMap<String, Any>>,
     #[serde(skip)]
+    body_paragraph_properties_seeded: bool,
+    #[serde(skip)]
     raw_marks: HashMap<String, Any>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
@@ -662,6 +664,9 @@ impl SourceMetadata {
         paragraph: &str,
         attributes: &BTreeMap<String, Any>,
     ) -> Option<&'static str> {
+        if !self.structure.body_paragraph_properties_seeded {
+            return None;
+        }
         let seeded = self.structure.body_paragraph_properties.get(paragraph);
         RETAINED_PARAGRAPH_PROPERTIES.into_iter().find(|key| {
             let live = attributes
@@ -7521,6 +7526,7 @@ fn visit_story(
                     context.package_depth,
                 );
                 if story_id == "body" && source {
+                    context.source.body_paragraph_properties_seeded = true;
                     let retained = RETAINED_PARAGRAPH_PROPERTIES
                         .into_iter()
                         .filter_map(|key| {
