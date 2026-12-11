@@ -13,7 +13,7 @@ import {
   SELECTION_FILL,
 } from './selectionOutline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SetStateAction } from 'react';
+import type { RefObject, SetStateAction } from 'react';
 import {
   buildA11yGrid,
   cellAtPoint,
@@ -36,6 +36,7 @@ import {
   toTsv,
 } from '@betteroffice/xlsx';
 import type {
+  CalculationStatus,
   CellAddr,
   CellEdit,
   CellInputEdit,
@@ -49,6 +50,7 @@ import type {
   EditResult,
   MergedRange,
   Proposal,
+  SaveResult,
   Selection,
   SelectionData,
   SelectionLimits,
@@ -438,6 +440,12 @@ function useSyncedState<T>(initial: T) {
   return [value, set, ref] as const;
 }
 
+export interface XlsxInThreadHostFunctions {
+  afterInput<T>(operation: () => T): Promise<T>;
+  saveWithWarnings(): SaveResult;
+  recalculate(): Promise<CalculationStatus>;
+}
+
 export function XlsxEditorContent({
   file,
   fileName,
@@ -452,6 +460,7 @@ export function XlsxEditorContent({
   onError,
   collaboration,
   onReady,
+  asyncHostRef,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -469,7 +478,10 @@ export function XlsxEditorContent({
   onPluginError,
   shortcuts,
   onShortcutIssue,
-}: Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }) {
+}: Omit<XlsxInThreadEditorProps, 'file'> & {
+  file?: Uint8Array;
+  asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
+}) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
@@ -1042,16 +1054,20 @@ export function XlsxEditorContent({
           }
           handleRef.current = handle;
           lastDocumentVersionRef.current = handle.version();
-          const offUpdates = handle.onUpdate((_update, _origin, { fromPeer }) => {
-            if (disposed || !handle) return;
+          const opened = handle;
+          const refreshAfterMutation = () => {
             cellClipboard.changed();
             mutationRef.current += 1;
+            setSheetInfo(opened.sheetInfo());
+            setRevision((current) => current + 1);
+            setStaleFor({});
+            refreshProposals();
+            setError(null);
+          };
+          const offUpdates = handle.onUpdate((_update, _origin, { fromPeer }) => {
+            if (disposed || !handle) return;
             try {
-              setSheetInfo(handle.sheetInfo());
-              setRevision((current) => current + 1);
-              setStaleFor({});
-              refreshProposals();
-              setError(null);
+              refreshAfterMutation();
               if (notifyDocumentChange(handle) && fromPeer) onChangeRef.current?.();
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
@@ -1079,7 +1095,15 @@ export function XlsxEditorContent({
           setCollaborationReplica(handle);
           setError(null);
           refreshProposals();
-          const opened = handle;
+          const save = <T,>(serialize: () => T): T => {
+            if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
+            if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
+              throw new XlsxSaveRefusedError('input-pending');
+            }
+            if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            return serialize();
+          };
           const api: XlsxEditorApi = {
             clearSelection,
             commands: commandController.store,
@@ -1109,15 +1133,7 @@ export function XlsxEditorContent({
               if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
             },
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
-              if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
-              if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
-                throw new XlsxSaveRefusedError('input-pending');
-              }
-              if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              return opened.save();
-            },
+            save: () => save(() => opened.save()),
             selectCells,
             version: () => afterInput(opened, () => opened.version()),
             readCells: (request) => afterInput(opened, () => opened.readCells(request)),
@@ -1142,6 +1158,31 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
+                if (asyncHostRef) asyncHostRef.current = {
+                  afterInput: (operation) => afterInput(opened, operation),
+                  saveWithWarnings: () => save(() => opened.saveWithWarnings()),
+                  recalculate: async () => {
+                    const assertWritable = () => {
+                      if (readOnlyRef.current) {
+                        const refusal = readOnlyRefusal(opened);
+                        throw Object.assign(new Error(refusal.failure.message), refusal, { code: refusal.failure.code });
+                      }
+                    };
+                    if (handleRef.current === opened) assertWritable();
+                    return afterInput(opened, () => {
+                      assertWritable();
+                      const before = opened.version();
+                      const result = opened.recalculate();
+                      if (opened.version() !== before) {
+                        refreshAfterMutation();
+                        notifyDocumentChange(opened);
+                        onChangeRef.current?.();
+                        commandController.refresh();
+                      }
+                      return result;
+                    });
+                  },
+                };
                 const cleanup = onReadyRef.current?.(api);
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {

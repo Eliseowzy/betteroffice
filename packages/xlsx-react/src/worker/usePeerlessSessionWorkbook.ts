@@ -1,5 +1,6 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
+import { workbookSessionInternals } from '@betteroffice/xlsx/worker';
 import {
   fontOptionsKey, fontPropsKey, hasConfiguredFontDefaults, normalizeFontOptions, toFontWorkerOptions,
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
@@ -97,7 +98,7 @@ export class PeerlessWorkbookSession {
       get: (target, key) => {
         if (key === 'call') return calls;
         if (key === 'dispose') return this.disposeSession;
-        if (key === 'submit' || key === 'save' || key === 'whenPresented') return sessionMethod(key);
+        if (key === 'submit' || key === 'save' || key === 'saveWithWarnings' || key === 'whenPresented') return sessionMethod(key);
         return Reflect.get(target, key, target);
       },
     });
@@ -114,6 +115,14 @@ export class PeerlessWorkbookSession {
   }
   get ready(): boolean { return this.commandsAccepted && this.painted; }
   get readOnly(): boolean { return !this.ready || this.workerSession.editState.readOnly === true; }
+
+  readProposals(): ReturnType<XlsxAsyncEditorApi['readProposals']> {
+    return this.track(() => {
+      const internal = workbookSessionInternals.get(this.workerSession);
+      if (!internal?.readProposals) throw new XlsxCommandAdmissionError('editor-unavailable');
+      return internal.readProposals();
+    });
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
