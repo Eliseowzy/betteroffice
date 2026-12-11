@@ -9,6 +9,8 @@ pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 pub use open_options::OpenOptions;
 
 mod authority;
+mod autofill;
+mod cache_audit;
 mod conditional;
 #[cfg(feature = "raster")]
 mod embedded_report;
@@ -18,10 +20,13 @@ mod fill;
 mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;
+mod graph_query;
 mod move_range;
 mod sheet_json;
+mod simulate;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;
+mod sort;
 mod structured;
 mod types;
 mod workbook;
@@ -97,14 +102,24 @@ pub use xlsx_parse::{
     ChartMetadata, ChartSeriesInfo, HeaderFooterPair, HeaderFooterText, SheetHeaderFooter,
 };
 
-pub use xlsx_calc::set_progress_hook;
+pub use autofill::{
+    AutofillFilled, AutofillOptions, AutofillSource, NumberFormatClass, classify_number_format,
+    extend_series,
+};
+pub use cache_audit::{CacheAuditOptions, CacheAuditResult, CacheMismatch};
+pub use graph_query::{FormulaTopology, TraceStep};
+pub use ooxml_drawingml::chart as drawing_chart;
+pub use simulate::{IterationReport, SimulatedCellDelta, SimulationResult};
+pub use sort::{PlannedCellWrite, SortOptions};
+pub use xlsx_calc::{IterationPolicy, RecalcOptions, set_progress_hook};
 pub use xlsx_model::addr::AddrError;
+pub use xlsx_model::numfmt::{FormattedValue, builtin_format_code, format_value};
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
-    Hyperlink, MAX_COLS, MAX_ROWS, RichRun, RowId, RunBaseline, RunStyle, RunUnderline, Sheet,
-    SheetChart, SheetFormat, SheetId, Stylesheet, Workbook as WorkbookModel,
+    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, Fill,
+    FreezePane, Hyperlink, MAX_COLS, MAX_ROWS, RichRun, RowId, RunBaseline, RunStyle, RunUnderline,
+    Sheet, SheetChart, SheetFormat, SheetId, Stylesheet, Workbook as WorkbookModel,
 };
 pub use xlsx_ops::{
     BorderLineStyle, BorderPatch, BorderPreset, CapturedFormat, CellState, HorizontalAlignment,

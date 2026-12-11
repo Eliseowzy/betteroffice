@@ -430,6 +430,41 @@ impl Workbook {
             })
     }
 
+    pub fn is_sheet_protected(&self, sheet: SheetId) -> bool {
+        matches!(self.sheet_lock(sheet), Some(SheetLock::Protected { .. }))
+    }
+
+    pub fn sheet_entries(&self) -> Vec<SheetEntry> {
+        let keys = self.sheet_keys();
+        let facts = self.source_package.as_ref().map(|slot| slot.facts());
+        self.model
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| SheetEntry {
+                header_footer: sheet_header_footer(
+                    self.preserved.origins.get(index).copied().flatten(),
+                    facts.as_ref(),
+                    self.preserved.created.get(index).copied().unwrap_or(false),
+                ),
+                sheet_id: keys[index].clone(),
+                name: sheet.name.clone(),
+                visibility: crate::structured::sheet_visibility(
+                    self.preserved.origins.get(index).copied().flatten(),
+                    facts
+                        .as_ref()
+                        .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
+                    self.preserved.created.get(index).copied().unwrap_or(false),
+                ),
+                kind: Some(sheet_kind(
+                    self.preserved.origins.get(index).copied().flatten(),
+                    facts.as_ref(),
+                )),
+                editable: self.sheet_write_refusal(SheetId(index as u32)).is_none(),
+            })
+            .collect()
+    }
+
     /// Why batches refuse some or all writes to `sheet`, if they do.
     pub(super) fn sheet_write_refusal(&self, sheet: SheetId) -> Option<(EditFailureCode, String)> {
         let lock = self.sheet_lock(sheet)?;

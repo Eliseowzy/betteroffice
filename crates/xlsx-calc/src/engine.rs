@@ -27,6 +27,7 @@ use crate::eval::{
     EvalContext, EvaluationBudget, HeldCells, MAX_RECALCULATION_CELL_VISITS, evaluate_cell_formula,
 };
 use crate::graph::{Answer, DepGraph, Gap, ReaderIndex, UnevaluatedCell};
+use crate::iterate::{IterationPolicy, RecalcOptions, iteration_limits, value_delta};
 
 #[cfg(feature = "test-counters")]
 thread_local! {
@@ -60,12 +61,17 @@ pub struct RecalcResult {
     /// every formula cell the graph holds as unevaluated after this recalc,
     /// not only those it evaluated, in address order.
     pub unevaluated_cells: Vec<UnevaluatedCell>,
+    pub iterations: u32,
+    pub converged: bool,
+    pub max_delta: f64,
+    pub unconverged_cells: Vec<(SheetId, CellRef)>,
 }
 
 #[derive(Clone, Copy)]
 struct RecalcContext {
     now_serial: Option<f64>,
     rand_seed: Option<u32>,
+    iteration: IterationPolicy,
 }
 
 /// what every evaluation of one recalc or derivation shares besides its
@@ -86,6 +92,22 @@ pub use xlsx_model::progress::set_hook as set_progress_hook;
 
 /// normalized cell identity (avoids `$`-anchor `Hash`/`Eq` mismatches).
 type Key = (SheetId, RowId, ColId);
+
+pub(crate) fn scc_components(graph: &DepGraph) -> Vec<Vec<(SheetId, CellRef)>> {
+    let all: HashSet<Key> = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
+    let mut cycles: Vec<Vec<(SheetId, CellRef)>> = topo_order(graph, &all)
+        .into_iter()
+        .filter_map(|step| match step {
+            Step::Cell(_) => None,
+            Step::Component(mut members) => {
+                members.sort_unstable();
+                Some(members.into_iter().map(|k| (k.0, cell_of(k))).collect())
+            }
+        })
+        .collect();
+    cycles.sort_by_key(|c| c.first().map(|(s, cell)| (*s, cell.row, cell.col)));
+    cycles
+}
 
 fn key(sheet: SheetId, cell: CellRef) -> Key {
     (sheet, cell.row, cell.col)
@@ -113,9 +135,28 @@ pub fn recalc_after_with_seed(
     now_serial: Option<f64>,
     rand_seed: Option<u32>,
 ) -> RecalcResult {
+    recalc_after_with_options(
+        wb,
+        graph,
+        dirty_seeds,
+        RecalcOptions {
+            now_serial,
+            rand_seed,
+            iteration: IterationPolicy::PreserveCache,
+        },
+    )
+}
+
+pub fn recalc_after_with_options(
+    wb: &mut Workbook,
+    graph: &mut DepGraph,
+    dirty_seeds: &[(SheetId, CellRef)],
+    options: RecalcOptions,
+) -> RecalcResult {
     let context = RecalcContext {
-        now_serial,
-        rand_seed,
+        now_serial: options.now_serial,
+        rand_seed: options.rand_seed,
+        iteration: options.iteration,
     };
     recalc_seeded(wb, graph, dirty_seeds, context, None)
 }
@@ -133,6 +174,7 @@ pub fn recalc_after_with_recomputed(
     let context = RecalcContext {
         now_serial,
         rand_seed,
+        iteration: IterationPolicy::PreserveCache,
     };
     let mut recomputed = HashSet::new();
     let result = recalc_seeded(wb, graph, dirty_seeds, context, Some(&mut recomputed));
@@ -179,6 +221,22 @@ pub fn rebuild_and_recalc_all_after(
     now_serial: Option<f64>,
     rand_seed: Option<u32>,
 ) -> (DepGraph, RecalcResult) {
+    rebuild_and_recalc_all_with_options(
+        wb,
+        previous,
+        RecalcOptions {
+            now_serial,
+            rand_seed,
+            iteration: IterationPolicy::PreserveCache,
+        },
+    )
+}
+
+pub fn rebuild_and_recalc_all_with_options(
+    wb: &mut Workbook,
+    previous: Option<&DepGraph>,
+    options: RecalcOptions,
+) -> (DepGraph, RecalcResult) {
     let mut graph = match previous {
         Some(previous) => DepGraph::build_reusing(wb, previous),
         None => DepGraph::build(wb),
@@ -188,8 +246,9 @@ pub fn rebuild_and_recalc_all_after(
     }
     let recompute: HashSet<Key> = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
     let context = RecalcContext {
-        now_serial,
-        rand_seed,
+        now_serial: options.now_serial,
+        rand_seed: options.rand_seed,
+        iteration: options.iteration,
     };
     let result = run_recalc(wb, &graph, recompute, context, None);
     xlsx_model::progress::pulse();
@@ -205,13 +264,30 @@ pub fn recalc_all_kept(
     now_serial: Option<f64>,
     rand_seed: Option<u32>,
 ) -> RecalcResult {
+    recalc_all_kept_with_options(
+        wb,
+        graph,
+        RecalcOptions {
+            now_serial,
+            rand_seed,
+            iteration: IterationPolicy::PreserveCache,
+        },
+    )
+}
+
+pub fn recalc_all_kept_with_options(
+    wb: &mut Workbook,
+    graph: &mut DepGraph,
+    options: RecalcOptions,
+) -> RecalcResult {
     graph.clear_unevaluated();
     graph.computed_with_currency_of(wb);
     graph.refresh_spills(wb);
     let recompute: HashSet<Key> = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
     let context = RecalcContext {
-        now_serial,
-        rand_seed,
+        now_serial: options.now_serial,
+        rand_seed: options.rand_seed,
+        iteration: options.iteration,
     };
     let result = run_recalc(wb, graph, recompute, context, None);
     xlsx_model::progress::pulse();
@@ -238,6 +314,7 @@ pub fn rebuild_and_recalc_all_beside(
     let context = RecalcContext {
         now_serial,
         rand_seed,
+        iteration: IterationPolicy::PreserveCache,
     };
     let result = run_recalc(wb, &graph, recompute, context, None);
     graph.refresh_spills(wb);
@@ -377,6 +454,7 @@ impl Derivation {
             context: RecalcContext {
                 now_serial,
                 rand_seed,
+                iteration: IterationPolicy::PreserveCache,
             },
             budget: EvaluationBudget::new(MAX_RECALCULATION_CELL_VISITS).left(),
             currency: None,
@@ -806,6 +884,10 @@ fn run_recalc_with_budget(
         early: HashMap::new(),
         watching: false,
         unwatched: Vec::new(),
+        iterations: 0,
+        converged: true,
+        max_delta: 0.0,
+        unconverged_cells: Vec::new(),
     };
     let mut pending = recompute;
     let mut anchors = Vec::new();
@@ -873,18 +955,28 @@ fn run_recalc_with_budget(
         mut changed,
         mut cycle_cells,
         limited_cells,
+        iterations,
+        converged,
+        max_delta,
+        mut unconverged_cells,
         ..
     } = pass;
     changed.sort_by(sort_key);
     changed.dedup();
     cycle_cells.sort_by(sort_key);
     cycle_cells.dedup();
+    unconverged_cells.sort_by(sort_key);
+    unconverged_cells.dedup();
     RecalcResult {
         changed,
         cycle_cells,
         limited_cells,
         budget_exhausted,
         unevaluated_cells: graph.unevaluated_cells(),
+        iterations,
+        converged,
+        max_delta,
+        unconverged_cells,
     }
 }
 
@@ -977,6 +1069,10 @@ struct Pass<'g> {
     /// the formulas reading through computed references this recalc
     /// evaluated before it watched; they run again once it does.
     unwatched: Vec<Key>,
+    iterations: u32,
+    converged: bool,
+    max_delta: f64,
+    unconverged_cells: Vec<(SheetId, CellRef)>,
 }
 
 /// what a formula the graph cannot know the reads of finds during a recalc:
@@ -1318,6 +1414,25 @@ impl<'g> Pass<'g> {
                 functions.sort_unstable();
                 functions.dedup();
                 let iterate = wb.iterate;
+                if iterate
+                    && functions.is_empty()
+                    && let IterationPolicy::Converge {
+                        max_iterations,
+                        max_change,
+                        from_zero,
+                    } = self.context.iteration
+                {
+                    let mut scc: Vec<usize> =
+                        (0..members.len()).filter(|&id| !settled[id]).collect();
+                    scc.sort_unstable_by_key(|&id| members[id]);
+                    self.settle_iterative(wb, members, &scc, max_iterations, max_change, from_zero);
+                    for id in scc {
+                        settled[id] = true;
+                        on_chain[id] = None;
+                    }
+                    chain.clear();
+                    break;
+                }
                 for member in circular {
                     #[cfg(test)]
                     SCHEDULER_STEPS.with(|count| count.set(count.get() + 1));
@@ -1344,6 +1459,126 @@ impl<'g> Pass<'g> {
             }
         }
         self.budget.set_settling(false);
+    }
+
+    fn settle_iterative(
+        &mut self,
+        wb: &mut Workbook,
+        members: &[Key],
+        scc: &[usize],
+        max_iterations: Option<u32>,
+        max_change: Option<f64>,
+        from_zero: bool,
+    ) {
+        let (limit, stop_tol, converge_tol) = iteration_limits(
+            wb.iterate_count,
+            wb.iterate_delta,
+            max_iterations,
+            max_change,
+        );
+        let before: Vec<CellValue> = scc
+            .iter()
+            .map(|&id| {
+                let u = members[id];
+                wb.value_cow(u.0, cell_of(u)).into_owned()
+            })
+            .collect();
+        if from_zero {
+            for &id in scc {
+                let u = members[id];
+                if let Some(sheet) = wb.sheet_mut(u.0)
+                    && let Some(cell) = sheet.cell_mut(cell_of(u))
+                {
+                    cell.value = CellValue::Number { value: 0.0 };
+                }
+            }
+        }
+        let mut rounds = 0u32;
+        let mut last_delta = f64::INFINITY;
+        let mut aborted_gap: Option<Vec<String>> = None;
+        for round in 1..=limit {
+            rounds = round;
+            let mut round_delta = 0.0f64;
+            for &id in scc {
+                let u = members[id];
+                progress();
+                let budget = Rc::clone(&self.budget);
+                let watch = self.watch(&budget, u);
+                let evaluated = eval_node_with(
+                    wb,
+                    wb,
+                    u,
+                    self.authored(wb, u),
+                    self.scope(),
+                    Rc::clone(&budget),
+                    watch.as_ref().map(|watch| watch as &dyn HeldCells),
+                );
+                self.note_early(watch);
+                if let Some(gap) = evaluated.gap.as_ref().filter(|g| !g.is_empty()) {
+                    aborted_gap = Some(gap.clone());
+                    break;
+                }
+                let next_val = match evaluated.value {
+                    Some(NodeValue::Scalar(v)) => v,
+                    Some(NodeValue::Refused) => CellValue::Error {
+                        value: ErrorValue::Num,
+                    },
+                    Some(NodeValue::Spill(_)) | None => circular_value(wb, u),
+                };
+                let prev = wb.value_cow(u.0, cell_of(u)).into_owned();
+                round_delta = round_delta.max(value_delta(&prev, &next_val));
+                if let Some(sheet) = wb.sheet_mut(u.0)
+                    && let Some(cell) = sheet.cell_mut(cell_of(u))
+                {
+                    cell.value = next_val;
+                }
+                self.graph.set_unevaluated(u.0, cell_of(u), None);
+                self.release_early(u, None);
+            }
+            if aborted_gap.is_some() {
+                break;
+            }
+            last_delta = round_delta;
+            if round_delta < stop_tol {
+                break;
+            }
+        }
+        if let Some(functions) = aborted_gap {
+            for (idx, &id) in scc.iter().enumerate() {
+                let u = members[id];
+                if let Some(sheet) = wb.sheet_mut(u.0)
+                    && let Some(cell) = sheet.cell_mut(cell_of(u))
+                {
+                    cell.value = before[idx].clone();
+                }
+                let kept = Evaluated {
+                    value: None,
+                    limited: false,
+                    gap: Some(functions.clone()),
+                    reach: None,
+                };
+                self.write(wb, u, kept, true);
+            }
+            return;
+        }
+        let scc_converged = last_delta < converge_tol;
+        self.iterations = self.iterations.max(rounds);
+        if last_delta.is_finite() {
+            self.max_delta = self.max_delta.max(last_delta);
+        }
+        for (idx, &id) in scc.iter().enumerate() {
+            let u = members[id];
+            let after = wb.value_cow(u.0, cell_of(u)).into_owned();
+            if after != before[idx] {
+                self.changed.push((u.0, cell_of(u)));
+            }
+            if !scc_converged {
+                self.unconverged_cells.push((u.0, cell_of(u)));
+            }
+        }
+        if !scc_converged {
+            self.converged = false;
+        }
     }
 
     /// a formula an uncomputable call reaches, through its own evaluation or

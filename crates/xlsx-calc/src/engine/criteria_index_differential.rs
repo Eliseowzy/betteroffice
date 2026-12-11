@@ -62,6 +62,7 @@ fn recalc_with(
         RecalcContext {
             now_serial: Some(45_000.25),
             rand_seed: Some(42),
+            iteration: IterationPolicy::PreserveCache,
         },
         None,
         Rc::clone(&budget),
@@ -1032,6 +1033,7 @@ fn criteria_index_spill_reader_fresh_and_incremental_match_streamed() {
                 RecalcContext {
                     now_serial: None,
                     rand_seed: None,
+                    iteration: IterationPolicy::PreserveCache,
                 },
                 None,
                 budget,
@@ -1068,6 +1070,7 @@ fn criteria_index_spill_schedules_guard_before_later_readers() {
             context: RecalcContext {
                 now_serial: None,
                 rand_seed: None,
+                iteration: IterationPolicy::PreserveCache,
             },
             budget: Rc::clone(&budget),
             changed: Vec::new(),
@@ -1082,6 +1085,10 @@ fn criteria_index_spill_schedules_guard_before_later_readers() {
             early: HashMap::new(),
             watching: false,
             unwatched: Vec::new(),
+            iterations: 0,
+            converged: true,
+            max_delta: 0.0,
+            unconverged_cells: Vec::new(),
         };
         let sheet = SheetId(0);
         let reader = CellRef::new(0, 1);

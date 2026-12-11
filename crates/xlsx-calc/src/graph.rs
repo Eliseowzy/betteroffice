@@ -26,14 +26,14 @@ use crate::reference::table_rect;
 
 /// a formula cell, normalized so `$`-anchoring never splits a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct NodeKey {
-    sheet: SheetId,
-    row: RowId,
-    col: ColId,
+pub(crate) struct NodeKey {
+    pub(crate) sheet: SheetId,
+    pub(crate) row: RowId,
+    pub(crate) col: ColId,
 }
 
 impl NodeKey {
-    fn new(sheet: SheetId, cell: CellRef) -> Self {
+    pub(crate) fn new(sheet: SheetId, cell: CellRef) -> Self {
         Self {
             sheet,
             row: cell.row,
@@ -41,7 +41,7 @@ impl NodeKey {
         }
     }
 
-    fn cell(&self) -> CellRef {
+    pub(crate) fn cell(&self) -> CellRef {
         CellRef::new(self.row, self.col)
     }
 }
@@ -68,7 +68,7 @@ pub struct DepGraph {
     /// table definitions keyed by lowercased name, snapshot at build time.
     tables: HashMap<String, Table>,
     /// forward edges: formula node -> the cells/ranges it reads (sheets resolved).
-    deps: HashMap<NodeKey, NodeEntry>,
+    pub(crate) deps: HashMap<NodeKey, NodeEntry>,
     /// reverse index by sheet: `(range, dependent)` pairs read into that sheet.
     by_sheet: HashMap<SheetId, Vec<(CellRange, NodeKey)>>,
     /// formula cells that must re-evaluate every recalc regardless of edits.
@@ -186,9 +186,9 @@ impl ReaderIndex<'_> {
 }
 
 /// one formula node: its parsed ast and the cells/ranges it reads.
-struct NodeEntry {
-    ast: Arc<Expr>,
-    edges: Vec<(SheetId, CellRange)>,
+pub(crate) struct NodeEntry {
+    pub(crate) ast: Arc<Expr>,
+    pub(crate) edges: Vec<(SheetId, CellRange)>,
 }
 
 /// what evaluating a formula resolves by sheet name.

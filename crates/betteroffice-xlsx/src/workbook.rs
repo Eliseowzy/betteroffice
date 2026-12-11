@@ -543,7 +543,7 @@ pub struct Workbook {
     authority: AuthoritySlot,
     mode: WorkbookMode,
     pending_remote_updates: Vec<Vec<u8>>,
-    model: WorkbookModel,
+    pub(crate) model: WorkbookModel,
     source_package: Option<PackageSlot>,
     snapshot_package_lineage: Option<snapshot_assembly::Lineage>,
     /// Source bytes for verbatim member passthrough on save.
@@ -558,14 +558,15 @@ pub struct Workbook {
     moved_references_since_open: bool,
     active_sheet: SheetId,
     undo: UndoStack,
-    graph: Option<DepGraph>,
+    pub(crate) graph: Option<DepGraph>,
     graph_reuse: GraphReuse,
-    rand_seed: Option<u32>,
+    pub(crate) rand_seed: Option<u32>,
     /// The clock the last recalculation gave TODAY and NOW, which conditional
     /// rules reading them are decided with; `None` until a recalculation with one.
     calculated_now: Option<f64>,
     proposals: ProposalSet,
-    last_calculation: CalculationResult,
+    pub(crate) last_calculation: CalculationResult,
+    pub(crate) protected_cache_cells: BTreeSet<(SheetId, u32, u32)>,
     update_observers: Arc<Mutex<UpdateObservers>>,
     /// Anchor of each chart frame in the source package, by `frame_id`.
     opened_anchors: BTreeMap<String, ChartAnchor>,
@@ -1201,6 +1202,7 @@ impl Workbook {
             calculated_now: None,
             proposals: ProposalSet::new(),
             last_calculation: CalculationResult::default(),
+            protected_cache_cells: BTreeSet::new(),
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
             opened_anchors,
             sheet_info_cache: Mutex::new(None),
@@ -3156,7 +3158,7 @@ impl Workbook {
         self.commit_ops(prepared, options, moved_answers, mark)
     }
 
-    fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
+    pub(crate) fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
         for op in ops {
             xlsx_ops::ensure_op_available(op)?;
         }
@@ -3164,6 +3166,31 @@ impl Workbook {
             refuse_collaborative_structure(ops, self.model.sheets.len())?;
         }
         Ok(())
+    }
+
+    pub(crate) fn stage_ops_for_simulation(&self, ops: &[Op]) -> Result<WorkbookModel> {
+        self.check_ops_available(ops)?;
+        let mut copy = ops.to_vec();
+        let staged = self.stage_ops(
+            &mut copy,
+            FormulaEntry::Introduced,
+            self.model.clone(),
+            false,
+        )?;
+        Ok(staged.apply.model)
+    }
+
+    /// Resolves the parsed chart space (with live cell data) for a chart on `sheet`.
+    pub fn chart_space(&self, sheet: SheetId, chart_index: usize) -> Result<Arc<ChartSpace>> {
+        let owner = self
+            .model
+            .sheet(sheet)
+            .ok_or(Error::SheetOutOfRange(sheet))?;
+        let chart = owner.charts.get(chart_index).ok_or_else(|| {
+            Error::InvalidOperation(format!("chart index {chart_index} out of range"))
+        })?;
+        self.resolve_chart_space(&owner.name, chart)
+            .map_err(|e| Error::InvalidOperation(e.to_string()))
     }
 
     fn stage_ops(
@@ -5811,8 +5838,28 @@ impl Workbook {
         self.graph.is_some() && self.graph_reuse.current_at == Some(self.model_epoch)
     }
 
-    fn mark_graph_current(&mut self) {
+    pub(crate) fn mark_graph_current(&mut self) {
         self.graph_reuse.current_at = Some(self.model_epoch);
+    }
+
+    pub(crate) fn ensure_current_graph(&mut self) {
+        if !self.graph_current() {
+            let graph = self.copy_cell_graph(self.graph.as_ref());
+            if !self.protected_cache_cells.is_empty() {
+                let tags: Vec<xlsx_calc::UnevaluatedCell> = self
+                    .protected_cache_cells
+                    .iter()
+                    .map(|&(sheet, row, col)| xlsx_calc::UnevaluatedCell {
+                        sheet,
+                        cell: CellRef::new(row, col),
+                        functions: vec![crate::cache_audit::CACHE_MISMATCH_TAG.to_owned()],
+                    })
+                    .collect();
+                graph.assume_unevaluated(tags);
+            }
+            self.graph = Some(graph);
+            self.mark_graph_current();
+        }
     }
 
     /// Whether the graph is current and stays so after `touched`, which set or clear no formula.
@@ -8938,6 +8985,7 @@ impl Workbook {
             calculated_now: None,
             proposals: ProposalSet::new(),
             last_calculation: CalculationResult::default(),
+            protected_cache_cells: BTreeSet::new(),
             update_observers: Arc::new(Mutex::new(UpdateObservers::default())),
             opened_anchors,
             sheet_info_cache: Mutex::new(None),

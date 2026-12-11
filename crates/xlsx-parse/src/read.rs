@@ -165,6 +165,8 @@ pub(crate) fn parse_workbook_indexed_subset(
             date_system: meta.date_system,
             full_precision: meta.full_precision,
             iterate: meta.iterate,
+            iterate_count: meta.iterate_count,
+            iterate_delta: meta.iterate_delta,
             defined_names: meta.defined_names,
             shared_strings,
             styles,
@@ -307,6 +309,8 @@ fn check_workbook_root(e: &quick_xml::events::BytesStart) -> Result<(), ParseErr
 struct WorkbookMeta {
     full_precision: bool,
     iterate: bool,
+    iterate_count: u32,
+    iterate_delta: f64,
     date_system: DateSystem,
     active_sheet: SheetId,
     sheets: Vec<SheetEntry>,
@@ -341,6 +345,8 @@ fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
     let mut date_system = DateSystem::V1900;
     let mut full_precision = true;
     let mut iterate = false;
+    let mut iterate_count = 100u32;
+    let mut iterate_delta = 0.001f64;
     let mut active_sheet = None;
     let mut sheets_depth = None;
     let mut sheets = Vec::new();
@@ -357,6 +363,19 @@ fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
                     full_precision = attr(&e, b"fullPrecision")?
                         .is_none_or(|value| !matches!(value.as_str(), "0" | "false"));
                     iterate = attr(&e, b"iterate")?.as_deref().is_some_and(is_truthy);
+                    if let Some(count) =
+                        attr(&e, b"iterateCount")?.and_then(|value| value.parse::<u32>().ok())
+                        && count > 0
+                    {
+                        iterate_count = count;
+                    }
+                    if let Some(delta) =
+                        attr(&e, b"iterateDelta")?.and_then(|value| value.parse::<f64>().ok())
+                        && delta.is_finite()
+                        && delta > 0.0
+                    {
+                        iterate_delta = delta;
+                    }
                 }
                 b"workbookPr" => {
                     if let Some(v) = attr(&e, b"date1904")?
@@ -413,6 +432,8 @@ fn parse_workbook_xml(data: &[u8]) -> Result<WorkbookMeta, ParseError> {
     Ok(WorkbookMeta {
         full_precision,
         iterate,
+        iterate_count,
+        iterate_delta,
         date_system,
         active_sheet: active_sheet.unwrap_or(SheetId(0)),
         sheets,

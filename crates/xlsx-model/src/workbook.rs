@@ -988,6 +988,8 @@ impl<'a> Iterator for SparseCells<'a> {
 pub struct Workbook {
     pub full_precision: bool,
     pub iterate: bool,
+    pub iterate_count: u32,
+    pub iterate_delta: f64,
     pub sheets: Vec<Sheet>,
     pub date_system: DateSystem,
     pub defined_names: Vec<DefinedName>,
@@ -1004,6 +1006,8 @@ impl Default for Workbook {
         Self {
             full_precision: true,
             iterate: false,
+            iterate_count: 100,
+            iterate_delta: 0.001,
             sheets: Vec::new(),
             date_system: DateSystem::default(),
             defined_names: Vec::new(),

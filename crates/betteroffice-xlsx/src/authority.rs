@@ -626,6 +626,8 @@ impl WorkbookBase {
             date_system: self.date_system,
             full_precision: self.full_precision.unwrap_or(true),
             iterate: self.iterate,
+            iterate_count: 100,
+            iterate_delta: 0.001,
             defined_names: self.defined_names.clone(),
             shared_strings: self.shared_strings.clone(),
             styles: self.styles.clone(),

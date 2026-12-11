@@ -76,6 +76,7 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
         target,
         target_name: &target_name,
     };
+    let target_has_tables = wb.tables.iter().any(|table| table.sheet == target);
     let mut restores: Vec<Op> = Vec::new();
     let mut edits: Vec<(SheetId, CellRef, String)> = Vec::new();
     let mut parsed: HashMap<&str, Rc<Expr>> = HashMap::new();
@@ -110,18 +111,29 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
             let expr = if let Some(expr) = parsed.get(src.as_str()) {
                 Rc::clone(expr)
             } else {
-                let expr = Rc::new(
-                    parse_formula_for_rewrite(src.as_str())
-                        .map_err(|_| OpError::FormulaNotRewritable { sheet: owner, cell })?,
-                );
-                if parsed.len() >= PARSE_MEMO_CAP
-                    && let Some(oldest) = parsed_order.pop_front()
-                {
-                    parsed.remove(oldest);
+                match parse_formula_for_rewrite(src.as_str()) {
+                    Ok(parsed_expr) => {
+                        let expr = Rc::new(parsed_expr);
+                        if parsed.len() >= PARSE_MEMO_CAP
+                            && let Some(oldest) = parsed_order.pop_front()
+                        {
+                            parsed.remove(oldest);
+                        }
+                        parsed.insert(src.as_str(), Rc::clone(&expr));
+                        parsed_order.push_back(src.as_str());
+                        expr
+                    }
+                    Err(_)
+                        if owner != target
+                            && !mentions_sheet(src, &index)
+                            && !target_has_tables =>
+                    {
+                        continue;
+                    }
+                    Err(_) => {
+                        return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
+                    }
                 }
-                parsed.insert(src.as_str(), Rc::clone(&expr));
-                parsed_order.push_back(src.as_str());
-                expr
             };
             if contains_table_reference(&expr) {
                 return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
@@ -5551,6 +5563,33 @@ mod tests {
         assert_eq!(
             super::drop_removed_sheet("'Jan:Mar'!$A$1", "Jan", &order).as_deref(),
             Some("Feb:Mar!$A$1")
+        );
+    }
+
+    #[test]
+    fn unrewritable_local_table_formula_on_another_sheet_survives_untouched() {
+        let mut w = wb(&["Inputs", "Comps"]);
+        set_formula(&mut w, SheetId(1), "A1", "Inputs!A1");
+        set_formula(
+            &mut w,
+            SheetId(1),
+            "F2",
+            "[[#This Row],PE]/[[#This Row],ROE]",
+        );
+        remap_formulas(&mut w, &insert_rows(0, 0, 2)).unwrap();
+        assert_eq!(formula(&w, SheetId(1), "A1").as_deref(), Some("Inputs!A3"));
+        assert_eq!(
+            formula(&w, SheetId(1), "F2").as_deref(),
+            Some("[[#This Row],PE]/[[#This Row],ROE]")
+        );
+        assert_sheet_edit_refuses(
+            &w,
+            &insert_rows(1, 0, 2),
+            &OpError::FormulaNotRewritable {
+                sheet: SheetId(1),
+                cell: r("F2"),
+            },
+            "[[#This Row],PE]/[[#This Row],ROE]",
         );
     }
 }

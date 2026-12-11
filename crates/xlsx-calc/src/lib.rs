@@ -22,6 +22,8 @@ pub mod eval;
 mod fmath;
 pub mod functions;
 pub mod graph;
+pub mod graph_query;
+pub mod iterate;
 pub mod lexer;
 pub mod parser;
 pub mod printer;
@@ -31,11 +33,15 @@ pub use array::{Array, MAX_ARRAY_CELLS, Spill, Value, evaluate_array, evaluate_s
 pub use deps::{reads_other_workbook, references};
 pub use engine::{
     Derivation, DerivationStep, RecalcResult, derive_unevaluated, rebuild_and_recalc_all,
-    rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed, recalc_after,
-    recalc_after_with_recomputed, recalc_after_with_seed, set_progress_hook,
+    rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_options,
+    rebuild_and_recalc_all_with_seed, recalc_after, recalc_after_with_options,
+    recalc_after_with_recomputed, recalc_after_with_seed, recalc_all_kept_with_options,
+    set_progress_hook,
 };
 pub use eval::{EvalContext, evaluate};
 pub use graph::UnevaluatedCell;
+pub use graph_query::{GraphTopology, GraphTraceStep};
+pub use iterate::{IterationPolicy, RecalcOptions};
 pub use lexer::{ParseError, TokKind, Token, lex, lex_for_rewrite};
 pub use parser::{BinaryOp, Expr, MAX_DEPTH, UnaryOp, parse_formula};
 pub use reference::{ColumnRange, RowRange, TableBand, TableSpec};
