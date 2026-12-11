@@ -123,15 +123,6 @@ impl<'a> AuthoredRuns<'a> {
         })
     }
 
-    pub(super) fn has_note_marks(&self) -> bool {
-        self.boundaries.iter().any(|boundary| {
-            boundary
-                .note_marks
-                .as_ref()
-                .is_some_and(|marks| !marks.is_empty())
-        })
-    }
-
     pub(super) fn boundaries(&self) -> &[OriginalBoundary] {
         &self.boundaries
     }
@@ -929,6 +920,7 @@ fn restore(
             .note_marks
             .as_ref()
             .is_some_and(|marks| !marks.is_empty())
+            && !boundary.text.is_empty()
     }) || text
         != recorded
             .iter()
@@ -982,7 +974,24 @@ fn restore(
         {
             return Ok(None);
         }
-        let content = breaks::boundary_content(boundary, &expected_direct);
+        let content = if let Some(marks) = boundary
+            .note_marks
+            .as_ref()
+            .filter(|marks| !marks.is_empty())
+        {
+            marks
+                .iter()
+                .map(|mark| {
+                    if mark.as_str() == Some("endnote") {
+                        RunContent::EndnoteRefMark
+                    } else {
+                        RunContent::FootnoteRefMark
+                    }
+                })
+                .collect()
+        } else {
+            breaks::boundary_content(boundary, &expected_direct)
+        };
         result.push(inline(Run {
             node_type: RunType::Run,
             formatting: (formatting != TextFormatting::default()).then_some(formatting),

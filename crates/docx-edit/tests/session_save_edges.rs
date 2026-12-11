@@ -616,10 +616,10 @@ fn delete_paragraph_keeps_section_break() {
     ));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Sections))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Removed section text"), "{xml}");
+    assert!(xml.contains("Second section text"), "{xml}");
 }
 
 #[test]

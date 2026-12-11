@@ -200,7 +200,7 @@ fn structural_and_formatting_edits_keep_unknown_markup() {
 }
 
 #[test]
-fn refuses_a_header_edit() {
+fn saves_a_header_edit() {
     let session = open(&package(&body()));
     let header = session
         .story_ids()
@@ -211,12 +211,9 @@ fn refuses_a_header_edit() {
     session
         .insert_text(&header, &paragraph, 0, "New ", None, None)
         .unwrap();
-    assert_eq!(
-        refusal(&session),
-        Unsupported::Part {
-            part: "word/header1.xml".to_owned()
-        }
-    );
+    let saved = save(&session);
+    let header_xml = String::from_utf8(parts(&saved.bytes)["word/header1.xml"].clone()).unwrap();
+    assert!(header_xml.contains("New Header text"), "{header_xml}");
 }
 
 #[test]
@@ -349,14 +346,16 @@ fn typing_beside_a_field_keeps_its_field_characters() {
 }
 
 #[test]
-fn refuses_final_section_margins() {
+fn saves_final_section_margins() {
     let session = open(&package(&body()));
     assert!(
         session
             .set_section_margins("final", r#"{"marginLeft":2880}"#)
             .unwrap()
     );
-    assert_eq!(refusal(&session), Unsupported::Sections);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -381,16 +380,15 @@ fn refuses_document_metadata() {
 }
 
 #[test]
-fn refuses_a_section_break() {
+fn saves_a_section_break() {
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
         .insert_section_break("body", &epsilon, 3, "nextPage")
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "sectionBreak"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:sectPr"), "{xml}");
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]

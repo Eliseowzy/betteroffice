@@ -19,16 +19,10 @@ pub(super) type StoryData = ();
 pub(super) const MARKS: &[&str] = &["fieldResult", "hyperlink"];
 
 pub(super) fn defer_boundary_content(
-    story: &mut StoryPosition<'_>,
+    _story: &mut StoryPosition<'_>,
     _attrs: &Attrs,
-    authored: &AuthoredRuns<'_>,
+    _authored: &AuthoredRuns<'_>,
 ) {
-    let paragraph = Some(story.state.paragraph_index);
-    if authored.has_note_marks() {
-        story
-            .result
-            .defer(ProjectionFamily::Fields, "noteMarks", story.id, paragraph);
-    }
 }
 
 pub(super) fn hyperlink_key(attrs: &Attrs) -> Option<String> {
@@ -233,6 +227,7 @@ impl ProjectionHooks for Hooks {
                     sdt::inline_sdt_from_payload(context, story, input.payload, &paragraph_attrs)?,
                 ))),
             ])),
+            "sectionBreak" => Ok(Lowered::Inline(Vec::new())),
             _ => Ok(Lowered::Deferred),
         }
     }

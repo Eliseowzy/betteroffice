@@ -516,7 +516,12 @@ impl EditingDoc {
         let identities = self.paragraph_identities();
         let plan = self.paragraph_save_plan();
         let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let written = written_body_paragraphs(
+            &plan,
+            &body_part,
+            retain_plain_text_edits,
+            self.section_margins_json() != "{}",
+        )?;
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -526,20 +531,6 @@ impl EditingDoc {
         }
         let (output, source_model, save_revision_ids) =
             self.project_document_for_native_save(&projection_input(options, None))?;
-        let source_body = &source_model.document.package.document;
-        if !written.removed.is_empty()
-            && source_body.content.iter().any(|block| {
-                let BlockContent::Paragraph(paragraph) = block else {
-                    return false;
-                };
-                paragraph.section_properties.is_some()
-                    && paragraph
-                        .source_ordinal
-                        .is_none_or(|ordinal| written.removed.contains(&ordinal))
-            })
-        {
-            return Err(Unsupported::Sections.into());
-        }
         let keys = self.body_keys()?;
         refuse_deferrals(&output, &keys, &written, false)?;
         refuse_spanning_fields(&output, &keys, &written)?;
@@ -566,16 +557,26 @@ impl EditingDoc {
             )?;
         }
         validate_core_stamp(source, options)?;
-        let request = save_request(
+        let source_body_xml = read_source_part(&source.bytes(), &body_part).ok();
+        let source_body = body_from_wire(source_model.document.package.document.clone());
+        let (request, section_plan_present) = save_request(
+            self,
             document,
+            &source_body,
+            source_body_xml.as_deref(),
+            &body_part,
             &keys,
             &synthetic,
             &written,
+            &identities,
             determinism,
             save_options(options),
-            plan.into(),
+            plan,
         )?;
-        let check_body_source = !written.has_table_patches;
+        let check_body_source = !written.has_table_patches
+            && !written.has_section_edits
+            && !written.auxiliary_parts_edited
+            && !section_plan_present;
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
@@ -774,7 +775,7 @@ impl EditingDoc {
                 return Err(Unsupported::PackageMetadata);
             }
         }
-        if self.section_margins_json() != "{}" {
+        if selective && self.section_margins_json() != "{}" {
             return Err(Unsupported::Sections);
         }
         if self.part_metadata_json() != "{}" || self.document_properties_json() != "{}" {
@@ -1117,6 +1118,8 @@ fn save_stamp(
 struct WrittenParagraphs {
     spliced: bool,
     has_table_patches: bool,
+    has_section_edits: bool,
+    auxiliary_parts_edited: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
@@ -1135,6 +1138,7 @@ fn written_body_paragraphs(
     plan: &ParagraphSavePlan,
     body_part: &str,
     retain_plain_text_edits: bool,
+    has_section_margins: bool,
 ) -> Result<WrittenParagraphs, Unsupported> {
     if let Some(part) = plan.whole_parts.first() {
         return Err(if part.part == body_part {
@@ -1174,16 +1178,20 @@ fn written_body_paragraphs(
             || !part.table_patches.is_empty();
         if part.part != body_part {
             if edited {
-                return Err(Unsupported::Part {
-                    part: part.part.clone(),
-                });
+                if is_auxiliary_story_part(&part.part) {
+                    written.auxiliary_parts_edited = true;
+                } else {
+                    return Err(Unsupported::Part {
+                        part: part.part.clone(),
+                    });
+                }
             }
             continue;
         }
         planned = true;
         written.spliced = true;
         if !part.section_only.is_empty() {
-            return Err(Unsupported::Sections);
+            written.has_section_edits = true;
         }
         if !part.table_patches.is_empty() {
             written.has_table_patches = true;
@@ -1224,12 +1232,23 @@ fn written_body_paragraphs(
         written.inserted.extend(&part.inserted);
         written.removed.extend(&part.removed);
     }
-    if !planned {
+    if !planned
+        && !written.auxiliary_parts_edited
+        && plan.section_spliced_parts.is_empty()
+        && !has_section_margins
+    {
         return Err(Unsupported::WholePart {
             part: body_part.to_owned(),
         });
     }
     Ok(written)
+}
+
+fn is_auxiliary_story_part(part: &str) -> bool {
+    let part = part.trim_start_matches('/');
+    matches!(part, "word/footnotes.xml" | "word/endnotes.xml")
+        || (part.starts_with("word/header") && part.ends_with(".xml"))
+        || (part.starts_with("word/footer") && part.ends_with(".xml"))
 }
 
 fn refuse_deferrals(
@@ -1533,15 +1552,21 @@ fn package_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_request(
+    doc: &EditingDoc,
     document: S9DocumentWire,
+    source_body: &DocumentBody,
+    source_body_xml: Option<&[u8]>,
+    body_part: &str,
     keys: &[String],
     synthetic: &BTreeSet<String>,
     written: &WrittenParagraphs,
+    identities: &ParagraphIdentities,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
-    paragraph_ids: S13ParagraphIds,
-) -> Result<S13SaveRequest, SessionSaveError> {
+    plan: ParagraphSavePlan,
+) -> Result<(S13SaveRequest, bool), SessionSaveError> {
     let mut package = document.package;
     let wire = &mut package.document;
     let paragraphs = wire
@@ -1556,6 +1581,7 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
+    let mut output_session_keys: Vec<Option<String>> = Vec::with_capacity(paragraphs);
     let mut removed = Vec::new();
     let mut block_index = 0;
     wire.content.retain_mut(|block| {
@@ -1574,15 +1600,148 @@ fn save_request(
         {
             Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
         }
+        output_session_keys.push(Some(key.clone()));
         true
     });
     for section in wire.sections.iter_mut().flatten() {
         section.content_start -= removed.partition_point(|&index| index < section.content_start);
         section.content_end -= removed.partition_point(|&index| index < section.content_end);
     }
+
+    let output_body = body_from_wire(wire.clone());
+    let live_sections = doc.list_sections().unwrap_or_default();
+    let metadata_unchanged =
+        doc.part_metadata_json() == "{}" && doc.document_properties_json() == "{}";
+    let section_plan = crate::save::sections::section_save_plan(
+        crate::save::sections::SectionPlanInput {
+            source: Some(source_body),
+            output: &output_body,
+            output_session_keys: &output_session_keys,
+            metadata_unchanged,
+            source_part: source_body_xml,
+        },
+        &live_sections,
+        identities,
+        &plan,
+    )
+    .map_err(|error| SessionSaveError::Write(error.0.to_owned()))?;
+    let section_plan_present = section_plan.is_some();
+    let paragraph_ids = s13_paragraph_ids(plan, body_part, section_plan);
+
     let mut request = package_request(package, determinism, options);
     request.paragraph_ids = Some(paragraph_ids);
-    Ok(request)
+    Ok((request, section_plan_present))
+}
+
+fn s13_paragraph_ids(
+    plan: ParagraphSavePlan,
+    body_part: &str,
+    section_plan: Option<crate::save::sections::SectionPlan>,
+) -> S13ParagraphIds {
+    let section_edits = section_plan.as_ref().and_then(|sp| sp.plan.clone());
+    let model_body = section_plan.is_some() && section_edits.is_none();
+    let edits_sha = section_edits.as_ref().map(|e| e.sha256.as_str());
+
+    let mut all_spliced: Vec<SplicedPart> = plan.spliced_parts;
+    if let Some(sha) = edits_sha {
+        for part in plan.section_spliced_parts {
+            if part.part == body_part && part.sha256 == sha {
+                all_spliced.push(part);
+            }
+        }
+    }
+
+    let spliced_parts = all_spliced
+        .into_iter()
+        .filter(|part| !(model_body && part.part == body_part))
+        .map(|part| {
+            let filter_section_only = section_edits.is_some() && part.part == body_part;
+            let section_only: BTreeSet<u32> = if filter_section_only {
+                part.section_only.iter().copied().collect()
+            } else {
+                BTreeSet::new()
+            };
+            S13SplicedPart {
+                part: part.part,
+                sha256: part.sha256,
+                paragraphs: part
+                    .paragraphs
+                    .into_iter()
+                    .map(|(ordinal, _)| ordinal)
+                    .collect(),
+                changed: part
+                    .changed
+                    .into_iter()
+                    .filter(|ord| !section_only.contains(ord))
+                    .collect(),
+                inserted: part
+                    .inserted
+                    .into_iter()
+                    .map(|anchor| match anchor {
+                        SpliceAnchor::Before(ordinal) => S13SpliceAnchor::Before(ordinal),
+                        SpliceAnchor::After(ordinal) => S13SpliceAnchor::After(ordinal),
+                    })
+                    .collect(),
+                removed: part.removed,
+                paragraph_patches: part
+                    .paragraph_patches
+                    .into_iter()
+                    .filter(|patch| !section_only.contains(&patch.ordinal))
+                    .collect(),
+                legacy_paragraphs: part
+                    .legacy_paragraphs
+                    .into_iter()
+                    .filter(|legacy| !section_only.contains(&legacy.ordinal))
+                    .collect(),
+                table_patches: part.table_patches,
+                format_only: part
+                    .format_only
+                    .into_iter()
+                    .filter(|ord| !section_only.contains(ord))
+                    .collect(),
+            }
+        })
+        .collect();
+
+    let patched_parts = plan
+        .patched_parts
+        .into_iter()
+        .filter(|(part, _)| section_plan.is_none() || part != body_part)
+        .map(|(part, para_ids)| S13PatchedPart { part, para_ids })
+        .collect();
+
+    let whole_parts = plan
+        .whole_parts
+        .into_iter()
+        .filter(|part| !(part.part == body_part && (model_body || section_edits.is_some())))
+        .map(|part| S13WholePart {
+            part: part.part,
+            sha256: part.sha256,
+            changed: part.changed,
+        })
+        .collect();
+
+    S13ParagraphIds {
+        removed_comment_ids: Vec::new(),
+        section_edits,
+        assignments: plan
+            .assignments
+            .into_iter()
+            .map(|(part, ordinal, para_id)| S13ParagraphId {
+                part,
+                ordinal,
+                para_id,
+            })
+            .collect(),
+        patched_parts,
+        spliced_parts,
+        whole_parts,
+        touched_parts: plan
+            .touched_parts
+            .into_iter()
+            .map(|(part, touched)| S13TouchedPart { part, touched })
+            .collect(),
+    }
 }
 
 fn body_from_wire(wire: S9DocumentBodyWire) -> DocumentBody {
