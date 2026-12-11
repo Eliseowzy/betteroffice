@@ -1026,6 +1026,8 @@ pub struct TableFormatting {
     pub style_row_band_size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_col_band_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_cascade: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

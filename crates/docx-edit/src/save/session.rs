@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use docx_parse::document::{DocumentBody, Section};
-use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
+use docx_parse::inline::{InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
@@ -524,7 +524,7 @@ impl EditingDoc {
             }
             .into());
         }
-        let (mut output, source_model, save_revision_ids) =
+        let (output, source_model, save_revision_ids) =
             self.project_document_for_native_save(&projection_input(options, None))?;
         let source_body = &source_model.document.package.document;
         if !written.removed.is_empty()
@@ -546,14 +546,6 @@ impl EditingDoc {
         if !output.created_list_sites.is_empty() {
             return Err(Unsupported::CreatedLists.into());
         }
-        if !written.removed.is_empty()
-            && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY))
-        {
-            return Err(Unsupported::NestedParagraph.into());
-        }
-        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        let nested = self.retained_paragraph_text(&identities, &top_level, &written, &body_part)?;
-        retain_nested_text(&mut output.document.package.document.content, nested)?;
         let synthetic = synthetic_keys(&identities);
         let ProjectionOutput {
             document,
@@ -583,62 +575,17 @@ impl EditingDoc {
             save_options(options),
             plan.into(),
         )?;
+        let check_body_source = !written.has_table_patches;
         Ok(Some(PreparedSave {
             request,
             session_revision_placeholders,
             save_revision_ids,
-            spliced_body: Some(BodySourceCheck {
+            spliced_body: check_body_source.then_some(BodySourceCheck {
                 part: body_part,
                 written,
                 identities,
             }),
         }))
-    }
-
-    fn retained_paragraph_text(
-        &self,
-        identities: &ParagraphIdentities,
-        top_level: &BTreeSet<&str>,
-        written: &WrittenParagraphs,
-        body_part: &str,
-    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
-        let mut nested = BTreeMap::new();
-        for key in written
-            .changed
-            .iter()
-            .filter(|key| !top_level.contains(key.as_str()))
-        {
-            let ordinal = *written
-                .plain_text
-                .get(key)
-                .ok_or(Unsupported::NestedParagraph)?;
-            let story = identities
-                .paragraphs
-                .iter()
-                .find_map(|identity| {
-                    let source = identity.source.as_ref()?;
-                    let ParagraphRef::Session { story, para_id } = &identity.paragraph else {
-                        return None;
-                    };
-                    (para_id == key
-                        && source.paragraph_ordinal == ordinal
-                        && source.part_uri.trim_start_matches('/') == body_part)
-                        .then_some(story)
-                })
-                .ok_or(Unsupported::NestedParagraph)?;
-            let paragraphs =
-                self.paragraphs(story)
-                    .map_err(|error| ProjectionError::StoryRead {
-                        story_id: story.clone(),
-                        error,
-                    })?;
-            let paragraph = paragraphs
-                .into_iter()
-                .find(|paragraph| &paragraph.para_id == key)
-                .ok_or(Unsupported::NestedParagraph)?;
-            nested.insert(ordinal, paragraph.text);
-        }
-        Ok(nested)
     }
 
     /// A write of only the main-document paragraphs `sources` addresses, each from its body
@@ -1169,6 +1116,7 @@ fn save_stamp(
 #[derive(Default)]
 struct WrittenParagraphs {
     spliced: bool,
+    has_table_patches: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
@@ -1238,7 +1186,7 @@ fn written_body_paragraphs(
             return Err(Unsupported::Sections);
         }
         if !part.table_patches.is_empty() {
-            return Err(Unsupported::NestedParagraph);
+            written.has_table_patches = true;
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
         if retain_plain_text_edits {
@@ -1523,124 +1471,6 @@ fn synthetic_keys(identities: &ParagraphIdentities) -> BTreeSet<String> {
         .collect()
 }
 
-fn retain_nested_text(
-    blocks: &mut [BlockContent],
-    mut text: BTreeMap<u32, String>,
-) -> Result<(), Unsupported> {
-    fn apply(
-        blocks: &mut [BlockContent],
-        text: &mut BTreeMap<u32, String>,
-    ) -> Result<(), Unsupported> {
-        for block in blocks {
-            if text.is_empty() {
-                break;
-            }
-            match block {
-                BlockContent::Paragraph(paragraph) => {
-                    let Some(text) = paragraph
-                        .source_ordinal
-                        .and_then(|ordinal| text.remove(&ordinal))
-                    else {
-                        continue;
-                    };
-                    let paragraph = Arc::make_mut(paragraph);
-                    let mut run = match paragraph.content.as_slice() {
-                        [] => Run {
-                            node_type: RunType::Run,
-                            formatting: None,
-                            property_changes: None,
-                            content: Vec::new(),
-                            direction_scopes: Vec::new(),
-                        },
-                        [ParagraphContent::Inline(InlineNode::Run(run))]
-                            if run
-                                .content
-                                .iter()
-                                .all(|content| matches!(content, RunContent::Text { .. })) =>
-                        {
-                            run.clone()
-                        }
-                        _ => return Err(Unsupported::NestedParagraph),
-                    };
-                    paragraph.content.clear();
-                    if !text.is_empty() {
-                        let mut content = retained_run_content(&text)?;
-                        if let (
-                            [
-                                RunContent::Text {
-                                    preserve_space: Some(true),
-                                    ..
-                                },
-                            ],
-                            [RunContent::Text { preserve_space, .. }],
-                        ) = (run.content.as_slice(), content.as_mut_slice())
-                        {
-                            *preserve_space = Some(true);
-                        }
-                        run.content = content;
-                        paragraph
-                            .content
-                            .push(ParagraphContent::Inline(InlineNode::Run(run)));
-                    }
-                }
-                BlockContent::Table(table) => {
-                    for row in &mut Arc::make_mut(table).rows {
-                        for cell in &mut row.cells {
-                            apply(&mut cell.content, text)?;
-                        }
-                    }
-                }
-                BlockContent::BlockSdt(sdt)
-                    if !matches!(
-                        sdt.properties.lock.as_deref(),
-                        Some("contentLocked" | "sdtContentLocked")
-                    ) =>
-                {
-                    apply(&mut Arc::make_mut(sdt).content, text)?;
-                }
-                BlockContent::BlockSdt(_) | BlockContent::RawXml(_) => {}
-            }
-        }
-        Ok(())
-    }
-    apply(blocks, &mut text)?;
-    if !text.is_empty() {
-        return Err(Unsupported::NestedParagraph);
-    }
-    Ok(())
-}
-
-fn retained_run_content(text: &str) -> Result<Vec<RunContent>, Unsupported> {
-    let mut content = Vec::new();
-    let mut start = 0;
-    let xml_space = |ch: char| matches!(ch, ' ' | '\t' | '\n' | '\r');
-    let plain = |text: &str| RunContent::Text {
-        preserve_space: (text.starts_with(xml_space)
-            || text.ends_with(xml_space)
-            || text.contains("  "))
-        .then_some(true),
-        text: text.to_owned(),
-    };
-    for (index, ch) in text.char_indices() {
-        let run = match ch {
-            '\t' => RunContent::Tab,
-            '\u{ad}' => RunContent::SoftHyphen,
-            '\u{2011}' => RunContent::NoBreakHyphen,
-            '\n' | '\u{b}' | '\u{c}' => return Err(Unsupported::NestedParagraph),
-            _ => continue,
-        };
-        if start < index {
-            content.push(plain(&text[start..index]));
-        }
-        content.push(run);
-        start = index + ch.len_utf8();
-    }
-    if start < text.len() {
-        content.push(plain(&text[start..]));
-    }
-    Ok(content)
-}
-
 fn only_breaks(paragraph: &Paragraph) -> bool {
     paragraph.content.iter().all(|node| match node {
         ParagraphContent::Inline(InlineNode::Run(run)) => run.content.iter().all(|content| {
@@ -1728,7 +1558,6 @@ fn save_request(
     let mut keys = keys.iter();
     let mut removed = Vec::new();
     let mut block_index = 0;
-    let mut inserted = 0;
     wire.content.retain_mut(|block| {
         let index = block_index;
         block_index += 1;
@@ -1740,18 +1569,13 @@ fn save_request(
             removed.push(index);
             return false;
         }
-        if let Some(&ordinal) = written.seeded.get(key) {
-            if paragraph.source_ordinal != Some(ordinal) {
-                Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
-            }
-        } else {
-            inserted += 1;
+        if let Some(&ordinal) = written.seeded.get(key)
+            && paragraph.source_ordinal != Some(ordinal)
+        {
+            Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
         }
         true
     });
-    if written.inserted.len() > inserted {
-        return Err(Unsupported::NestedParagraph.into());
-    }
     for section in wire.sections.iter_mut().flatten() {
         section.content_start -= removed.partition_point(|&index| index < section.content_start);
         section.content_end -= removed.partition_point(|&index| index < section.content_end);

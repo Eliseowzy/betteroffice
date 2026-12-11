@@ -22,6 +22,7 @@ mod marker_index;
 mod markers_dispatch;
 mod paragraph;
 mod runs;
+mod sdt;
 mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;
@@ -579,7 +580,6 @@ impl ProjectionContext<'_, '_> {
         Ok(src.to_owned())
     }
 
-    #[allow(dead_code)]
     fn project_content_story(
         &mut self,
         id: &str,
@@ -624,6 +624,7 @@ struct StoryState {
     sdt_index: usize,
     table_paragraph_formatting: Option<Value>,
     table_run_formatting: Option<Value>,
+    in_table_cell: bool,
     attributes: Attrs,
     fields: fields_dispatch::StoryData,
     tables: tables_dispatch::StoryData,

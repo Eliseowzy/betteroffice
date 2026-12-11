@@ -4584,26 +4584,6 @@ impl EditingDoc {
             })
     }
 
-    /// Source ordinals of the paragraphs seeded into `story`.
-    pub(crate) fn seeded_ordinals(&self, story: &str) -> BTreeSet<u32> {
-        let Some(source) = self.source_index() else {
-            return BTreeSet::new();
-        };
-        source
-            .seed_states()
-            .get(story)
-            .map_or_else(BTreeSet::new, |state| {
-                state
-                    .units
-                    .iter()
-                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
-                        ((_, ordinal), 0) => Some(ordinal),
-                        _ => None,
-                    })
-                    .collect()
-            })
-    }
-
     pub(crate) fn first_unseeded_story(&self) -> Option<String> {
         let source = self.source_index()?;
         let seeded = source.seed_states();

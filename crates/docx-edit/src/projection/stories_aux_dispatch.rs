@@ -2,8 +2,8 @@ use docx_parse::BlockContent;
 use docx_parse::paragraph::Paragraph;
 
 use super::{
-    ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, StoryPosition,
-    StoryProjection,
+    Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks,
+    StoryPosition, StoryProjection, sdt, story,
 };
 use crate::ParagraphProperties;
 
@@ -32,6 +32,25 @@ pub(super) fn project_root(story_id: &str, blocks: &[BlockContent]) -> StoryProj
 impl ProjectionHooks for Hooks {
     fn family(&self) -> ProjectionFamily {
         ProjectionFamily::StoriesAux
+    }
+
+    fn lower(
+        &self,
+        context: &mut ProjectionContext<'_, '_>,
+        story: &mut StoryPosition<'_>,
+        input: LoweringInput<'_>,
+    ) -> Result<Lowered, ProjectionError> {
+        match input.kind {
+            "blockSdt" => Ok(Lowered::Blocks(sdt::block_sdt_from_payload(
+                context,
+                story,
+                input.payload,
+            )?)),
+            "opaque" if story::opaque_type(input.payload) == Some("blockSdt") => Ok(
+                Lowered::Blocks(sdt::opaque_block_sdt(context, story).unwrap_or_default()),
+            ),
+            _ => Ok(Lowered::Deferred),
+        }
     }
 
     fn finish_paragraph(

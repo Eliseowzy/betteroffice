@@ -255,10 +255,10 @@ fn split_final_table_cell() {
     let paragraphs: Value = serde_json::from_str(&session.paragraphs(cell).unwrap()).unwrap();
     assert_eq!(paragraphs.as_array().unwrap().len(), 2);
 
-    assert!(matches!(
-        session.save_docx(&SessionSaveOptions::default()),
-        Err(SessionSaveError::Unsupported(Unsupported::NestedParagraph))
-    ));
+    let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains("Cell text"));
+    assert!(xml.contains("Before table"));
 }
 
 #[test]

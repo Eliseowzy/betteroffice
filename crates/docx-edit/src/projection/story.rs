@@ -17,7 +17,7 @@ use super::{
     ProjectionHooks, StoryPosition, StoryProjection, StoryState, attr_string, embed_hook,
     fields_dispatch, markers_dispatch, paragraph, runs,
 };
-use super::{drawings, fields};
+use super::{drawings, fields, sdt};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct PlacedSegment {
@@ -520,6 +520,37 @@ fn finish_paragraph(
     Ok(Some(paragraph))
 }
 
+pub(super) fn build_nested_inline_content(
+    context: &mut ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    segments: &[StorySegment],
+    paragraph_attrs: &Attrs,
+) -> Result<Vec<ParagraphContent>, ProjectionError> {
+    let items: Vec<PlacedSegment> = segments
+        .iter()
+        .cloned()
+        .map(|segment| PlacedSegment {
+            offset: story.state.offset,
+            segment,
+            projected: None,
+        })
+        .collect();
+    let empty_breaks = LiveParagraphBreaks {
+        leading: &[],
+        trailing: &[],
+        leading_page: false,
+    };
+    lower_items(
+        context,
+        story,
+        paragraph_attrs,
+        &items,
+        None,
+        None,
+        &empty_breaks,
+    )
+}
+
 fn lower_items(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -732,6 +763,11 @@ fn lower_items(
                 }
                 SegmentContent::OtherEmbed { kind, payload } if kind == "math" => {
                     Some(vec![fields::math_from_payload(payload)])
+                }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "sdt" => {
+                    Some(vec![InlineNode::InlineSdt(Box::new(
+                        sdt::inline_sdt_from_payload(context, story, payload, attrs)?,
+                    ))])
                 }
                 _ => None,
             };

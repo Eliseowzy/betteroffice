@@ -65,17 +65,17 @@ const SWEEP: Record<string, string[]> = {
     'comments',
   ],
   'content-controls': [
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'field-code-marks': [
     'body paragraph # holding unprojected Fields/spanningField',
     'body paragraph # holding unprojected Fields/spanningField',
     'body paragraph # holding unprojected Fields/spanningField',
-    'an edit inside a table cell or content control',
+    'body paragraph # holding unprojected Fields/spanningField',
     'body paragraph # holding unprojected Fields/spanningField',
   ],
   'hyperlinks': [
@@ -165,9 +165,9 @@ const SWEEP: Record<string, string[]> = {
   'tables': [
     'saved',
     'saved',
-    'an edit inside a table cell or content control',
     'saved',
-    'an edit inside a table cell or content control',
+    'saved',
+    'saved',
   ],
   'tracked-changes': [
     'saved',

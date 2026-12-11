@@ -242,7 +242,7 @@ fn refuses_comments() {
 }
 
 #[test]
-fn refuses_an_edit_inside_a_table_cell() {
+fn saves_an_edit_inside_a_table_cell() {
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let session = open(&package(&format!("{}{table}", body())));
     let cell = session
@@ -260,10 +260,9 @@ fn refuses_an_edit_inside_a_table_cell() {
     session
         .insert_text(&cell, &paragraph, 0, "New ", None, None)
         .unwrap();
-    assert!(matches!(
-        session.save_docx(&SessionSaveOptions::default()),
-        Err(SessionSaveError::Unsupported(_))
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("New Cell text"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 const TWO_CELL_TABLE: &str = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell one</w:t></w:r></w:p><w:p w14:paraId="1A000011"><w:r><w:t>Cell two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
@@ -297,7 +296,7 @@ fn removes_a_body_paragraph_beside_an_untouched_table() {
 }
 
 #[test]
-fn refuses_removing_a_paragraph_inside_a_table_cell() {
+fn saves_removing_a_paragraph_inside_a_table_cell() {
     let session = open(&package(&body_with_table()));
     let cell = cell_story(&session);
     let (one, two) = (
@@ -307,7 +306,10 @@ fn refuses_removing_a_paragraph_inside_a_table_cell() {
     session
         .delete_range(&cell, &one, 8, &two, 8, None, None)
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("Cell one"));
+    assert!(!xml.contains("Cell two"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -392,13 +394,16 @@ fn refuses_a_section_break() {
 }
 
 #[test]
-fn refuses_a_table_property_edit() {
+fn saves_a_table_property_edit() {
     let table = r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let session = open(&package(&format!("{}{table}", body())));
     session
         .set_table_width(r#"{"story":"body","tableIndex":0}"#, 6000.0)
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:w="6000""#), "{xml}");
+    assert!(xml.contains("Cell text"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 const TABBED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Zeta</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>tabbed</w:t></w:r></w:p>"#;

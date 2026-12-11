@@ -2052,6 +2052,7 @@ record!(docx_parse::formatting::TableFormatting {
     shading,
     overlap,
     floating,
+    style_cascade => "styleCascade",
 } skip { bidi, style_row_band_size, style_col_band_size });
 
 record!(docx_parse::formatting::TableLook {

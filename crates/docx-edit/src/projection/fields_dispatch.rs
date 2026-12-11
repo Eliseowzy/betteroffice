@@ -10,7 +10,7 @@ use super::{
     Attrs, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, runs::AuthoredRuns, story::opaque_type,
 };
-use super::{breaks, drawings, fields, runs};
+use super::{breaks, drawings, fields, runs, sdt};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct Hooks;
@@ -228,6 +228,11 @@ impl ProjectionHooks for Hooks {
                     None,
                 )?,
             )])),
+            "sdt" => Ok(Lowered::Inline(vec![
+                docx_parse::paragraph::ParagraphContent::Inline(InlineNode::InlineSdt(Box::new(
+                    sdt::inline_sdt_from_payload(context, story, input.payload, &paragraph_attrs)?,
+                ))),
+            ])),
             _ => Ok(Lowered::Deferred),
         }
     }
