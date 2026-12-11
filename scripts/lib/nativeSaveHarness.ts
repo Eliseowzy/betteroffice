@@ -14,7 +14,7 @@ export { compareWithNative, createYrsSession, saveYrsDocx };
 export type { NativeComparison, YrsSession };
 
 export function buildCli(): void {
-  const run = spawnSync('cargo', ['build', '--release', '-p', 'betteroffice-docx-native-save', '--example', 'native_save'],
+  const run = spawnSync('cargo', ['build', '--release', '-p', 'betteroffice-docx-edit', '--example', 'native_save'],
     { cwd: ROOT, stdio: 'inherit' });
   if (run.status !== 0) throw new Error('cargo build of the native_save example failed');
 }
