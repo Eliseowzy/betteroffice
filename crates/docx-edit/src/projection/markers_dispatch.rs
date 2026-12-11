@@ -1,20 +1,26 @@
 use std::collections::{BTreeSet, HashMap};
 
+use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{
     BookmarkEnd, BookmarkEndType, BookmarkStart, BookmarkStartType, ContentPosition, InlineNode,
+    RunPropertyChange,
 };
-use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo};
+use docx_parse::paragraph::{
+    Paragraph, ParagraphContent, ParagraphPropertyChange, TrackedChangeInfo,
+};
+use serde_json::Value;
 use yrs::Any;
 
 use super::boundaries::{Boundary, BoundaryKind, insert_boundaries, paragraph_content_length};
 use super::{
-    Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks, StoryPosition,
+    Attrs, Lowered, ProjectionContext, ProjectionError, ProjectionFamily, ProjectionHooks,
+    StoryPosition, json_value, runs,
 };
 use crate::save::revision_ids::{SaveRevisionIds, js_space};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct Hooks;
-pub(super) const MARKS: &[&str] = &["ins", "del", "rPrChange"];
+pub(super) const MARKS: &[&str] = &["ins", "del"];
 
 #[derive(Default)]
 pub(super) struct StoryData {
@@ -203,8 +209,6 @@ impl ProjectionHooks for Hooks {
                     _ => true,
                 })
         };
-        let source_mark =
-            source.is_some_and(|source| source.p_pr_ins.is_some() || source.p_pr_del.is_some());
         for (kind, marker, retained) in [
             (
                 "pPrIns",
@@ -218,27 +222,18 @@ impl ProjectionHooks for Hooks {
             ),
         ] {
             let value = props.and_then(|props| props.values.get(kind));
-            *marker = if context.save_revision_ids.is_none()
-                || (!source_mark && is_session_revision(value))
-            {
-                tracked_info(
-                    value,
-                    None,
-                    &mut story.result.session_revision_placeholders,
-                    context.save_revision_ids.as_deref_mut(),
-                )
-            } else {
-                None
-            };
+            *marker = tracked_info(
+                value,
+                None,
+                &mut story.result.session_revision_placeholders,
+                context.save_revision_ids.as_deref_mut(),
+            );
             if marker.is_none() && live(kind) {
                 story.defer_here(self.family(), kind);
                 *marker = retained.cloned();
             }
         }
-        if live("pPrChange") {
-            story.defer_here(self.family(), "pPrChange");
-            paragraph.property_changes = source.and_then(|source| source.property_changes.clone());
-        }
+        paragraph.property_changes = paragraph_property_changes(context, story, props)?;
         paragraph
             .content
             .retain(|entry| !matches!(entry.node_type(), "bookmarkStart" | "bookmarkEnd"));
@@ -269,6 +264,136 @@ impl ProjectionHooks for Hooks {
     }
 }
 
+pub(super) fn any_revision_id(value: &Any) -> f64 {
+    match value {
+        Any::Number(id) if id.is_finite() => *id,
+        Any::BigInt(id) => *id as f64,
+        Any::String(id) => parse_js_number(id).unwrap_or_else(|| fnv53(id) as f64),
+        _ => 0.0,
+    }
+}
+
+fn normalize_change_info(
+    change: &mut Value,
+    placeholders: &mut BTreeSet<u64>,
+    save_ids: Option<&mut SaveRevisionIds>,
+) {
+    let Some(obj) = change.as_object_mut() else {
+        return;
+    };
+    let Some(info) = obj.get("info").and_then(Value::as_object) else {
+        return;
+    };
+    let id = info
+        .get("revisionId")
+        .or_else(|| info.get("id"))
+        .and_then(Value::as_str);
+    let Some(id) = id else { return };
+    if parse_js_number(id).is_some() {
+        return;
+    }
+    let author = info
+        .get("author")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
+        .to_owned();
+    let date = info
+        .get("date")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let (placeholder, number) = if let Some(save_ids) = save_ids {
+        save_ids.placeholder(id)
+    } else {
+        let placeholder = fnv53(id);
+        (placeholder, placeholder as f64)
+    };
+    placeholders.insert(placeholder);
+    let mut normalized = serde_json::Map::new();
+    normalized.insert("id".to_owned(), serde_json::json!(number));
+    normalized.insert("author".to_owned(), Value::String(author));
+    if let Some(date) = date {
+        normalized.insert("date".to_owned(), Value::String(date));
+    }
+    obj.insert("info".to_owned(), Value::Object(normalized));
+}
+
+pub(super) fn run_property_changes(
+    context: &mut ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    paragraph_attrs: &Attrs,
+    attributes: &Attrs,
+    source: Option<&TextFormatting>,
+) -> Result<Option<Vec<RunPropertyChange>>, ProjectionError> {
+    let Some(Any::Array(entries)) = attributes.get("rPrChange") else {
+        return Ok(None);
+    };
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut changes = Vec::with_capacity(entries.len());
+    for entry in entries.iter() {
+        let mut value = json_value(entry)?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.entry("type".to_owned())
+                .or_insert_with(|| Value::String("runPropertyChange".to_owned()));
+            let generated = obj
+                .get("info")
+                .and_then(|info| info.get("id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| parse_js_number(id).is_none());
+            if generated
+                && let Some(prev) = obj.get("previousAttributes").and_then(Value::as_object)
+            {
+                let formatted = runs::make_run_formatting(
+                    context,
+                    &story.state,
+                    paragraph_attrs,
+                    prev,
+                    source,
+                )?;
+                let formatted_val = match formatted {
+                    Some(fmt) => json_value(&fmt)?,
+                    None => Value::Object(serde_json::Map::new()),
+                };
+                obj.insert("previousFormatting".to_owned(), formatted_val);
+            }
+            normalize_change_info(
+                &mut value,
+                &mut story.result.session_revision_placeholders,
+                context.save_revision_ids.as_deref_mut(),
+            );
+        }
+        changes.push(serde_json::from_value::<RunPropertyChange>(value)?);
+    }
+    Ok(Some(changes))
+}
+
+fn paragraph_property_changes(
+    context: &mut ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    props: Option<&ParagraphProperties>,
+) -> Result<Option<Vec<ParagraphPropertyChange>>, ProjectionError> {
+    let Some(Any::Array(entries)) = props.and_then(|props| props.values.get("pPrChange")) else {
+        return Ok(None);
+    };
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut changes = Vec::with_capacity(entries.len());
+    for entry in entries.iter() {
+        let mut value = json_value(entry)?;
+        normalize_change_info(
+            &mut value,
+            &mut story.result.session_revision_placeholders,
+            context.save_revision_ids.as_deref_mut(),
+        );
+        changes.push(serde_json::from_value::<ParagraphPropertyChange>(value)?);
+    }
+    Ok(Some(changes))
+}
+
 pub(super) fn revision_id(value: &HashMap<String, Any>) -> Option<&Any> {
     let field = |key| {
         value
@@ -276,20 +401,6 @@ pub(super) fn revision_id(value: &HashMap<String, Any>) -> Option<&Any> {
             .filter(|value| !matches!(value, Any::Null | Any::Undefined))
     };
     field("revisionId").or_else(|| field("id"))
-}
-
-pub(super) fn is_session_revision(value: Option<&Any>) -> bool {
-    let Some(Any::Map(value)) = value else {
-        return false;
-    };
-    let Some(Any::String(id)) = revision_id(value) else {
-        return false;
-    };
-    id.split_once(':').is_some_and(|(client, clock)| {
-        [client, clock]
-            .into_iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    })
 }
 
 /// The change info a revision mark carries; a session revision gets a placeholder id unless `mapped`.

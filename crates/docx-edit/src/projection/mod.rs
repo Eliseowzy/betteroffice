@@ -16,6 +16,7 @@ use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 mod boundaries;
 mod breaks;
 mod drawings;
+mod fields;
 mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
@@ -1705,18 +1706,14 @@ mod tests {
             [ParagraphContent::Inline(docx_parse::inline::InlineNode::Run(run))]
                 if run.content == [docx_parse::inline::RunContent::Tab]
         ));
-        for (family, kind) in [
-            (ProjectionFamily::Fields, "tab"),
-            (ProjectionFamily::Markers, "rawBlock"),
-        ] {
-            assert!(output.deferred.contains(&ProjectionDeferral {
-                family,
-                kind: kind.to_owned(),
-                story_id: "body".to_owned(),
-                paragraph: Some(0),
-                block: kind == "rawBlock",
-            }));
-        }
+        assert!(!output.deferred.iter().any(|d| d.kind == "tab"));
+        assert!(output.deferred.contains(&ProjectionDeferral {
+            family: ProjectionFamily::Markers,
+            kind: "rawBlock".to_owned(),
+            story_id: "body".to_owned(),
+            paragraph: Some(0),
+            block: true,
+        }));
     }
 
     #[test]

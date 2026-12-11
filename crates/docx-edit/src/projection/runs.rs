@@ -8,10 +8,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::breaks::{self, LiveParagraphBreaks, RecordedBreak};
+use super::markers_dispatch;
 use super::paragraph::{good, same_option, set};
 use super::{
-    Attrs, ProjectionContext, ProjectionError, ProjectionFamily, StoryPosition, StoryState, decode,
-    json_value,
+    Attrs, ProjectionContext, ProjectionError, StoryPosition, StoryState, decode, json_value,
 };
 
 const ON_OFF: &[&str] = &[
@@ -196,7 +196,7 @@ pub(super) fn lower_plain<'a>(
     let mut current: Option<(Run, Properties, Option<usize>)> = None;
     let mut offset = 0;
     let mut span_index = 0;
-    for ((text, _), attrs) in items.iter().zip(live_attrs) {
+    for ((text, raw_attrs), attrs) in items.iter().zip(live_attrs) {
         let end = offset + text.chars().count();
         while offset < end {
             while spans
@@ -211,9 +211,10 @@ pub(super) fn lower_plain<'a>(
             let source = span.and_then(|span| sources[span.index].1);
             let run = make_run(
                 context,
-                &story.state,
+                story,
                 paragraph_attrs,
                 &text,
+                raw_attrs,
                 &attrs,
                 source,
             )?;
@@ -249,6 +250,7 @@ pub(super) fn lower_plain<'a>(
                     };
                     let same_format = if coalesce && span.is_some_and(|span| span.changed) {
                         current_run.formatting == run.formatting
+                            && current_run.property_changes == run.property_changes
                             && current_run.direction_scopes == run.direction_scopes
                     } else {
                         properties_equal(current_key, &key)
@@ -303,18 +305,21 @@ pub(super) fn direct_properties(attrs: &Properties) -> Properties {
 
 pub(super) fn make_run(
     context: &mut ProjectionContext<'_, '_>,
-    state: &StoryState,
+    story: &mut StoryPosition<'_>,
     paragraph_attrs: &Attrs,
     text: &str,
+    raw_attrs: &Attrs,
     attrs: &Properties,
     source: Option<&TextFormatting>,
 ) -> Result<Run, ProjectionError> {
     let live = direct(attrs);
-    let formatting = make_run_formatting(context, state, paragraph_attrs, attrs, source)?;
+    let formatting = make_run_formatting(context, &story.state, paragraph_attrs, attrs, source)?;
+    let property_changes =
+        markers_dispatch::run_property_changes(context, story, paragraph_attrs, raw_attrs, source)?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,
-        property_changes: None,
+        property_changes,
         content: run_content(text, &live),
         direction_scopes: decode(attrs.get("directionScopes"))?.unwrap_or_default(),
     })
@@ -994,11 +999,7 @@ fn restore(
     {
         return Ok(None);
     }
-    for boundary in recorded {
-        if boundary.property_changes.is_some() {
-            story.defer_here(ProjectionFamily::Markers, "rPrChange");
-        }
-    }
+    let _ = story;
     Ok(Some(result))
 }
 
@@ -1076,9 +1077,45 @@ fn source_spans(
     spans
 }
 
-struct TextMatch {
-    old: Range<usize>,
-    new: Range<usize>,
+pub(super) struct TextMatch {
+    pub(super) old: Range<usize>,
+    pub(super) new: Range<usize>,
+}
+
+pub(super) fn text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
+    source_text_matches(original, current)
+}
+
+pub(super) fn runs_flat_chars(runs: &[&Run]) -> Vec<char> {
+    let mut chars = Vec::new();
+    for run in runs {
+        for entry in &run.content {
+            match entry {
+                RunContent::Text { text, .. } | RunContent::InstrText { text } => {
+                    chars.extend(text.chars());
+                }
+                RunContent::Symbol { char, .. } => chars.extend(char.chars()),
+                RunContent::Tab => chars.push('\t'),
+                RunContent::SoftHyphen => chars.push('\u{ad}'),
+                RunContent::NoBreakHyphen => chars.push('\u{2011}'),
+                RunContent::Break { break_type, .. }
+                    if matches!(break_type.as_deref(), None | Some("textWrapping")) =>
+                {
+                    chars.push('\u{fffc}');
+                }
+                RunContent::FootnoteRef { .. }
+                | RunContent::EndnoteRef { .. }
+                | RunContent::CommentReference { .. }
+                | RunContent::Drawing { .. }
+                | RunContent::Shape { .. }
+                | RunContent::HorizontalRule { .. }
+                | RunContent::Chart { .. }
+                | RunContent::OpaqueDrawing { .. } => chars.push('\u{fffc}'),
+                _ => {}
+            }
+        }
+    }
+    chars
 }
 
 const MATCH_BUDGET: usize = 1 << 20;

@@ -10,7 +10,7 @@ use super::{
     Attrs, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, runs::AuthoredRuns, story::opaque_type,
 };
-use super::{breaks, drawings, runs};
+use super::{breaks, drawings, fields, runs};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct Hooks;
@@ -190,6 +190,44 @@ impl ProjectionHooks for Hooks {
                 .into_iter()
                 .collect(),
             )),
+            "field"
+                if super::attr_string(input.payload, "modelKind") != Some("commentReference") =>
+            {
+                Ok(Lowered::Inline(vec![
+                    docx_parse::paragraph::ParagraphContent::Inline(fields::field_from_payload(
+                        context,
+                        &story.state,
+                        &paragraph_attrs,
+                        input.payload,
+                        &input.segment.attributes,
+                    )?),
+                ]))
+            }
+            "math" => Ok(Lowered::Inline(vec![
+                docx_parse::paragraph::ParagraphContent::Inline(fields::math_from_payload(
+                    input.payload,
+                )),
+            ])),
+            "noteRef" => Ok(Lowered::Inline(vec![runs::inline(fields::note_ref_run(
+                input.payload,
+                &input.segment.attributes,
+            )?)])),
+            "tab" => Ok(Lowered::Inline(vec![runs::inline(fields::tab_run(
+                context,
+                story,
+                &paragraph_attrs,
+                &input.segment.attributes,
+                None,
+            )?)])),
+            "break" => Ok(Lowered::Inline(vec![runs::inline(
+                fields::break_run_inline(
+                    context,
+                    story,
+                    &paragraph_attrs,
+                    &input.segment.attributes,
+                    None,
+                )?,
+            )])),
             _ => Ok(Lowered::Deferred),
         }
     }

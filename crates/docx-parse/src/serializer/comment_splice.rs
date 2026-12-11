@@ -1447,6 +1447,7 @@ mod tests {
                     rsid: None,
                 },
                 previous_formatting: None,
+                previous_attributes: None,
                 current_formatting: run.formatting.clone(),
             }]);
         }

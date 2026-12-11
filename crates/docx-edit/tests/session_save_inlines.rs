@@ -282,3 +282,48 @@ fn saves_edits_beside_inline_image_and_preserves_media() {
     assert!(doc.contains(UNTOUCHED));
     assert_eq!(unzipped["word/media/image.png"], png);
 }
+
+#[test]
+fn saves_edits_beside_property_changes_and_moves() {
+    let body = concat!(
+        r#"<w:p w14:paraId="1A000050">"#,
+        r#"<w:pPr><w:jc w:val="center"/><w:pPrChange w:id="10" w:author="Source" w:date="2026-01-01T00:00:00Z"><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange></w:pPr>"#,
+        r#"<w:r><w:rPr><w:b/><w:rPrChange w:id="11" w:author="Source" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t xml:space="preserve">Bold </w:t></w:r>"#,
+        r#"<w:moveFrom w:id="12" w:author="Source" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Gone</w:delText></w:r></w:moveFrom>"#,
+        r#"<w:moveTo w:id="13" w:author="Source" w:date="2026-01-01T00:00:00Z"><w:r><w:t>Here</w:t></w:r></w:moveTo>"#,
+        r#"</w:p>"#,
+    );
+    let session = open(&package(body, ""));
+    let p0 = &paragraph_list(&session)[0].0;
+    session
+        .insert_text("body", p0, 0, "Prefix ", None, None)
+        .unwrap();
+
+    let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+    let doc = &xml_parts(&saved.bytes)["word/document.xml"];
+    assert!(doc.contains("Prefix "), "{doc}");
+    assert!(doc.contains("<w:pPrChange "), "{doc}");
+    assert!(doc.contains("<w:rPrChange "), "{doc}");
+    assert!(doc.contains("<w:moveFrom "), "{doc}");
+    assert!(doc.contains("<w:moveTo "), "{doc}");
+    assert!(doc.contains(UNTOUCHED));
+}
+
+#[test]
+fn saves_edits_beside_inline_math() {
+    let body = concat!(
+        r#"<w:p w14:paraId="1A000051"><w:r><w:t xml:space="preserve">Eq: </w:t></w:r>"#,
+        r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x+1</m:t></m:r></m:oMath></w:p>"#,
+    );
+    let session = open(&package(body, ""));
+    let p0 = &paragraph_list(&session)[0].0;
+    session
+        .insert_text("body", p0, 0, "See ", None, None)
+        .unwrap();
+
+    let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+    let doc = &xml_parts(&saved.bytes)["word/document.xml"];
+    assert!(doc.contains("See Eq: "), "{doc}");
+    assert!(doc.contains("oMath"), "{doc}");
+    assert!(doc.contains(UNTOUCHED));
+}

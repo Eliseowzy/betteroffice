@@ -51,7 +51,7 @@ fn parse_rotate_deg(transform: &str) -> Option<f64> {
     deg.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
-fn resolve_media_in_value(
+pub(super) fn resolve_media_in_value(
     context: &ProjectionContext<'_, '_>,
     value: &mut Value,
 ) -> Result<(), ProjectionError> {

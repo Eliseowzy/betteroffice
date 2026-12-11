@@ -12,12 +12,12 @@ use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
 
 use super::breaks::{self, BlockBreakKind, LiveParagraphBreaks};
-use super::drawings;
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
     ProjectionHooks, StoryPosition, StoryProjection, StoryState, attr_string, embed_hook,
     fields_dispatch, markers_dispatch, paragraph, runs,
 };
+use super::{drawings, fields};
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
 
 pub(super) struct PlacedSegment {
@@ -492,6 +492,7 @@ fn finish_paragraph(
         content = breaks::with_live_leading_page(content, live_breaks);
     }
     if let Some(source) = source {
+        fields::restore_line_breaks(&mut content, Some(source));
         drawings::restore_nested_ordinals(&mut content, &source.content);
         carry_side_markers(story, &mut content, &source.content);
     }
@@ -625,10 +626,7 @@ fn lower_items(
             continue;
         }
         let untracked_hyperlink = fields_dispatch::hyperlink_key(&item.attributes).filter(|_| {
-            !has_mark(item, "ins")
-                && !has_mark(item, "del")
-                && !has_mark(item, "rPrChange")
-                && !has_mark(item, "fieldResult")
+            !has_mark(item, "ins") && !has_mark(item, "del") && !has_mark(item, "fieldResult")
         });
         if let Some(link_key) = untracked_hyperlink {
             let children: Option<Vec<InlineNode>> = match &item.content {
@@ -642,8 +640,16 @@ fn lower_items(
                         slices
                             .into_iter()
                             .map(|(text, source)| {
-                                runs::make_run(context, &story.state, attrs, &text, &mark, source)
-                                    .map(InlineNode::Run)
+                                runs::make_run(
+                                    context,
+                                    story,
+                                    attrs,
+                                    &text,
+                                    &item.attributes,
+                                    &mark,
+                                    source,
+                                )
+                                .map(InlineNode::Run)
                             })
                             .collect::<Result<Vec<_>, _>>()?,
                     )
@@ -712,6 +718,21 @@ fn lower_items(
                         .into_iter()
                         .collect(),
                 ),
+                SegmentContent::OtherEmbed { kind, payload }
+                    if kind == "field"
+                        && attr_string(payload, "modelKind") != Some("commentReference") =>
+                {
+                    Some(vec![fields::field_from_payload(
+                        context,
+                        &story.state,
+                        attrs,
+                        payload,
+                        &item.attributes,
+                    )?])
+                }
+                SegmentContent::OtherEmbed { kind, payload } if kind == "math" => {
+                    Some(vec![fields::math_from_payload(payload)])
+                }
                 _ => None,
             };
             if let Some(children) = children {
@@ -767,8 +788,15 @@ fn lower_items(
                     let nodes = slices
                         .into_iter()
                         .map(|(text, source)| {
-                            let run =
-                                runs::make_run(context, &story.state, attrs, &text, &mark, source)?;
+                            let run = runs::make_run(
+                                context,
+                                story,
+                                attrs,
+                                &text,
+                                &item.attributes,
+                                &mark,
+                                source,
+                            )?;
                             Ok(match &link_template {
                                 Some(template) => {
                                     let mut link = template.clone();
@@ -850,8 +878,16 @@ fn lower_items(
                         let runs = slices
                             .into_iter()
                             .map(|(text, source)| {
-                                runs::make_run(context, &story.state, attrs, &text, &mark, source)
-                                    .map(runs::inline)
+                                runs::make_run(
+                                    context,
+                                    story,
+                                    attrs,
+                                    &text,
+                                    &item.attributes,
+                                    &mark,
+                                    source,
+                                )
+                                .map(runs::inline)
                             })
                             .collect::<Result<_, _>>()?;
                         Lowered::Inline(runs)
@@ -865,7 +901,7 @@ fn lower_items(
             }
             SegmentContent::OtherEmbed { kind, payload } => {
                 let hook = embed_hook(kind, payload);
-                match hook.lower(
+                let lowered = hook.lower(
                     context,
                     story,
                     LoweringInput {
@@ -873,7 +909,68 @@ fn lower_items(
                         payload,
                         segment: item,
                     },
-                )? {
+                )?;
+                if matches!(lowered, Lowered::Inline(_))
+                    && let Some((node_type, info)) = tracked_mark(context, story, item)
+                {
+                    let Lowered::Inline(nodes) = lowered else {
+                        unreachable!()
+                    };
+                    let link_template = fields_dispatch::create_hyperlink(&item.attributes);
+                    let mut wrapped = Vec::with_capacity(nodes.len());
+                    for node in nodes {
+                        let ParagraphContent::Inline(mut child) = node else {
+                            continue;
+                        };
+                        if let InlineNode::Run(run) = &mut child
+                            && run.property_changes.is_none()
+                        {
+                            run.property_changes = markers_dispatch::run_property_changes(
+                                context,
+                                story,
+                                attrs,
+                                &item.attributes,
+                                None,
+                            )?;
+                        }
+                        if let Some(template) = &link_template
+                            && matches!(
+                                child,
+                                InlineNode::Run(_)
+                                    | InlineNode::Math(_)
+                                    | InlineNode::InlineSdt(_)
+                                    | InlineNode::SimpleField(_)
+                                    | InlineNode::ComplexField(_)
+                            )
+                        {
+                            let mut link = template.clone();
+                            fields_dispatch::add_to_hyperlink(&mut link, child);
+                            child = InlineNode::Hyperlink(Box::new(link));
+                        }
+                        wrapped.push(child);
+                    }
+                    if !wrapped.is_empty() {
+                        match content.last_mut() {
+                            Some(ParagraphContent::Tracked(previous))
+                                if previous.node_type == node_type
+                                    && (previous.info.id == info.id
+                                        || previous.info.id.to_bits() == info.id.to_bits())
+                                    && previous.info.author == info.author
+                                    && previous.info.date == info.date =>
+                            {
+                                previous.content.extend(wrapped);
+                            }
+                            _ => content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: wrapped,
+                            })),
+                        }
+                    }
+                    index += 1;
+                    continue;
+                }
+                match lowered {
                     Lowered::Deferred
                         if context.native_save
                             && story.id == "body"
@@ -939,22 +1036,15 @@ fn tracked_mark(
     story: &mut StoryPosition<'_>,
     item: &StorySegment,
 ) -> Option<(&'static str, TrackedChangeInfo)> {
-    let other = ["fieldResult", "rPrChange"]
-        .iter()
-        .any(|kind| has_mark(item, kind));
+    if has_mark(item, "fieldResult") {
+        return None;
+    }
     let (key, kind) = match (has_mark(item, "ins"), has_mark(item, "del")) {
-        _ if other => return None,
         (true, _) => ("ins", "insertion"),
         (false, true) => ("del", "deletion"),
         _ => return None,
     };
     let stamp = item.attributes.get(key);
-    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
-        return None;
-    }
-    if key == "ins" && has_mark(item, "del") {
-        story.defer_here(ProjectionFamily::Markers, "del");
-    }
     let Some(Any::Map(value)) = stamp else {
         return None;
     };
