@@ -363,13 +363,23 @@ fn saves_final_section_margins() {
 }
 
 #[test]
-fn refuses_part_metadata() {
+fn saves_section_part_metadata() {
     let session = open(&package(&body()));
     session
         .set_part_metadata(
             r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#,
             "[]",
         )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+}
+
+#[test]
+fn refuses_part_metadata() {
+    let session = open(&package(&body()));
+    session
+        .set_part_metadata(r#"{"body":{"other":true}}"#, "[]")
         .unwrap();
     assert_eq!(refusal(&session), Unsupported::PackageMetadata);
 }
