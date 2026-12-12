@@ -73,6 +73,7 @@ mod fmath;
 pub mod hooks;
 mod line_fit;
 mod line_geometry;
+mod mark_style;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;
