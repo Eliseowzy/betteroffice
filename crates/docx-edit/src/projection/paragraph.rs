@@ -96,10 +96,12 @@ pub(super) fn formatting(
         )
         .and_then(|value| value.as_object().cloned());
     if let Some(resolved) = &mut inherited {
+        let stripped = strip_sdt_suffixes(story_id);
+        let nested =
+            !story.in_table_cell && crate::structured::source::story_root(stripped) != stripped;
         if numbering.is_none() && resolved.contains_key("numPr") {
             inherited = None;
-        } else if numbering.is_some() || crate::structured::source::story_root(story_id) != story_id
-        {
+        } else if numbering.is_some() || nested {
             resolved.retain(|key, _| {
                 ["autoSpaceDE", "autoSpaceDN", "adjustRightInd"].contains(&key.as_str())
             });
@@ -323,4 +325,15 @@ pub(super) fn same(left: &Value, right: &Value) -> bool {
         }
     }
     true
+}
+
+fn strip_sdt_suffixes(mut story_id: &str) -> &str {
+    while let Some((prefix, tail)) = story_id.rsplit_once(":sdt") {
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            story_id = prefix;
+        } else {
+            break;
+        }
+    }
+    story_id
 }

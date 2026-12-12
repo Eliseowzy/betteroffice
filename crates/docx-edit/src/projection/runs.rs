@@ -7,10 +7,11 @@ use docx_parse::theme::{Theme, resolve_theme_font_ref};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::breaks::{self, LiveParagraphBreaks, RecordedBreak};
+use super::markers_dispatch;
 use super::paragraph::{good, same_option, set};
 use super::{
-    Attrs, ProjectionContext, ProjectionError, ProjectionFamily, StoryPosition, StoryState, decode,
-    json_value,
+    Attrs, ProjectionContext, ProjectionError, StoryPosition, StoryState, decode, json_value,
 };
 
 const ON_OFF: &[&str] = &[
@@ -58,15 +59,17 @@ const BOOLEAN_MARKS: &[&str] = &[
 type Properties = Map<String, Value>;
 pub(super) type SourceRun<'a> = (String, Option<&'a TextFormatting>);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OriginalBoundary {
-    text: String,
-    marks_key: Option<String>,
-    formatting: Option<TextFormatting>,
-    breaks: Option<Vec<Value>>,
-    note_marks: Option<Vec<Value>>,
-    property_changes: Option<Vec<docx_parse::inline::RunPropertyChange>>,
+pub(super) struct OriginalBoundary {
+    pub(super) text: String,
+    pub(super) marks_key: Option<String>,
+    pub(super) formatting: Option<TextFormatting>,
+    pub(super) breaks: Option<Vec<RecordedBreak>>,
+    pub(super) note_marks: Option<Vec<Value>>,
+    pub(super) property_changes: Option<Vec<docx_parse::inline::RunPropertyChange>>,
+    pub(super) inline: Option<bool>,
+    pub(super) formats_run: Option<bool>,
 }
 
 pub(super) struct AuthoredRuns<'a> {
@@ -120,13 +123,8 @@ impl<'a> AuthoredRuns<'a> {
         })
     }
 
-    pub(super) fn has_note_marks(&self) -> bool {
-        self.boundaries.iter().any(|boundary| {
-            boundary
-                .note_marks
-                .as_ref()
-                .is_some_and(|marks| !marks.is_empty())
-        })
+    pub(super) fn boundaries(&self) -> &[OriginalBoundary] {
+        &self.boundaries
     }
 
     fn sources(&self, live: impl FnOnce() -> String) -> Vec<SourceRun<'_>> {
@@ -150,7 +148,8 @@ pub(super) fn lower_plain<'a>(
     items: &[(&str, &Attrs)],
     authored: &'a AuthoredRuns<'_>,
     mapped_sources: Option<Vec<SourceRun<'a>>>,
-) -> Result<Vec<ParagraphContent>, ProjectionError> {
+    live_breaks: Option<&LiveParagraphBreaks<'_>>,
+) -> Result<(Vec<ParagraphContent>, bool), ProjectionError> {
     let live: String = items.iter().map(|(text, _)| *text).collect();
     let restore_boundaries = mapped_sources.is_none();
     let sources = mapped_sources.unwrap_or_else(|| authored.sources(|| live.clone()));
@@ -166,9 +165,10 @@ pub(super) fn lower_plain<'a>(
             &live,
             items,
             &live_attrs,
+            live_breaks,
         )?
     {
-        return Ok(content);
+        return Ok((content, true));
     }
 
     let source_text: String = sources.iter().map(|(text, _)| text.as_str()).collect();
@@ -187,7 +187,7 @@ pub(super) fn lower_plain<'a>(
     let mut current: Option<(Run, Properties, Option<usize>)> = None;
     let mut offset = 0;
     let mut span_index = 0;
-    for ((text, _), attrs) in items.iter().zip(live_attrs) {
+    for ((text, raw_attrs), attrs) in items.iter().zip(live_attrs) {
         let end = offset + text.chars().count();
         while offset < end {
             while spans
@@ -202,9 +202,10 @@ pub(super) fn lower_plain<'a>(
             let source = span.and_then(|span| sources[span.index].1);
             let run = make_run(
                 context,
-                &story.state,
+                story,
                 paragraph_attrs,
                 &text,
+                raw_attrs,
                 &attrs,
                 source,
             )?;
@@ -240,6 +241,7 @@ pub(super) fn lower_plain<'a>(
                     };
                     let same_format = if coalesce && span.is_some_and(|span| span.changed) {
                         current_run.formatting == run.formatting
+                            && current_run.property_changes == run.property_changes
                             && current_run.direction_scopes == run.direction_scopes
                     } else {
                         properties_equal(current_key, &key)
@@ -262,17 +264,16 @@ pub(super) fn lower_plain<'a>(
     if let Some((run, _, _)) = current {
         projected.push(inline(run));
     }
-    Ok(projected)
+    Ok((projected, false))
 }
 
-pub(super) fn make_run(
+pub(super) fn make_run_formatting(
     context: &mut ProjectionContext<'_, '_>,
     state: &StoryState,
     paragraph_attrs: &Attrs,
-    text: &str,
     attrs: &Properties,
     source: Option<&TextFormatting>,
-) -> Result<Run, ProjectionError> {
+) -> Result<Option<TextFormatting>, ProjectionError> {
     let style = attrs
         .get("runStyle")
         .and_then(|style| style.get("styleId"))
@@ -286,11 +287,30 @@ pub(super) fn make_run(
     };
     let inherited = direct(&inherited.into_iter().collect());
     let live = direct(attrs);
-    let formatting = relative(attrs, &live, &inherited, source, context.theme)?;
+    relative(attrs, &live, &inherited, source, context.theme)
+}
+
+pub(super) fn direct_properties(attrs: &Properties) -> Properties {
+    direct(attrs)
+}
+
+pub(super) fn make_run(
+    context: &mut ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    paragraph_attrs: &Attrs,
+    text: &str,
+    raw_attrs: &Attrs,
+    attrs: &Properties,
+    source: Option<&TextFormatting>,
+) -> Result<Run, ProjectionError> {
+    let live = direct(attrs);
+    let formatting = make_run_formatting(context, &story.state, paragraph_attrs, attrs, source)?;
+    let property_changes =
+        markers_dispatch::run_property_changes(context, story, paragraph_attrs, raw_attrs, source)?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,
-        property_changes: None,
+        property_changes,
         content: run_content(text, &live),
         direction_scopes: decode(attrs.get("directionScopes"))?.unwrap_or_default(),
     })
@@ -882,35 +902,42 @@ fn restore(
     text: &str,
     items: &[(&str, &Attrs)],
     attrs: &[Properties],
+    live_breaks: Option<&LiveParagraphBreaks<'_>>,
 ) -> Result<Option<Vec<ParagraphContent>>, ProjectionError> {
-    if boundaries.is_empty()
-        || boundaries.iter().any(|boundary| {
-            boundary
-                .breaks
-                .as_ref()
-                .is_some_and(|breaks| !breaks.is_empty())
-                || boundary
-                    .note_marks
-                    .as_ref()
-                    .is_some_and(|marks| !marks.is_empty())
-        })
-        || text
-            != boundaries
-                .iter()
-                .map(|boundary| boundary.text.as_str())
-                .collect::<String>()
+    if boundaries.is_empty() {
+        return Ok(None);
+    }
+    let recorded_owned;
+    let recorded: &[OriginalBoundary] = match live_breaks {
+        Some(live) => {
+            recorded_owned = breaks::live_run_boundaries(boundaries, live);
+            &recorded_owned
+        }
+        None => boundaries,
+    };
+    if recorded.iter().any(|boundary| {
+        boundary
+            .note_marks
+            .as_ref()
+            .is_some_and(|marks| !marks.is_empty())
+            && !boundary.text.is_empty()
+    }) || text
+        != recorded
+            .iter()
+            .map(|boundary| boundary.text.as_str())
+            .collect::<String>()
     {
         return Ok(None);
     }
-    let source_matches = sources.len() == boundaries.len()
+    let source_matches = sources.len() == recorded.len()
         && sources
             .iter()
-            .zip(boundaries)
+            .zip(recorded)
             .all(|((text, _), boundary)| text == &boundary.text);
     let mut current = items.iter().zip(attrs).peekable();
     let mut consumed = 0;
-    let mut result = Vec::with_capacity(boundaries.len());
-    for (index, boundary) in boundaries.iter().enumerate() {
+    let mut result = Vec::with_capacity(recorded.len());
+    for (index, boundary) in recorded.iter().enumerate() {
         let expected = marks_key(boundary.marks_key.as_deref())?;
         let mut remaining = boundary.text.encode_utf16().count();
         while remaining != 0 {
@@ -940,10 +967,31 @@ fn restore(
             formatting.font_family = source.and_then(|source| source.font_family.clone());
             formatting.language = source.and_then(|source| source.language.clone());
         }
-        let content = run_content(&boundary.text, &direct(&expected));
-        if !content.iter().all(is_plain) {
+        let expected_direct = direct(&expected);
+        if !run_content(&boundary.text, &expected_direct)
+            .iter()
+            .all(is_plain)
+        {
             return Ok(None);
         }
+        let content = if let Some(marks) = boundary
+            .note_marks
+            .as_ref()
+            .filter(|marks| !marks.is_empty())
+        {
+            marks
+                .iter()
+                .map(|mark| {
+                    if mark.as_str() == Some("endnote") {
+                        RunContent::EndnoteRefMark
+                    } else {
+                        RunContent::FootnoteRefMark
+                    }
+                })
+                .collect()
+        } else {
+            breaks::boundary_content(boundary, &expected_direct)
+        };
         result.push(inline(Run {
             node_type: RunType::Run,
             formatting: (formatting != TextFormatting::default()).then_some(formatting),
@@ -955,11 +1003,12 @@ fn restore(
     if current.next().is_some() {
         return Ok(None);
     }
-    for boundary in boundaries {
-        if boundary.property_changes.is_some() {
-            story.defer_here(ProjectionFamily::Markers, "rPrChange");
-        }
+    if let Some(live) = live_breaks
+        && !breaks::paragraph_breaks_are_live(&result, live)
+    {
+        return Ok(None);
     }
+    let _ = story;
     Ok(Some(result))
 }
 
@@ -1037,9 +1086,45 @@ fn source_spans(
     spans
 }
 
-struct TextMatch {
-    old: Range<usize>,
-    new: Range<usize>,
+pub(super) struct TextMatch {
+    pub(super) old: Range<usize>,
+    pub(super) new: Range<usize>,
+}
+
+pub(super) fn text_matches(original: &[char], current: &[char]) -> Vec<TextMatch> {
+    source_text_matches(original, current)
+}
+
+pub(super) fn runs_flat_chars(runs: &[&Run]) -> Vec<char> {
+    let mut chars = Vec::new();
+    for run in runs {
+        for entry in &run.content {
+            match entry {
+                RunContent::Text { text, .. } | RunContent::InstrText { text } => {
+                    chars.extend(text.chars());
+                }
+                RunContent::Symbol { char, .. } => chars.extend(char.chars()),
+                RunContent::Tab => chars.push('\t'),
+                RunContent::SoftHyphen => chars.push('\u{ad}'),
+                RunContent::NoBreakHyphen => chars.push('\u{2011}'),
+                RunContent::Break { break_type, .. }
+                    if matches!(break_type.as_deref(), None | Some("textWrapping")) =>
+                {
+                    chars.push('\u{fffc}');
+                }
+                RunContent::FootnoteRef { .. }
+                | RunContent::EndnoteRef { .. }
+                | RunContent::CommentReference { .. }
+                | RunContent::Drawing { .. }
+                | RunContent::Shape { .. }
+                | RunContent::HorizontalRule { .. }
+                | RunContent::Chart { .. }
+                | RunContent::OpaqueDrawing { .. } => chars.push('\u{fffc}'),
+                _ => {}
+            }
+        }
+    }
+    chars
 }
 
 const MATCH_BUDGET: usize = 1 << 20;
@@ -1215,7 +1300,7 @@ fn edit_midpoint(
     None
 }
 
-fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
+pub(super) fn run_content(text: &str, formatting: &Properties) -> Vec<RunContent> {
     let fonts: Vec<_> = ["ascii", "hAnsi", "eastAsia", "cs"]
         .into_iter()
         .filter_map(|slot| {
@@ -1310,6 +1395,8 @@ mod tests {
             breaks: None,
             note_marks: None,
             property_changes: None,
+            inline: None,
+            formats_run: None,
         };
         let attrs = json!({"underline":{"style":"single","color":{"rgb":"FF0000"}}});
         assert!(
@@ -1320,6 +1407,7 @@ mod tests {
                 "A",
                 &[("A", &Attrs::new())],
                 &[attrs.as_object().unwrap().clone()],
+                None,
             )
             .unwrap()
             .is_some()

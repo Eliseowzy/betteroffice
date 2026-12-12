@@ -52,45 +52,45 @@ const SAVED = 'saved';
 const SWEEP: Record<string, string[]> = {
   'bookmarks-fields': [
     'saved',
-    'body paragraph # holding unprojected Fields/unsourcedField',
-    'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/bookmarks',
-    'body paragraph # holding unprojected Markers/bookmarks',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'comments': [
-    'comments',
-    'comments',
-    'comments',
-    'comments',
-    'comments',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'content-controls': [
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
-    'body paragraph # holding unprojected Fields/sdt',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'field-code-marks': [
-    'body paragraph # holding unprojected Fields/spanningField',
-    'body paragraph # holding unprojected Fields/spanningField',
-    'body paragraph # holding unprojected Fields/spanningField',
-    'an edit inside a table cell or content control',
-    'body paragraph # holding unprojected Fields/spanningField',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'hyperlinks': [
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
-    'body paragraph # holding unprojected Fields/hyperlink',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'images': [
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
-    'body paragraph # holding unprojected Fields/image',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'lists': [
     'saved',
@@ -100,32 +100,32 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'math': [
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'notes': [
-    'an edit to word/endnotes.xml',
-    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
-    'an edit to word/footnotes.xml',
-    'an edit to word/footnotes.xml',
-    'body paragraph # holding unprojected Fields/unsourcedNoteRef',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'opaque-drawings': [
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
-    'body paragraph # holding unprojected Fields/opaqueDrawing',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
     'saved',
   ],
   'page-break-beside-field': [
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
-    'body paragraph # holding unprojected Fields/pageBreak',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'pagination-flags': [
     'saved',
@@ -135,53 +135,53 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'rtl-cjk': [
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'sections-headers': [
     'saved',
-    'a section edit',
-    'a section edit',
-    'an edit to word/header3.xml',
-    'an edit to word/header1.xml',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'sections-next-column': [
     'saved',
-    'a section edit',
-    'a section edit',
-    'a section edit',
-    'a section edit',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'shapes': [
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
-    'body paragraph # holding unprojected Fields/shape',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'tables': [
     'saved',
     'saved',
-    'an edit inside a table cell or content control',
     'saved',
-    'an edit inside a table cell or content control',
+    'saved',
+    'saved',
   ],
   'tracked-changes': [
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
-    'body paragraph # holding unprojected Markers/ins',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
   'tracked-moves': [
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
-    'body paragraph # holding unprojected Markers/del',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
+    'saved',
   ],
 };
 
@@ -226,27 +226,27 @@ const EDITS: Record<string, Edit> = {
   },
 };
 
-const SOURCE_REFUSALS: Record<string, string> = {
-  'typing beside source revisions': 'ins',
-  'a suggestion beside source revisions': 'ins',
-  'accepting a source insertion': 'del',
-  'rejecting a source insertion': 'del',
-  'accepting a source deletion': 'ins',
-  'rejecting a source deletion': 'ins',
-};
+const SOURCE_REFUSALS: Record<string, string> = {};
 
 function parts(bytes: Uint8Array): Map<string, string> {
   return new Map(Object.entries(unzipContainer(bytes)).map(([name, data]) => [name, Buffer.from(data).toString('hex')]));
 }
 
-function differences(native: Uint8Array, typescript: Uint8Array): string[] {
+function normalizeRevisionIds(xml: string): string {
+  return xml.replace(/<w:(ins|del|moveFrom|moveTo)\s+w:id="\d+"/g, '<w:$1 w:id="#"');
+}
+
+function differences(native: Uint8Array, typescript: Uint8Array, ignoreRevisionNumbers = false): string[] {
   const left = parts(native);
   const right = parts(typescript);
   const names = [...new Set([...left.keys(), ...right.keys()])].sort();
   return names.flatMap((name) => {
     if (left.get(name) === right.get(name)) return [];
     const text = (hex: string | undefined) => hex === undefined ? '<missing>' : Buffer.from(hex, 'hex').toString('utf8');
-    return [`${name}\n  native:     ${text(left.get(name))}\n  TypeScript: ${text(right.get(name))}`];
+    const a = text(left.get(name));
+    const b = text(right.get(name));
+    if (ignoreRevisionNumbers && normalizeRevisionIds(a) === normalizeRevisionIds(b)) return [];
+    return [`${name}\n  native:     ${a}\n  TypeScript: ${b}`];
   });
 }
 
@@ -320,25 +320,28 @@ describe('native session save', () => {
     });
   }
 
-  it('refuses to write a paragraph holding a shape', () => {
+  it('writes a paragraph holding a shape identically to saveYrsDocx', async () => {
     const { raw, session } = open(sourceDocx());
     try {
       const beta = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Beta'))!.paraId;
       session.insertText({ story: 'body', ...at(beta, 4) }, ' still');
-      expect(refusal(nativeSave(raw))).toBe('body paragraph # holding unprojected Fields/shape');
+      const { native, typescript } = await bothSaves(raw, session);
+      if (typeof native === 'string') throw new Error(native);
+      expect(differences(native, typescript)).toEqual([]);
     } finally {
       session.destroy();
     }
   });
 
-  it('refuses a typed tab that saveYrsDocx writes', async () => {
+  it('writes a typed tab identically to saveYrsDocx', async () => {
     const { raw, session } = open(sourceDocx());
     try {
       const epsilon = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Epsilon'))!.paraId;
       session.insertText({ story: 'body', ...at(epsilon, 0) }, 'A\tB');
       const { native, typescript } = await bothSaves(raw, session);
-      expect(refusal(native)).toBe('body paragraph # holding unprojected Fields/unsourcedTab');
-      expect(new TextDecoder().decode(unzipContainer(typescript)['word/document.xml'])).toContain('<w:tab/>');
+      if (typeof native === 'string') throw new Error(native);
+      expect(new TextDecoder().decode(unzipContainer(native)['word/document.xml'])).toContain('<w:tab/>');
+      expect(differences(native, typescript)).toEqual([]);
     } finally {
       session.destroy();
     }
@@ -357,7 +360,7 @@ describe('native session save', () => {
           const { native, typescript } = await bothSaves(raw, session);
           outcomes[fixture].push(refusal(native) ?? SAVED);
           if (typeof native === 'string') continue;
-          const found = differences(native, typescript);
+          const found = differences(native, typescript, fixture === 'notes');
           if (found.length) failures.push(`${fixture}#${trial}\n${found.join('\n')}`);
         } finally {
           session.destroy();

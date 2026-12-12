@@ -13,11 +13,16 @@ use crate::save::revision_ids::SaveRevisionIds;
 use crate::seed::{RunInheritance, SourceMetadata};
 use crate::{EditError, EditingDoc, ParagraphProperties, StorySegment};
 
+mod boundaries;
+mod breaks;
+mod drawings;
+mod fields;
 mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
 mod paragraph;
 mod runs;
+mod sdt;
 mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;
@@ -323,9 +328,7 @@ impl SourceCache {
             blocks,
             ..SourceStory::default()
         };
-        if id == "body" {
-            source.index(id);
-        }
+        source.index(id);
         let source = Arc::new(source);
         self.stories.insert(id.to_owned(), Arc::clone(&source));
         Ok(source)
@@ -339,7 +342,6 @@ struct SourceStory {
     containers: BTreeMap<String, BlockContent>,
     children: Mutex<BTreeMap<String, Arc<SourceStory>>>,
     table_cells: Mutex<BTreeMap<String, Vec<Vec<usize>>>>,
-    has_comment_ranges: bool,
     has_revision_ranges: bool,
 }
 
@@ -358,7 +360,6 @@ impl SourceStory {
                     self.paragraphs
                         .entry(key)
                         .or_insert_with(|| Arc::clone(source));
-                    self.has_comment_ranges |= story::has_comment_ranges(block);
                     self.has_revision_ranges |= story::has_revision_ranges(block);
                     paragraph += 1;
                 }
@@ -448,7 +449,6 @@ struct CachedStory {
     markers_revision: u64,
     native_save: bool,
     projection: StoryProjection,
-    save_revision_ids: Option<Arc<SaveRevisionIds>>,
 }
 
 type PackageProjection = (
@@ -543,18 +543,40 @@ struct ProjectionContext<'a, 'doc> {
     input: &'a ProjectionInput,
     save_revision_ids: Option<&'a mut SaveRevisionIds>,
     source: &'a SourceStory,
-    package_body_has_sections: bool,
     markers: &'a MarkerIndex,
     source_index: Option<&'a SourceIndex>,
     source_metadata: Option<&'a SourceMetadata>,
     native_save: bool,
     inheritance: &'a mut RunInheritance,
     theme: &'a docx_parse::theme::Theme,
+    package_comments: &'a [docx_parse::comments::Comment],
+    comment_session_ids: Option<&'a BTreeMap<u64, String>>,
+    has_comment_reference_style: bool,
     visiting: BTreeSet<String>,
 }
 
 impl ProjectionContext<'_, '_> {
-    #[allow(dead_code)]
+    pub(super) fn resolve_media_src(&self, src: &str) -> Result<String, ProjectionError> {
+        if !src.starts_with("media:") {
+            return Ok(src.to_owned());
+        }
+        if let Some(url) = self
+            .input
+            .host
+            .media_urls
+            .as_ref()
+            .and_then(|urls| urls.get(src))
+        {
+            return Ok(url.clone());
+        }
+        if let Some(index) = docx_parse::media::media_token_index(src)
+            && let Some(table) = self.doc.media_table()
+        {
+            return table.data_url(index).map_err(ProjectionError::SourceParse);
+        }
+        Ok(src.to_owned())
+    }
+
     fn project_content_story(
         &mut self,
         id: &str,
@@ -571,13 +593,15 @@ impl ProjectionContext<'_, '_> {
             input: self.input,
             save_revision_ids: self.save_revision_ids.as_deref_mut(),
             source: source.as_deref().unwrap_or(&empty),
-            package_body_has_sections: false,
             markers: self.markers,
             source_index: self.source_index,
             source_metadata: self.source_metadata,
             native_save: self.native_save,
             inheritance: self.inheritance,
             theme: self.theme,
+            package_comments: self.package_comments,
+            comment_session_ids: self.comment_session_ids,
+            has_comment_reference_style: self.has_comment_reference_style,
             visiting: std::mem::take(&mut self.visiting),
         };
         let result = story::project(&mut child, id, state);
@@ -595,10 +619,12 @@ struct StoryState {
     paragraph_index: usize,
     offset: usize,
     paragraph_start: usize,
+    inline_start: usize,
     table_index: usize,
     sdt_index: usize,
     table_paragraph_formatting: Option<Value>,
     table_run_formatting: Option<Value>,
+    in_table_cell: bool,
     attributes: Attrs,
     fields: fields_dispatch::StoryData,
     tables: tables_dispatch::StoryData,
@@ -892,16 +918,33 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
     ) -> Result<ProjectionOutput, ProjectionError> {
-        self.project_package(input, false)
+        self.project_package(input, false, None)
             .map(|(output, _, _)| output)
+    }
+
+    pub(crate) fn source_comments(
+        &self,
+    ) -> Result<Vec<docx_parse::comments::Comment>, ProjectionError> {
+        let mut cache = self.projection.lock().unwrap();
+        cache.prepare_source(self)?;
+        Ok(cache
+            .source()?
+            .envelope
+            .document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default())
     }
 
     pub(crate) fn project_document_for_native_save(
         &self,
         input: &ProjectionInput,
+        comments_override: Option<(Vec<docx_parse::comments::Comment>, BTreeMap<u64, String>)>,
     ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError>
     {
-        let (output, source, ids) = self.project_package(input, true)?;
+        let (output, source, ids) = self.project_package(input, true, comments_override)?;
         Ok((output, source, ids.unwrap_or_default()))
     }
 
@@ -909,6 +952,7 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
         native_save: bool,
+        comments_override: Option<(Vec<docx_parse::comments::Comment>, BTreeMap<u64, String>)>,
     ) -> Result<PackageProjection, ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
@@ -924,8 +968,24 @@ impl EditingDoc {
             (source.document(self)?, Arc::clone(&source.envelope))
         };
         apply_host_metadata(&mut document, &input.host);
+        let comment_session_ids = if let Some((comments, session_ids)) = comments_override {
+            document.package.document.comments = if comments.is_empty() {
+                None
+            } else {
+                Some(comments)
+            };
+            Some(session_ids)
+        } else {
+            None
+        };
+        let package_comments: Vec<docx_parse::comments::Comment> = document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default();
         let mut projections = BTreeMap::new();
-        let mut save_revision_ids = None;
+        let mut save_revision_ids = native_save.then(SaveRevisionIds::default);
         {
             let mut roots = BTreeMap::new();
             for (id, kind, blocks) in auxiliary_roots(&document.package) {
@@ -956,17 +1016,31 @@ impl EditingDoc {
                 cache.stories.remove(aliases.get(id).unwrap_or(id));
             }
             for (id, (_, blocks)) in roots {
-                let (projection, ids) =
-                    self.project_root(&mut cache, &txn, &id, input, blocks, native_save)?;
-                if id == "body" {
-                    save_revision_ids = ids;
-                }
+                let projection = self.project_root(
+                    &mut cache,
+                    &txn,
+                    &id,
+                    input,
+                    blocks,
+                    native_save,
+                    save_revision_ids.as_mut(),
+                    &package_comments,
+                    comment_session_ids.as_ref(),
+                )?;
                 projections.insert(id, projection);
             }
         }
+        let save_revision_ids = save_revision_ids.map(Arc::new);
+        let body_keys = projections
+            .get("body")
+            .map(|p| p.paragraph_session_keys.as_slice())
+            .unwrap_or(&[]);
         assemble_stories(
+            self,
             &mut document,
+            &envelope.document.package.document,
             &projections,
+            body_keys,
             &aliases,
             input.host.sections.is_some(),
         )?;
@@ -1038,12 +1112,31 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let (mut projection, _) =
-            self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
+        let package_comments: Vec<docx_parse::comments::Comment> = cache
+            .source()?
+            .envelope
+            .document
+            .package
+            .document
+            .comments
+            .clone()
+            .unwrap_or_default();
+        let mut projection = self.project_root(
+            &mut cache,
+            &txn,
+            id,
+            input,
+            override_blocks,
+            false,
+            None,
+            &package_comments,
+            None,
+        )?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_root(
         &self,
         cache: &mut ProjectionCache,
@@ -1052,9 +1145,12 @@ impl EditingDoc {
         input: &ProjectionInput,
         override_blocks: Option<&[BlockContent]>,
         native_save: bool,
-    ) -> Result<(StoryProjection, Option<Arc<SaveRevisionIds>>), ProjectionError> {
+        save_revision_ids: Option<&mut SaveRevisionIds>,
+        package_comments: &[docx_parse::comments::Comment],
+        comment_session_ids: Option<&BTreeMap<u64, String>>,
+    ) -> Result<StoryProjection, ProjectionError> {
         if let Some(blocks) = override_blocks {
-            return Ok((stories_aux_dispatch::project_root(id, blocks), None));
+            return Ok(stories_aux_dispatch::project_root(id, blocks));
         }
         let body = id == "body";
         let envelope = Arc::clone(&cache.source()?.envelope);
@@ -1094,26 +1190,27 @@ impl EditingDoc {
             .unwrap_or_default();
         let markers = self.projection_markers.lock().unwrap();
         let markers_revision = markers.revision(id);
-        let cacheable = input.root_stories.is_none() && (!body || input.revision_ids.is_empty());
-        let same_styles = body
-            && cache
-                .styles
-                .as_ref()
-                .is_some_and(|(styles, _)| *styles == input.host.styles);
-        let same_theme = body && cache.theme.as_ref() == Some(&input.host.theme);
+        let cacheable =
+            !native_save && input.root_stories.is_none() && input.revision_ids.is_empty();
+        let same_styles = cache
+            .styles
+            .as_ref()
+            .is_some_and(|(styles, _)| *styles == input.host.styles);
+        let same_theme = cache.theme.as_ref() == Some(&input.host.theme);
         if cacheable
-            && (!body || (same_styles && same_theme && cache.sections == Some(has_sections)))
+            && same_styles
+            && same_theme
+            && (!body || cache.sections == Some(has_sections))
             && let Some(cached) = cache.stories.get(id)
             && cached.revision == revision
             && cached.markers_revision == markers_revision
-            && (!body || cached.native_save == native_save)
+            && cached.native_save == native_save
         {
-            return Ok((cached.projection.clone(), cached.save_revision_ids.clone()));
+            return Ok(cached.projection.clone());
         }
 
         let source = cache.source()?.story(self, id)?;
-        let mut save_revision_ids = (body && native_save).then(SaveRevisionIds::default);
-        let projection = if body {
+        let projection = if body || crate::story_text(txn, id).is_some() {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
             if !same_styles {
@@ -1135,7 +1232,9 @@ impl EditingDoc {
                 cache.styles = Some((input.host.styles.clone(), inheritance));
             }
             cache.theme = Some(input.host.theme.clone());
-            cache.sections = Some(has_sections);
+            if body {
+                cache.sections = Some(has_sections);
+            }
             let default_theme = docx_parse::theme::Theme::default();
             let theme = input
                 .host
@@ -1143,26 +1242,43 @@ impl EditingDoc {
                 .as_ref()
                 .map_or(Some(&package.theme), Option::as_ref)
                 .unwrap_or(&default_theme);
+            let has_comment_reference_style = input
+                .host
+                .styles
+                .as_ref()
+                .unwrap_or(&package.styles)
+                .as_ref()
+                .is_some_and(|styles| {
+                    styles
+                        .styles
+                        .iter()
+                        .any(|s| s.style_id == "CommentReference")
+                });
             let mut context = ProjectionContext {
                 doc: self,
                 txn,
                 input,
-                save_revision_ids: save_revision_ids.as_mut(),
+                save_revision_ids,
                 source: &source,
-                package_body_has_sections: has_sections,
                 source_index: cache.body_source_index.as_deref(),
                 source_metadata: source_metadata.as_deref(),
                 native_save,
                 inheritance: &mut cache.styles.as_mut().expect("style resolver initialized").1,
                 theme,
+                package_comments,
+                comment_session_ids,
+                has_comment_reference_style,
                 markers: &markers,
                 visiting: BTreeSet::from([id.to_owned()]),
             };
-            story::project(&mut context, id, StoryState::default())?
+            let mut projected = story::project(&mut context, id, StoryState::default())?;
+            if id.starts_with("fn:") || id.starts_with("en:") {
+                stories_aux_dispatch::restore_note_marks(&mut projected.blocks, &source.blocks);
+            }
+            projected
         } else {
             stories_aux_dispatch::project_root(id, &source.blocks)
         };
-        let save_revision_ids = save_revision_ids.map(Arc::new);
         if cacheable {
             cache.stories.insert(
                 id.to_owned(),
@@ -1171,11 +1287,10 @@ impl EditingDoc {
                     markers_revision,
                     native_save,
                     projection: projection.clone(),
-                    save_revision_ids: save_revision_ids.clone(),
                 },
             );
         }
-        Ok((projection, save_revision_ids))
+        Ok(projection)
     }
 
     #[cfg(debug_assertions)]
@@ -1207,7 +1322,7 @@ impl EditingDoc {
         }
 
         let input = projection_input_json(input_json)?;
-        let (output, source, _) = self.project_package(&input, false)?;
+        let (output, source, _) = self.project_package(&input, false, None)?;
         Ok(serde_json::to_string(&WireOutput {
             envelope: S9WireEnvelope {
                 wire_version: source.wire_version,
@@ -1278,8 +1393,11 @@ fn projection_generation(txn: &Transaction<'_>) -> Option<String> {
 }
 
 fn assemble_stories(
+    doc: &EditingDoc,
     document: &mut S9DocumentWire,
+    source_body: &docx_parse::s9::S9DocumentBodyWire,
     stories: &BTreeMap<String, StoryProjection>,
+    body_keys: &[String],
     aliases: &BTreeMap<String, String>,
     override_sections: bool,
 ) -> Result<(), ProjectionError> {
@@ -1287,21 +1405,14 @@ fn assemble_stories(
     if let Some(body) = stories.get("body") {
         package.document.content.clone_from(&body.blocks);
     }
-    if override_sections {
-        let len = package.document.content.len();
-        if package
-            .document
-            .sections
-            .iter()
-            .flatten()
-            .any(|section| section.content_start > section.content_end || section.content_end > len)
-        {
-            return Err(ProjectionError::InvalidInput(
-                "host.sections has an invalid content range".to_owned(),
-            ));
-        }
-    } else if stories.contains_key("body") {
-        story::clamp_sections(&mut package.document);
+    if stories.contains_key("body") || override_sections {
+        stories_aux_dispatch::assemble_body_sections(
+            doc,
+            &mut package.document,
+            source_body,
+            body_keys,
+            override_sections,
+        )?;
     }
     for (id, part) in package
         .header_entries
@@ -1321,6 +1432,7 @@ fn assemble_stories(
         for note in notes.iter_mut().flatten() {
             if let Some(story) = stories.get(&format!("{prefix}:{}", note.id)) {
                 note.content.clone_from(&story.blocks);
+                note.verbatim_xml = None;
             }
         }
     }
@@ -1681,18 +1793,14 @@ mod tests {
             [ParagraphContent::Inline(docx_parse::inline::InlineNode::Run(run))]
                 if run.content == [docx_parse::inline::RunContent::Tab]
         ));
-        for (family, kind) in [
-            (ProjectionFamily::Fields, "tab"),
-            (ProjectionFamily::Markers, "rawBlock"),
-        ] {
-            assert!(output.deferred.contains(&ProjectionDeferral {
-                family,
-                kind: kind.to_owned(),
-                story_id: "body".to_owned(),
-                paragraph: Some(0),
-                block: kind == "rawBlock",
-            }));
-        }
+        assert!(!output.deferred.iter().any(|d| d.kind == "tab"));
+        assert!(output.deferred.contains(&ProjectionDeferral {
+            family: ProjectionFamily::Markers,
+            kind: "rawBlock".to_owned(),
+            story_id: "body".to_owned(),
+            paragraph: Some(0),
+            block: true,
+        }));
     }
 
     #[test]
@@ -1751,11 +1859,7 @@ mod tests {
             })
             .unwrap();
         assert!(output.document.package.header_entries.is_some());
-        assert!(
-            output.deferred.iter().any(|entry| {
-                entry.story_id == "hf:header" && entry.kind == "headerFooterStory"
-            })
-        );
+        assert!(output.deferred.is_empty());
     }
 
     #[test]
@@ -1768,19 +1872,10 @@ mod tests {
             ..ProjectionInput::default()
         };
         let full = doc.project_document(&ProjectionInput::default()).unwrap();
-        assert!(
-            full.deferred
-                .iter()
-                .any(|entry| entry.story_id == "hf:extra")
-        );
+        assert!(full.paragraph_session_keys.len() >= 3);
         doc.delete_story("hf:extra").unwrap();
         let partial = doc.project_document(&input).unwrap();
-        assert!(
-            !partial
-                .deferred
-                .iter()
-                .any(|entry| entry.story_id == "hf:extra")
-        );
+        assert!(partial.paragraph_session_keys.len() < full.paragraph_session_keys.len());
     }
 
     #[test]
@@ -1916,7 +2011,7 @@ mod tests {
             );
         }
         assert!(
-            doc.project_story("body", &input)
+            !doc.project_story("body", &input)
                 .unwrap()
                 .deferred
                 .iter()

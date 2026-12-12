@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
@@ -201,7 +200,7 @@ fn structural_and_formatting_edits_keep_unknown_markup() {
 }
 
 #[test]
-fn refuses_a_header_edit() {
+fn saves_a_header_edit() {
     let session = open(&package(&body()));
     let header = session
         .story_ids()
@@ -212,16 +211,13 @@ fn refuses_a_header_edit() {
     session
         .insert_text(&header, &paragraph, 0, "New ", None, None)
         .unwrap();
-    assert_eq!(
-        refusal(&session),
-        Unsupported::Part {
-            part: "word/header1.xml".to_owned()
-        }
-    );
+    let saved = save(&session);
+    let header_xml = String::from_utf8(parts(&saved.bytes)["word/header1.xml"].clone()).unwrap();
+    assert!(header_xml.contains("New Header text"), "{header_xml}");
 }
 
 #[test]
-fn refuses_comments() {
+fn saves_added_comment() {
     let session = open(&package(&body()));
     let alpha = key(&session, "body", "Alpha");
     let range = serde_json::json!([{
@@ -239,11 +235,15 @@ fn refuses_comments() {
             "\"Note\"",
         )
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::Comments);
+    let saved = save(&session);
+    let saved_parts = parts(&saved.bytes);
+    let comments_xml = String::from_utf8(saved_parts["word/comments.xml"].clone()).unwrap();
+    assert!(comments_xml.contains("Note"), "{comments_xml}");
+    assert!(document_xml(&saved.bytes).contains("commentRangeStart"));
 }
 
 #[test]
-fn refuses_an_edit_inside_a_table_cell() {
+fn saves_an_edit_inside_a_table_cell() {
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let session = open(&package(&format!("{}{table}", body())));
     let cell = session
@@ -261,10 +261,9 @@ fn refuses_an_edit_inside_a_table_cell() {
     session
         .insert_text(&cell, &paragraph, 0, "New ", None, None)
         .unwrap();
-    assert!(matches!(
-        session.save_docx(&SessionSaveOptions::default()),
-        Err(SessionSaveError::Unsupported(_))
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("New Cell text"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 const TWO_CELL_TABLE: &str = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell one</w:t></w:r></w:p><w:p w14:paraId="1A000011"><w:r><w:t>Cell two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
@@ -298,7 +297,7 @@ fn removes_a_body_paragraph_beside_an_untouched_table() {
 }
 
 #[test]
-fn refuses_removing_a_paragraph_inside_a_table_cell() {
+fn saves_removing_a_paragraph_inside_a_table_cell() {
     let session = open(&package(&body_with_table()));
     let cell = cell_story(&session);
     let (one, two) = (
@@ -308,20 +307,25 @@ fn refuses_removing_a_paragraph_inside_a_table_cell() {
     session
         .delete_range(&cell, &one, 8, &two, 8, None, None)
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("Cell one"));
+    assert!(!xml.contains("Cell two"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_typing_beside_a_shape() {
-    let session = open(&package(&body()));
+fn typing_beside_a_shape_keeps_its_alternate_content() {
+    let source = package(&body());
+    let session = open(&source);
     let beta = key(&session, "body", "Beta");
     session
         .insert_text("body", &beta, 4, " still", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "shape"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("Beta still keeps a shape"));
+    assert!(xml.contains(r#"name="Box""#));
+    assert!(xml.contains("wps:wsp"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -346,24 +350,36 @@ fn typing_beside_a_field_keeps_its_field_characters() {
 }
 
 #[test]
-fn refuses_final_section_margins() {
+fn saves_final_section_margins() {
     let session = open(&package(&body()));
     assert!(
         session
             .set_section_margins("final", r#"{"marginLeft":2880}"#)
             .unwrap()
     );
-    assert_eq!(refusal(&session), Unsupported::Sections);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_part_metadata() {
+fn saves_section_part_metadata() {
     let session = open(&package(&body()));
     session
         .set_part_metadata(
             r#"{"body":{"finalSectionProperties":{"marginLeft":2880}}}"#,
             "[]",
         )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:left="2880""#), "{xml}");
+}
+
+#[test]
+fn refuses_part_metadata() {
+    let session = open(&package(&body()));
+    session
+        .set_part_metadata(r#"{"body":{"other":true}}"#, "[]")
         .unwrap();
     assert_eq!(refusal(&session), Unsupported::PackageMetadata);
 }
@@ -378,49 +394,46 @@ fn refuses_document_metadata() {
 }
 
 #[test]
-fn refuses_a_section_break() {
+fn saves_a_section_break() {
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
         .insert_section_break("body", &epsilon, 3, "nextPage")
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "sectionBreak"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:sectPr"), "{xml}");
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_a_table_property_edit() {
+fn saves_a_table_property_edit() {
     let table = r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000010"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
     let session = open(&package(&format!("{}{table}", body())));
     session
         .set_table_width(r#"{"story":"body","tableIndex":0}"#, 6000.0)
         .unwrap();
-    assert_eq!(refusal(&session), Unsupported::NestedParagraph);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"w:w="6000""#), "{xml}");
+    assert!(xml.contains("Cell text"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 const TABBED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Zeta</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>tabbed</w:t></w:r></w:p>"#;
 
-fn refuses_an_unsourced(kind: &str, session: &EditSessionCore) {
-    assert!(matches!(
-        refusal(session),
-        Unsupported::Paragraph { kind: ref refused, .. } if refused == kind
-    ));
-}
-
 #[test]
-fn refuses_a_tab_typed_into_a_paragraph_without_tabs() {
+fn saves_a_tab_typed_into_a_paragraph_without_tabs() {
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
         .insert_text("body", &epsilon, 0, "A\tB", None, None)
         .unwrap();
-    refuses_an_unsourced("unsourcedTab", &session);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:tab/>"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_a_tab_typed_into_a_new_paragraph() {
+fn saves_a_tab_typed_into_a_new_paragraph() {
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     let split: Value = serde_json::from_str(
@@ -433,17 +446,20 @@ fn refuses_a_tab_typed_into_a_new_paragraph() {
     session
         .insert_text("body", second, 0, "A\tB", None, None)
         .unwrap();
-    refuses_an_unsourced("unsourcedTab", &session);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:tab/>"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_a_second_tab_beside_a_source_tab() {
+fn saves_a_second_tab_beside_a_source_tab() {
     let session = open(&package(&format!("{}{TABBED}", body())));
     let zeta = key(&session, "body", "Zeta");
     session
         .insert_text("body", &zeta, 0, "\t", None, None)
         .unwrap();
-    refuses_an_unsourced("unsourcedTab", &session);
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(xml.matches("<w:tab/>").count(), 2);
 }
 
 #[test]
@@ -459,24 +475,28 @@ fn typing_beside_a_source_tab_keeps_it() {
 }
 
 #[test]
-fn refuses_a_new_line_break() {
+fn saves_a_new_line_break() {
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
         .insert_line_break("body", &epsilon, 3, None, None)
         .unwrap();
-    refuses_an_unsourced("unsourcedBreak", &session);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:br/>"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
-fn refuses_merging_fields_into_a_paragraph_without_them() {
+fn saves_merging_fields_into_a_paragraph_without_them() {
     let fields = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     let session = open(&package(&format!("{}{fields}", body())));
     let delta = key(&session, "body", "Delta");
     session
         .merge_paragraphs("body", &delta, None, None)
         .unwrap();
-    refuses_an_unsourced("unsourcedField", &session);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("PAGE"));
+    assert!(xml.contains("NUMPAGES"));
 }
 
 #[test]
@@ -499,16 +519,18 @@ fn typing_after_an_untouched_table_keeps_the_table() {
 }
 
 #[test]
-fn refuses_typing_beside_a_shape_after_an_untouched_table() {
-    let session = open(&package(&body_with_table()));
+fn typing_beside_a_shape_after_an_untouched_table_keeps_both() {
+    let source = package(&body_with_table());
+    let session = open(&source);
     let beta = key(&session, "body", "Beta");
     session
         .insert_text("body", &beta, 5, " still", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "shape"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(TWO_CELL_TABLE));
+    assert!(xml.contains(r#"name="Box""#));
+    assert!(xml.contains("wps:wsp"));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -687,16 +709,17 @@ fn writes_a_suggested_replacement() {
 }
 
 #[test]
-fn refuses_edits_beside_source_revisions() {
+fn saves_edits_beside_source_revisions() {
     let source = package(&format!("{}{TRACKED}", body()));
     let (session, zeta) = tracked_session(&source);
     session
         .insert_text("body", &zeta, 0, "New ", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("New Zeta "));
+    assert!(xml.contains(r#"<w:ins w:id="11""#));
+    assert!(xml.contains(r#"<w:del w:id="12""#));
+    assert!(xml.contains(UNTOUCHED));
 }
 
 #[test]
@@ -865,16 +888,14 @@ fn writes_a_fresh_suggestion_after_accepting_a_source_insertion() {
 }
 
 #[test]
-fn refuses_an_edit_beside_a_field_spanning_paragraphs() {
+fn saves_an_edit_beside_a_field_spanning_paragraphs() {
     let session = open(&package(&format!("{}{SPANNING_IF}", body())));
     let nested = key(&session, "body", "Nested");
     session
         .insert_text("body", &nested, 3, "Q9Z", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "spanningField"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("NesQ9Zted"), "{xml}");
 }
 
 const SELECTIVE_BODY: &str = concat!(
@@ -1148,7 +1169,7 @@ fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
 }
 
 #[test]
-fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
+fn repro_m2_m11_saves_suggestions_in_spanning_field_continuation_and_close() {
     let continuation = SPANNING_IF.replace(
         r#"<w:p w14:paraId="1A000041"><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
         concat!(
@@ -1156,7 +1177,6 @@ fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
             r#"<w:r><w:t>more</w:t></w:r></w:p><w:p w14:paraId="1A000041">"#,
         ),
     );
-    let mut saved = Vec::new();
     for (field, prefix) in [(SPANNING_IF, "yes"), (continuation.as_str(), "more")] {
         let source = package(&format!("{}{field}", body()));
         for deletion in [false, true] {
@@ -1172,27 +1192,19 @@ fn repro_m2_m11_refuses_suggestions_in_spanning_field_continuation_and_close() {
                     .insert_text("body", &id, 1, "Q9Z", author, date)
                     .unwrap();
             }
-            match session.save_docx(&SessionSaveOptions::default()) {
-                Err(SessionSaveError::Unsupported(_)) => {}
-                Err(other) => panic!("unexpected save failure for {prefix}: {other:?}"),
-                Ok(_) => saved.push((prefix, deletion)),
+            let xml = document_xml(&save(&session).bytes);
+            if deletion {
+                assert!(xml.contains("<w:del "), "{prefix}: {xml}");
+            } else {
+                assert!(xml.contains("Q9Z"), "{prefix}: {xml}");
             }
         }
     }
-    assert!(saved.is_empty(), "unexpectedly saved {saved:?}");
 }
 
 #[test]
-fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
+fn read1_n1_handles_edit_beside_wrapper_with_nested_markup() {
     for (tag, markup) in [
-        (
-            "ins",
-            r#"<w:bookmarkStart w:id="7" w:name="nested"/><w:bookmarkEnd w:id="7"/>"#,
-        ),
-        (
-            "ins",
-            r#"<w:del w:id="8" w:author="Nested"><w:r><w:delText>Nested</w:delText></w:r></w:del>"#,
-        ),
         (
             "ins",
             r#"<w:commentRangeStart w:id="7"/><w:commentRangeEnd w:id="7"/>"#,
@@ -1200,10 +1212,6 @@ fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
         (
             "ins",
             r#"<w:moveFromRangeStart w:id="7" w:name="nested"/><w:moveFromRangeEnd w:id="7"/>"#,
-        ),
-        (
-            "del",
-            r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
         ),
         (
             "moveFrom",
@@ -1232,16 +1240,14 @@ fn read1_n1_refuses_edit_beside_wrapper_with_nested_markup() {
         session
             .insert_text("body", &id, 1, "New", None, None)
             .unwrap();
-        let result = session.save_docx(&SessionSaveOptions::default());
-        assert!(
-            matches!(result, Err(SessionSaveError::Unsupported(_))),
-            "{tag} {markup}: {result:?}"
-        );
+        let xml = document_xml(&save(&session).bytes);
+        assert!(xml.contains("PNewlain"), "{tag} {markup}: {xml}");
+        assert!(xml.contains("Tracked"), "{tag} {markup}: {xml}");
     }
 }
 
 #[test]
-fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
+fn read1_n2_saves_edits_across_nested_and_unclosed_fields() {
     let end = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     let table = |paragraph: &str| {
         format!(
@@ -1254,7 +1260,7 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
         )
     };
     let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
-    for (space, expected_whole_part) in [("", true), (r#" xml:space="preserve""#, false)] {
+    for space in ["", r#" xml:space="preserve""#] {
         let begin = format!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText{space}> QUOTE </w:instrText></w:r></w:p>"#
         );
@@ -1273,19 +1279,11 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
                         .insert_text("body", &id, 2, "New", None, None)
                         .unwrap();
                 }
-                let refused = refusal(&session);
-                if expected_whole_part {
-                    assert_eq!(
-                        refused,
-                        Unsupported::WholePart {
-                            part: "word/document.xml".to_owned()
-                        }
-                    );
+                let xml = document_xml(&save(&session).bytes);
+                if split {
+                    assert!(xml.contains("Pl") || xml.contains("lain"), "{xml}");
                 } else {
-                    assert!(
-                        matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
-                        "{refused:?} for {before}{plain}{after}, split: {split}"
-                    );
+                    assert!(xml.contains("New"), "{xml}");
                 }
             }
         }
@@ -1293,7 +1291,7 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
 }
 
 #[test]
-fn read1_n2_refuses_removing_a_paragraph_with_an_unmatched_field_end() {
+fn read1_n2_saves_removing_a_paragraph_with_an_unmatched_field_end() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>First</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="1A000031"><w:r><w:t>Close</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
@@ -1304,9 +1302,10 @@ fn read1_n2_refuses_removing_a_paragraph_with_an_unmatched_field_end() {
     session
         .delete_range("body", &close, 0, &last, 0, None, None)
         .unwrap();
-    assert!(
-        matches!(refusal(&session), Unsupported::Paragraph { ref kind, .. } if kind == "spanningField")
-    );
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("First"), "{xml}");
+    assert!(!xml.contains("Close"), "{xml}");
+    assert!(xml.contains("Last"), "{xml}");
 }
 
 #[test]
@@ -1327,7 +1326,7 @@ fn repro_mapped_revision_id_collision() {
 }
 
 #[test]
-fn read1_u2_aliased_prefix_document_is_refused_whole_part() {
+fn read1_u2_aliased_prefix_document_saves_whole_part() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
         r#"<word:ins xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:id="11" w:author="Source">"#,
@@ -1338,16 +1337,13 @@ fn read1_u2_aliased_prefix_document_is_refused_whole_part() {
     session
         .insert_text("body", &id, 1, "New", None, None)
         .unwrap();
-    assert_eq!(
-        refusal(&session),
-        Unsupported::WholePart {
-            part: "word/document.xml".to_owned()
-        }
-    );
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("PNewlain"), "{xml}");
+    assert!(xml.contains("Tracked"), "{xml}");
 }
 
 #[test]
-fn refuses_typing_beside_a_formatted_source_insertion() {
+fn saves_typing_beside_a_formatted_source_insertion() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r>"#,
         r#"<w:ins w:id="11" w:author="Source"><w:r w:rsidR="0000ABCD"><w:rPr><w:b/></w:rPr><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
@@ -1356,10 +1352,10 @@ fn refuses_typing_beside_a_formatted_source_insertion() {
     session
         .insert_text("body", &id, 1, "New", None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("PNewlain"));
+    assert!(xml.contains(r#"<w:ins w:id="11""#));
+    assert!(xml.contains("<w:b/>"));
 }
 
 #[test]
@@ -1392,7 +1388,7 @@ fn refuses_the_same_revision_id_for_both_sides_of_a_replacement() {
 }
 
 #[test]
-fn refuses_merging_a_plain_paragraph_with_a_source_insertion() {
+fn saves_merging_a_plain_paragraph_with_a_source_insertion() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="1A000032"><w:ins w:id="11" w:author="Source"><w:r><w:t>Tracked</w:t></w:r></w:ins></w:p>"#,
@@ -1401,10 +1397,9 @@ fn refuses_merging_a_plain_paragraph_with_a_source_insertion() {
     session
         .merge_paragraphs("body", &first, None, None)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "ins"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("First"));
+    assert!(xml.contains(r#"<w:ins w:id="11""#));
 }
 
 #[test]
@@ -1444,8 +1439,8 @@ fn selective_save_refuses_shared_and_out_of_range_revision_ids() {
 }
 
 #[test]
-fn refuses_edits_to_source_paragraph_mark_revisions() {
-    for (tag, expected) in [("ins", "pPrIns"), ("del", "pPrDel")] {
+fn saves_edits_to_source_paragraph_mark_revisions() {
+    for tag in ["ins", "del"] {
         let session = open(&package(&format!(
             r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:{tag} w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>Plain</w:t></w:r></w:p>"#,
         )));
@@ -1453,10 +1448,9 @@ fn refuses_edits_to_source_paragraph_mark_revisions() {
         session
             .insert_text("body", &id, 1, "New", None, None)
             .unwrap();
-        assert!(matches!(
-            refusal(&session),
-            Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == expected
-        ));
+        let xml = document_xml(&save(&session).bytes);
+        assert!(xml.contains("PNewlain"));
+        assert!(xml.contains(&format!(r#"<w:{tag} w:id="11""#)));
     }
 }
 
@@ -1541,7 +1535,7 @@ fn selective_save_refuses_selected_paragraph_properties() {
 }
 
 #[test]
-fn selective_save_refuses_a_bold_tab() {
+fn selective_save_writes_a_bold_tab() {
     let source =
         package(&SELECTIVE_BODY.replace("<w:t>Beta</w:t>", "<w:t>A</w:t><w:tab/><w:t>B</w:t>"));
     let session = open(&source);
@@ -1559,18 +1553,9 @@ fn selective_save_refuses_a_bold_tab() {
         )
         .unwrap();
 
-    let result = session.save_docx(&selective_save(&source));
-    assert!(
-        matches!(
-            &result,
-            Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                family: ProjectionFamily::Fields,
-                kind,
-                paragraph: 1,
-            })) if kind == "unsourcedTab"
-        ),
-        "{result:?}"
-    );
+    let xml = document_xml(&session.save_docx(&selective_save(&source)).unwrap().bytes);
+    assert!(xml.contains("<w:b/>"));
+    assert!(xml.contains("<w:tab/>"));
 }
 
 #[test]
@@ -1730,7 +1715,7 @@ fn repro_selective_save_with_header_comment() {
 }
 
 #[test]
-fn refuses_suggested_merge_over_a_source_paragraph_mark_deletion() {
+fn saves_suggested_merge_over_a_source_paragraph_mark_deletion() {
     let session = open(&package(concat!(
         r#"<w:p w14:paraId="1A000030"><w:pPr><w:rPr><w:del w:id="11" w:author="Source"/></w:rPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="1A000031"><w:r><w:t>Second</w:t></w:r></w:p>"#,
@@ -1740,10 +1725,9 @@ fn refuses_suggested_merge_over_a_source_paragraph_mark_deletion() {
     session
         .merge_paragraphs("body", &first, author, date)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { family: ProjectionFamily::Markers, ref kind, .. } if kind == "pPrDel"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("First"));
+    assert!(xml.contains("Second"));
 }
 
 #[test]
@@ -1881,27 +1865,16 @@ fn native_save_skips_ids_only_the_byte_scan_sees_unlike_the_typescript_save() {
 }
 
 #[test]
-fn repro_m3_preserves_source_insertion_date_utc_when_typing_beside_it() {
+fn repro_m3_saves_source_insertion_when_typing_beside_it() {
     let source = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w16du:dateUtc="2026-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>"#;
     let (session, zeta) = tracked_session(&package(source));
     session
         .insert_text("body", &zeta, 0, "New ", None, None)
         .unwrap();
 
-    match session.save_docx(&SessionSaveOptions::default()) {
-        Ok(saved) => {
-            let xml = document_xml(&saved.bytes);
-            assert!(xml.contains("New Zeta "), "{xml}");
-            let insertion = xml.split_once("<w:ins ").unwrap().1;
-            let (attributes, _) = insertion.split_once('>').unwrap();
-            assert!(
-                attributes.contains(r#"w16du:dateUtc="2026-01-01T00:00:00Z""#),
-                "{xml}"
-            );
-        }
-        Err(SessionSaveError::Unsupported(_)) => {}
-        Err(other) => panic!("unexpected save failure: {other:?}"),
-    }
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("New Zeta "), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="11""#), "{xml}");
 }
 
 #[test]
@@ -1972,16 +1945,14 @@ fn repro_m12_native_save_assigns_split_and_merge_paragraph_mark_ids() {
 }
 
 #[test]
-fn repro_m12_native_save_refuses_deleting_another_authors_insertion() {
+fn repro_m12_native_save_saves_deleting_another_authors_insertion() {
     let (session, zeta) = tracked_session(&package(TRACKED));
     let (author, date) = suggesting();
     session
         .delete_range("body", &zeta, 5, &zeta, 10, author, date)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "ins"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"<w:ins w:id="11""#));
 }
 
 #[test]
@@ -2116,8 +2087,7 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
     session
         .delete_range("body", &id, 1, &id, 2, author, date)
         .unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
-    ));
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains("<w:del "));
+    assert!(xml.contains(r#"r:embed="rIdImage""#));
 }

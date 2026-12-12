@@ -110,10 +110,6 @@ impl MarkerIndex {
         self.roots.get(root).copied().unwrap_or_default()
     }
 
-    pub(super) fn has_comments(&self, story: &str) -> bool {
-        self.comments.by_story.contains_key(story)
-    }
-
     pub(super) fn raw_offsets<T: ReadTxn>(&self, txn: &T, story: &str) -> Vec<usize> {
         let Some(ids) = self.raw.by_story.get(story) else {
             return Vec::new();

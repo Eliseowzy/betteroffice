@@ -1111,10 +1111,23 @@ function sessionRevisionPlaceholders(document: Document, deferred: readonly Defe
       if (child !== deferredInfo) visit(child, site);
     }
   };
-  let paragraph = 0;
-  for (const block of document.package.document.content) {
-    if (block.type === 'paragraph') visit(block, { storyId: 'body', paragraph: paragraph++ });
-  }
+  const visitBlocks = (blocks: readonly BlockContent[], storyId: string): void => {
+    let paragraph = 0;
+    for (const block of blocks) {
+      if (block.type === 'paragraph') {
+        visit(block, { storyId, paragraph: paragraph++ });
+      } else if (block.type === 'blockSdt') {
+        visitBlocks(block.content, storyId);
+      } else if (block.type === 'table') {
+        for (const row of block.rows) {
+          for (const cell of row.cells) {
+            visitBlocks(cell.content, storyId);
+          }
+        }
+      }
+    }
+  };
+  visitBlocks(document.package.document.content, 'body');
   return [...ids].sort((a, b) => a - b);
 }
 

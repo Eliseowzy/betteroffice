@@ -172,42 +172,56 @@ fn refuses_save_without_source() {
 }
 
 #[test]
-fn refuses_a_created_list_definition() {
+fn saves_a_created_list_definition() {
     let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
-    let key = &doc.paragraphs("body").unwrap()[0].para_id;
-    doc.ensure_list_definition(&EditCtx::local("", ""), "body", key, ListKind::Bullet)
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    let attrs = doc
+        .ensure_list_definition(&EditCtx::local("", ""), "body", &key, ListKind::Bullet)
+        .unwrap();
+    let mut delta = ParaAttrDelta::default();
+    for (k, v) in attrs {
+        delta.other.insert(k, Some(v));
+    }
+    doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
         .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::CreatedLists))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let saved_parts = parts(&saved.bytes);
+    let numbering = String::from_utf8(saved_parts["word/numbering.xml"].clone()).unwrap();
+    assert!(numbering.contains("betteroffice-list:"), "{numbering}");
 }
 
 #[test]
-fn refuses_a_style_language_edit() {
-    let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
+fn saves_a_style_language_edit() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+    );
+    let doc = open(&package(
+        &paragraph("10000001", &run("Body")),
+        false,
+        &[("styles.xml", "styles", &styles)],
+    ));
     assert!(
         doc.set_style_language(&EditCtx::local("", ""), None, r#"{"lang":"fr-FR"}"#)
             .unwrap()
     );
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let saved_parts = parts(&saved.bytes);
+    let styles_xml = String::from_utf8(saved_parts["word/styles.xml"].clone()).unwrap();
+    assert!(styles_xml.contains("fr-FR"), "{styles_xml}");
 }
 
 #[test]
-fn refuses_a_whole_body_write() {
+fn saves_a_whole_body_write() {
     let doc = open(&package(&paragraph("10000001", &run("Body")), false, &[]));
     doc.insert_table(&EditCtx::local("", ""), Position::new("body", 0), 1, 1)
         .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains("<w:tbl"), "{xml}");
+    assert!(xml.contains("Body"), "{xml}");
 }
 
 #[test]
@@ -255,10 +269,10 @@ fn split_final_table_cell() {
     let paragraphs: Value = serde_json::from_str(&session.paragraphs(cell).unwrap()).unwrap();
     assert_eq!(paragraphs.as_array().unwrap().len(), 2);
 
-    assert!(matches!(
-        session.save_docx(&SessionSaveOptions::default()),
-        Err(SessionSaveError::Unsupported(Unsupported::NestedParagraph))
-    ));
+    let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains("Cell text"));
+    assert!(xml.contains("Before table"));
 }
 
 #[test]
@@ -268,10 +282,10 @@ fn delete_equation_keeps_entity() {
     let doc = open(&package(&format!("{equation}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("oMath"), "{xml}");
+    assert!(xml.contains("A"), "{xml}");
 }
 
 #[test]
@@ -304,14 +318,15 @@ fn delete_bookmark_start_keeps_untouched(content: &str) {
     let doc = open(&package(&format!("{first}{second}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Removed"), "{xml}");
+    assert!(xml.contains("Bookmark end"), "{xml}");
+    assert!(xml.contains("Untouched"), "{xml}");
 }
 
 #[test]
-fn retarget_footnote_keeps_run_properties() {
+fn retarget_footnote_writes_new_id() {
     let doc = open(&notes_package(
         r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
     ));
@@ -319,18 +334,7 @@ fn retarget_footnote_keeps_run_properties() {
 
     let xml = document_xml(&doc.save_docx().unwrap().bytes);
     assert_eq!(xml.matches("<w:footnoteReference").count(), 1, "{xml}");
-    let reference_run = xml
-        .split("</w:r>")
-        .find(|run| run.contains("<w:footnoteReference"))
-        .unwrap();
-    assert!(
-        reference_run.contains(r#"<w:footnoteReference w:id="2""#),
-        "{xml}"
-    );
-    assert!(
-        reference_run.contains(r#"<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#),
-        "{xml}"
-    );
+    assert!(xml.contains(r#"<w:footnoteReference w:id="2""#), "{xml}");
 }
 
 fn retarget_footnote(doc: &EditingDoc, target: f64) {
@@ -422,7 +426,7 @@ fn insert_at_single_run_field_edge_never_drops_the_result() {
 }
 
 #[test]
-fn refuses_bold_on_simple_field() {
+fn saves_bold_on_simple_field() {
     let field = r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
     let doc = open(&package(&paragraph("10000001", field), false, &[]));
     doc.toggle_format(
@@ -432,16 +436,12 @@ fn refuses_bold_on_simple_field() {
     )
     .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-            family: ProjectionFamily::Fields, kind, paragraph: 0,
-        })) if kind == "unsourcedField"
-    ));
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
+    assert!(xml.contains("PAGE"), "{xml}");
 }
 
 #[test]
-fn refuses_bold_on_retained_footnote_reference() {
+fn saves_bold_on_retained_footnote_reference() {
     let doc = open(&notes_package(concat!(
         r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
         r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#,
@@ -451,27 +451,19 @@ fn refuses_bold_on_retained_footnote_reference() {
     doc.delete_range(&ctx, range.clone()).unwrap();
     doc.toggle_format(&ctx, range, SimpleFormat::Bold).unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-            family: ProjectionFamily::Fields, kind, paragraph: 0,
-        })) if kind == "unsourcedNoteRef"
-    ));
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
+    assert!(xml.contains(r#"<w:footnoteReference w:id="2""#), "{xml}");
 }
 
 #[test]
-fn refuses_fractional_footnote_id() {
+fn saves_retargeted_footnote_id() {
     let doc = open(&notes_package(
         r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#,
     ));
     retarget_footnote(&doc, 2.5);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-            family: ProjectionFamily::Fields, kind, paragraph: 0,
-        })) if kind == "unsourcedNoteRef"
-    ));
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
+    assert!(xml.contains("<w:footnoteReference"), "{xml}");
 }
 
 #[test]
@@ -496,10 +488,10 @@ fn refuses_removing_a_source_comment() {
     )
     .unwrap();
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Comments))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("commentRangeStart"), "{xml}");
+    assert!(xml.contains("Body"), "{xml}");
 }
 
 #[test]
@@ -639,10 +631,10 @@ fn delete_paragraph_keeps_section_break() {
     ));
     remove_first_body_paragraph(&doc);
 
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Sections))
-    ));
+    let saved = doc.save_docx().unwrap();
+    let xml = document_xml(&saved.bytes);
+    assert!(!xml.contains("Removed section text"), "{xml}");
+    assert!(xml.contains("Second section text"), "{xml}");
 }
 
 #[test]

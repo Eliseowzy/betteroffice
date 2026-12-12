@@ -1279,6 +1279,7 @@ record!(docx_parse::inline::RunPropertyChange {
     info,
     previous_formatting => "previousFormatting",
     current_formatting => "currentFormatting",
+    previous_attributes => "previousAttributes",
 } tags { node_type => "type" });
 
 record!(docx_parse::inline::RawInlineXml {
@@ -2051,6 +2052,7 @@ record!(docx_parse::formatting::TableFormatting {
     shading,
     overlap,
     floating,
+    style_cascade => "styleCascade",
 } skip { bidi, style_row_band_size, style_col_band_size });
 
 record!(docx_parse::formatting::TableLook {
