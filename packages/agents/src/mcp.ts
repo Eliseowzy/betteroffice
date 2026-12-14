@@ -4,10 +4,11 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { acceptDateSchema, clampingNotes, readLimit, toolInputIssues } from './tool-input';
-import { DocumentToolError, type DocumentRenderer } from './types';
+import { DocumentToolError, type DocxEditor, type DocumentRenderer } from './types';
 import { XlsxAgentWorkbook } from './xlsx';
 import { registerXlsxTools } from './xlsx-mcp';
 import { FileWorkspace } from './workspace';
+import { fingerprint, requestKey } from './mcp-agent';
 import { registerPptxTools } from './pptx-tools';
 import { DocxAgentDocument } from './document';
 import { docxEditSchema, docxVersionSchema } from './docx-schema';
@@ -15,11 +16,13 @@ import { editLimit } from './edit-limits';
 import { version as packageVersion } from '../package.json';
 import { buildInstructions, isToolEnabled, normalizeFormats, normalizeTools, OFFICE_FORMATS, type OfficeFormat } from './tool-filter';
 
+export { runOfficeAgent } from './mcp-agent';
+export type { DocxEditor } from './types';
 export type { OfficeFormat } from './tool-filter';
 
 const identifier = z.string().min(1).max(128);
 const path = z.string().min(1).max(4096);
-const document = identifier.describe('Open document ID returned by office_open, such as doc1.');
+const document = identifier.describe('Document ID from office_open or office_files in this connection.');
 const proposal = identifier.describe('Proposal ID returned by office_propose.');
 const proposalTextEdit = z.object({ match: identifier.describe('Match ID from office_grep (not the text).'), newText: z.string().max(16000) }).strict();
 const proposalEdit = z.union([proposalTextEdit, pptxProposalEditSchema]).meta({
@@ -44,35 +47,79 @@ function failure(error: unknown, schema?: unknown, input?: unknown): CallToolRes
   return { ...result({ code, message, ...(error instanceof DocumentToolError && error.details ? { details: error.details } : {}) }), isError: true };
 }
 
-export async function createOfficeMcpServer(options: { root: string; renderer?: DocumentRenderer; readOnly?: boolean; formats?: readonly OfficeFormat[]; tools?: readonly string[]; maxEdits?: number }) {
+export async function createOfficeMcpServer(options: { root: string; editors?: readonly DocxEditor[]; renderer?: DocumentRenderer; readOnly?: boolean; formats?: readonly OfficeFormat[]; tools?: readonly string[]; maxEdits?: number }) {
   const maxEdits = editLimit(options.maxEdits);
   const formats = normalizeFormats(options.formats);
   const toolFilter = normalizeTools(options.tools);
   const createEnabled = !options.readOnly && isToolEnabled('office_create', formats, toolFilter);
   const workspace = await FileWorkspace.create(options.root, options.renderer, formats, maxEdits, createEnabled);
+  try {
+    for (const editor of options.editors ?? []) workspace.attach(editor);
+  } catch (error) {
+    workspace.dispose();
+    throw error;
+  }
   const server = new Server({ name: 'betteroffice', version: packageVersion }, {
     capabilities: { tools: {} },
     instructions: buildInstructions(formats, createEnabled),
   });
   let queue = Promise.resolve();
   const tools: Tool[] = [];
-  const handlers = new Map<string, (args: unknown) => Promise<CallToolResult>>();
+  type Receipt = { digest: string; output?: CallToolResult };
+  const receipts = new Map<string, Receipt>();
+  let receiptBytes = 0;
+  const handlers = new Map<string, (args: unknown, signal: AbortSignal, token: unknown) => Promise<CallToolResult>>();
   function tool<S extends z.ZodRawShape>(name: string, description: string, shape: S, readOnly: boolean, run: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult> | CallToolResult) {
     if (!isToolEnabled(name, formats, toolFilter)) return;
     const schema = z.object(shape).strict();
     const inputSchema = z.toJSONSchema(schema, { io: 'input' }) as Tool['inputSchema'];
     tools.push({ name, description, inputSchema, annotations: { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: false } });
-    handlers.set(name, async args => {
+    handlers.set(name, async (args, signal, token) => {
       const task = queue.then(async () => {
+        let receipt: Receipt | undefined;
+        let output: CallToolResult;
         try {
+          signal.throwIfAborted();
           const parsed = schema.parse(args);
-          const output = await run(parsed);
+          const id = 'document' in parsed && typeof parsed.document === 'string' ? parsed.document : undefined;
+          const key = !readOnly && token !== undefined ? identifier.parse(token) : undefined;
+          if (key) {
+            const digest = fingerprint([name, parsed]);
+            const previous = receipts.get(key);
+            if (previous) {
+              if (previous.digest !== digest) throw new DocumentToolError('REQUEST_CONFLICT', 'Request ID already used with different arguments.');
+              const target = id ?? previous.output?.structuredContent?.document;
+              if (typeof target === 'string' && name !== 'office_close' && !previous.output?.isError) workspace.get(target);
+              if (!previous.output) throw new DocumentToolError('UNKNOWN_OUTCOME', 'Check the document and proposals before issuing another write.');
+              return previous.output;
+            }
+            if (receipts.size >= 4096) throw new DocumentToolError('REQUEST_LIMIT', 'Reconnect before submitting more writes.');
+            receipt = { digest };
+            receipts.set(key, receipt);
+          }
+          const opened = id && readOnly ? workspace.get(id) : undefined;
+          const version = opened instanceof DocxAgentDocument ? opened.session.version() : undefined;
+          output = await run(parsed);
+          if (id && name !== 'office_close') workspace.get(id);
+          if (opened instanceof DocxAgentDocument) {
+            if (version !== opened.session.version()) throw new DocumentToolError('STALE_VERSION', 'The document changed during the read. Read again.');
+            output._meta = { ...output._meta, 'betteroffice/version': version };
+          }
           const clamping = clampingNotes(args, parsed);
-          if (!clamping.length || !output.structuredContent || output.isError) return output;
-          const annotated = result({ ...output.structuredContent, clamping });
-          annotated.content.push(...output.content.filter(block => block.type !== 'text'));
-          return { ...output, ...annotated };
-        } catch (error) { return failure(error, inputSchema, args); }
+          if (clamping.length && output.structuredContent && !output.isError) {
+            const annotated = result({ ...output.structuredContent, clamping });
+            annotated.content.push(...output.content.filter(block => block.type !== 'text'));
+            output = { ...output, ...annotated };
+          }
+        } catch (error) { output = failure(error, inputSchema, args); }
+        if (receipt) {
+          const size = Buffer.byteLength(JSON.stringify(output));
+          if (receiptBytes + size <= 16 * 1024 * 1024) {
+            receipt.output = output;
+            receiptBytes += size;
+          }
+        }
+        return output;
       });
       queue = task.then(() => undefined, () => undefined);
       return task;
@@ -142,10 +189,10 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
   }
   registerPptxTools(tool, workspace, options.readOnly);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-  server.setRequestHandler(CallToolRequestSchema, async request => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const handler = handlers.get(request.params.name);
-    return handler ? handler(request.params.arguments ?? {}) : failure(new DocumentToolError('UNKNOWN_TOOL', 'Use tools/list to discover supported tools.'));
+    return handler ? handler(request.params.arguments ?? {}, signal, request.params._meta?.[requestKey]) : failure(new DocumentToolError('UNKNOWN_TOOL', 'Use tools/list to discover supported tools.'));
   });
-  server.onclose = () => workspace.dispose();
+  server.onclose = () => { receipts.clear(); workspace.dispose(); };
   return server;
 }

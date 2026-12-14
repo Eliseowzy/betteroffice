@@ -1044,6 +1044,7 @@ export class DocxAgentDocument {
   }
 
   private adoptDraft(draft: YrsSession, vector: Uint8Array, carryProvenance: boolean) {
+    if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
     const update = draft.encodeStateAsUpdate(vector);
     this.session.addUndoBoundary();
     try {

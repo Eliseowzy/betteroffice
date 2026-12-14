@@ -1,16 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { openDocx, type DocxAgentDocument } from './document';
+import { attachDocx, openDocx, type DocxAgentDocument } from './document';
 import { openXlsx, type XlsxAgentWorkbook } from './xlsx';
 import { openPptx, type PptxAgentPresentation } from './pptx';
-import { DocumentToolError, type DocumentRenderer } from './types';
+import { DocumentToolError, type DocumentRenderer, type DocxEditor } from './types';
 import type { OfficeFormat } from './tool-filter';
 import { blankDocument } from './blank';
 
 export class FileWorkspace {
-  private readonly documents = new Map<string, { path?: string; document: DocxAgentDocument | XlsxAgentWorkbook | PptxAgentPresentation }>();
-  private nextId = 1;
+  private readonly documents = new Map<string, { path?: string; detach?: () => void; document: DocxAgentDocument | XlsxAgentWorkbook | PptxAgentPresentation }>();
+  private disposed = false;
 
   private constructor(readonly root: string, private readonly renderer?: DocumentRenderer, private readonly formats?: readonly OfficeFormat[], private readonly maxEdits?: number, private readonly createEnabled = false) {}
 
@@ -18,6 +19,16 @@ export class FileWorkspace {
     const canonical = await realpath(root);
     if (!(await stat(canonical)).isDirectory()) throw new DocumentToolError('INVALID_ROOT', 'Workspace root must be a directory.');
     return new FileWorkspace(canonical, renderer, formats, maxEdits, createEnabled);
+  }
+
+  attach(editor: DocxEditor) {
+    if (editor.signal.aborted || this.formats && !this.formats.includes('docx')) return;
+    this.checkCapacity();
+    const id = randomUUID();
+    const document = attachDocx(editor.session, { name: editor.name, editPeer: editor.editPeer, maxEdits: this.maxEdits, renderer: this.renderer });
+    const close = () => this.close(id);
+    editor.signal.addEventListener('abort', close, { once: true });
+    this.documents.set(id, { document, detach: () => editor.signal.removeEventListener('abort', close) });
   }
 
   async files(directory = '.', offset = 0) {
@@ -29,7 +40,10 @@ export class FileWorkspace {
     return {
       files: entries.slice(offset, offset + 100).map(entry => ({ path: relative(this.root, resolve(folder, entry.name)), kind: entry.isDirectory() ? 'directory' : extname(entry.name).slice(1).toLowerCase() })),
       nextOffset: offset + 100 < entries.length ? offset + 100 : null,
-      open: [...this.documents].map(([document, entry]) => ({ document, path: entry.path === undefined ? null : relative(this.root, entry.path) })),
+      open: [...this.documents].map(([document, entry]) => ({
+        document, path: entry.path === undefined ? null : relative(this.root, entry.path),
+        ...(entry.detach && { editor: true, name: entry.document.name, format: 'docx' }),
+      })),
     };
   }
 
@@ -39,7 +53,7 @@ export class FileWorkspace {
     if (!['.docx', '.xlsx', '.pptx'].includes(format)) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'Open a DOCX, XLSX, or PPTX file.');
     if (this.formats && !(this.formats as readonly string[]).includes(format.slice(1))) throw new DocumentToolError('UNSUPPORTED_FORMAT', `Format ${format.slice(1)} is not enabled. Enabled formats: ${this.formats.join(', ')}.`);
     for (const [id, entry] of this.documents) if (entry.path === file) return { document: id, ...entry.document.overview() };
-    if (this.documents.size >= 10) throw new DocumentToolError('DOCUMENT_LIMIT', 'Close a document before opening more than 10.');
+    this.checkCapacity();
     const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let bytes: Uint8Array;
     try {
@@ -60,14 +74,22 @@ export class FileWorkspace {
 
   async createBlank(format: OfficeFormat) {
     if (this.formats && !this.formats.includes(format)) throw new DocumentToolError('UNSUPPORTED_FORMAT', `Format ${format} is not enabled. Enabled formats: ${this.formats.join(', ')}.`);
-    if (this.documents.size >= 10) throw new DocumentToolError('DOCUMENT_LIMIT', 'Close a document before opening more than 10.');
+    this.checkCapacity();
     return this.load(format, await blankDocument(format), `Untitled.${format}`);
+  }
+
+  private checkCapacity() {
+    if (this.documents.size >= 10) throw new DocumentToolError('DOCUMENT_LIMIT', 'Close a document before opening more than 10.');
   }
 
   private async load(format: OfficeFormat, bytes: Uint8Array, name: string, path?: string) {
     const options = { name, maxEdits: this.maxEdits };
     const document = format === 'xlsx' ? await openXlsx(bytes, options) : format === 'pptx' ? await openPptx(bytes, options) : await openDocx(bytes, { ...options, renderer: this.renderer });
-    const id = `doc${this.nextId++}`;
+    if (this.disposed) {
+      document.close();
+      throw new DocumentToolError('CLOSED', 'The workspace is closed.');
+    }
+    const id = randomUUID();
     this.documents.set(id, { path, document });
     return { document: id, ...document.overview() };
   }
@@ -89,9 +111,11 @@ export class FileWorkspace {
     const parent = await realpath(dirname(lexical));
     this.contained(parent);
     const file = resolve(parent, basename(lexical));
+    this.get(id);
     const handle = await open(file, 'wx', 0o600);
     try {
       await this.validateHandle(file, handle);
+      this.get(id);
       await handle.writeFile(bytes);
     } catch (error) {
       throw new DocumentToolError('EXPORT_INCOMPLETE', 'Export failed after creating its destination. Inspect the incomplete file and choose a new filename before retrying.', {
@@ -105,13 +129,14 @@ export class FileWorkspace {
 
   close(id: string) {
     this.get(id).close();
+    this.documents.get(id)?.detach?.();
     this.documents.delete(id);
     return { document: id, closed: true };
   }
 
   dispose() {
-    for (const entry of this.documents.values()) entry.document.close();
-    this.documents.clear();
+    this.disposed = true;
+    for (const id of this.documents.keys()) this.close(id);
   }
 
   private contained(path: string) {

@@ -192,6 +192,13 @@ export interface DocxProposalPeer {
   withdrawProposals(request: DocxProposalWithdrawRequest): Promise<DocxProposalResult>;
 }
 
+export interface DocxEditor {
+  name: string;
+  session: YrsSession;
+  signal: AbortSignal;
+  editPeer?: DocxProposalPeer;
+}
+
 export interface DocumentOptions {
   name?: string;
   maxEdits?: number;

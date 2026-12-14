@@ -26,6 +26,34 @@ set to `null`. Opening its exported file with `office_open` returns a new docume
 with the file path in `office_files`.
 Use `--read-only` to expose inspection tools only.
 
+### Live DOCX sessions
+
+Create one server per client. The host owns the session and aborts the signal when
+the editor closes. Each client discovers its own document ID in `office_files`
+under `open`, with `editor: true`. Closing a handle detaches that client.
+
+```ts
+import { createOfficeMcpServer } from '@betteroffice/agents/mcp';
+
+const closed = new AbortController();
+const server = await createOfficeMcpServer({
+  root,
+  editors: [{ name: 'Report.docx', session, signal: closed.signal }],
+});
+await server.connect(transport);
+```
+
+For each logical write, set `_meta["betteroffice/requestId"]` to a unique string.
+Retries on the same connection must reuse that ID and the same arguments.
+After a disconnect, check the document and pending proposals before writing again.
+
+The optional `runOfficeAgent(client, next, { signal })` helper from
+`@betteroffice/agents/mcp` passes `{ tools, last, warning }` to `next`. Return
+`{ name, arguments }` for one call or `undefined` to finish. It stops on repeated
+calls or failures. On `unknown-write`, inspect `recovery` for the request ID and
+any available outline and proposal results. Cancellation stops waiting and
+cannot undo a write that has already run.
+
 ## SDK
 
 ```ts

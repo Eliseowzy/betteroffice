@@ -3,6 +3,7 @@
 files/document.api.d.ts
 files/docx-schema.api.d.ts
 files/docx-structure.api.d.ts
+files/mcp-agent.api.d.ts
 files/mcp.api.d.ts
 files/open-document.api.d.ts
 files/pptx-schema.api.d.ts
