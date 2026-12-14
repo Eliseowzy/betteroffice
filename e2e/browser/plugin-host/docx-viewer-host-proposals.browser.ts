@@ -130,9 +130,9 @@ async function pixelCounts(page: Page, shots: Buffer[]) {
 async function previewShot(page: Page) {
   const preview = page.locator('[aria-label="Document preview"] canvas').first();
   await expect(preview).toBeVisible();
-  const shot = await preview.screenshot();
-  const { dark: [dark] } = await pixelCounts(page, [shot]);
-  return { shot, dark: dark! };
+  const { dark: [dark] } = await pixelCounts(page, [await preview.screenshot()]);
+  const png = await preview.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  return { shot: Buffer.from(png.split(',')[1]!, 'base64'), dark: dark! };
 }
 
 async function differingPixels(page: Page, first: Buffer, second: Buffer) {

@@ -395,6 +395,16 @@ async function swipe(page: Page, scroller: Locator, direction: 'vertical' | 'hor
   }
 }
 
+async function scrollDocument(info: TestInfo) {
+  const zip = await JSZip.loadAsync(await readFile(demo('docx')));
+  const document = await zip.file('word/document.xml')!.async('string');
+  const page = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Scroll target</w:t></w:r></w:p>';
+  zip.file('word/document.xml', document.replace('<w:sectPr', page.repeat(5) + '<w:sectPr'));
+  const file = info.outputPath('scroll-document.docx');
+  await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+  return file;
+}
+
 async function scrollWorkbook(info: TestInfo) {
   const zip = await JSZip.loadAsync(await readFile(demo('xlsx')));
   const worksheet = (await zip.file('xl/worksheets/sheet1.xml')!.async('string'))
@@ -488,7 +498,7 @@ test.describe('phone async editors', () => {
 
     test(`${format}: phone touch scrolling`, async ({ page }, info) => {
       const file = format === 'pptx' ? await scrollDeck(info)
-        : format === 'xlsx' ? await scrollWorkbook(info) : demo(format);
+        : format === 'xlsx' ? await scrollWorkbook(info) : await scrollDocument(info);
       await open(page, format, file);
       const before = await save(page, format, info, 'swipe-before');
       const scroller = format === 'docx'

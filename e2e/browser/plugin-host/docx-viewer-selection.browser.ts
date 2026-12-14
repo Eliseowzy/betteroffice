@@ -75,7 +75,7 @@ async function pagePoint(page: Page, fx: number, fy: number) {
   // The preview's canvas is replaced when the whole document takes over.
   let box: Awaited<ReturnType<ReturnType<Page['locator']>['boundingBox']>> = null;
   await expect.poll(async () => (box = await page.locator('canvas[data-page-index="0"]').boundingBox())).not.toBeNull();
-  return { x: box!.x + fx * box!.width, y: box!.y + fy * box!.height };
+  return { x: Math.round(box!.x + fx * box!.width), y: Math.round(box!.y + fy * box!.height) };
 }
 
 /** The first line of the first paragraph: one inch down and in, plus half a line. */

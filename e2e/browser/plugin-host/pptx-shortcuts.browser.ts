@@ -74,11 +74,11 @@ test.describe('pptx host shortcuts, worker', () => {
     await open(page, 'worker', { paste: 'Mod+Alt+V' });
     await selectTarget(page);
     await page.evaluate(() => navigator.clipboard.writeText('Outside'));
-    await input(page).press('Control+V');
+    await input(page).press('ControlOrMeta+V');
     await page.waitForTimeout(400);
     expect(await probe<string[]>(page, 'probe.texts()')).not.toContain('Outside');
     expect(await lastKey(page)).toEqual({ key: 'v', prevented: false });
-    await input(page).press('Control+Alt+V');
+    await input(page).press('ControlOrMeta+Alt+V');
     await expect.poll(() => probe<string[]>(page, 'probe.texts()')).toContain('Outside');
   });
 
@@ -86,11 +86,11 @@ test.describe('pptx host shortcuts, worker', () => {
     await open(page, 'worker', { pasteAsPlainText: null });
     await selectTarget(page);
     await page.evaluate(() => navigator.clipboard.writeText('Plain'));
-    await input(page).press('Control+Shift+V');
+    await input(page).press('ControlOrMeta+Shift+V');
     await page.waitForTimeout(400);
     expect(await probe<string[]>(page, 'probe.texts()')).not.toContain('Plain');
     expect(await lastKey(page)).toEqual({ key: 'v', prevented: false });
-    await input(page).press('Control+V');
+    await input(page).press('ControlOrMeta+V');
     await expect.poll(() => probe<string[]>(page, 'probe.texts()')).toContain('Plain');
   });
 
@@ -98,10 +98,10 @@ test.describe('pptx host shortcuts, worker', () => {
     await open(page, 'worker', { bold: 'Mod+Alt+B', italic: 'Mod+B' });
     expect(await probe(page, 'probe.issues')).toEqual([]);
     await selectTarget(page);
-    await input(page).press('Control+B');
+    await input(page).press('ControlOrMeta+B');
     await expect.poll(() => probe(page, 'probe.state("italic")')).toBe(true);
     expect(await probe(page, 'probe.state("bold")')).toBe(false);
-    await input(page).press('Control+Alt+B');
+    await input(page).press('ControlOrMeta+Alt+B');
     await expect.poll(() => probe(page, 'probe.state("bold")')).toBe(true);
   });
 
@@ -109,14 +109,14 @@ test.describe('pptx host shortcuts, worker', () => {
     await open(page, 'worker', { copy: null, cut: 'Mod+Alt+X' });
     await selectTarget(page);
     await page.evaluate(() => navigator.clipboard.writeText('sentinel'));
-    await input(page).press('Control+C');
+    await input(page).press('ControlOrMeta+C');
     await page.waitForTimeout(400);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('sentinel');
-    await input(page).press('Control+Shift+X');
+    await input(page).press('ControlOrMeta+Shift+X');
     await page.waitForTimeout(400);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('sentinel');
     expect((await probe<string[]>(page, 'probe.texts()')).filter((text) => text === 'Target')).toHaveLength(2);
-    await input(page).press('Control+Alt+X');
+    await input(page).press('ControlOrMeta+Alt+X');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Target');
   });
 
@@ -125,9 +125,9 @@ test.describe('pptx host shortcuts, worker', () => {
     await selectTarget(page);
     await input(page).press('Shift+F10');
     const paste = page.getByRole('menuitem', { name: 'Paste', exact: true });
-    await expect(paste).toContainText('Ctrl+Alt+V');
-    await expect(paste).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+V');
-    await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).not.toContainText('Ctrl');
+    await expect(paste).toContainText(process.platform === 'darwin' ? '⌥⌘V' : 'Ctrl+Alt+V');
+    await expect(paste).toHaveAttribute('aria-keyshortcuts', process.platform === 'darwin' ? 'Meta+Alt+V' : 'Control+Alt+V');
+    await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).not.toContainText(process.platform === 'darwin' ? '⌘' : 'Ctrl');
   });
 });
 
@@ -136,15 +136,15 @@ for (const mode of ['worker', 'legacy']) {
     test('a moved save chord runs; the old one reaches the host', async ({ page }) => {
       await open(page, mode, { save: 'Mod+Alt+S', bold: 'Mod+Alt+B' });
       await canvas(page).click();
-      await page.keyboard.press('Control+S');
+      await page.keyboard.press('ControlOrMeta+S');
       await page.waitForTimeout(300);
       expect(await probe(page, 'probe.saves')).toBe(0);
       expect(await lastKey(page)).toEqual({ key: 's', prevented: false });
-      await page.keyboard.press('Control+Alt+S');
+      await page.keyboard.press('ControlOrMeta+Alt+S');
       await expect.poll(() => probe(page, 'probe.saves')).toBe(1);
       const bold = page.getByTestId('pptx-bold');
-      await expect(bold).toHaveAttribute('title', /Ctrl\+Alt\+B/);
-      await expect(bold).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+B');
+      await expect(bold).toHaveAttribute('title', process.platform === 'darwin' ? /⌥⌘B/ : /Ctrl\+Alt\+B/);
+      await expect(bold).toHaveAttribute('aria-keyshortcuts', process.platform === 'darwin' ? 'Meta+Alt+B' : 'Control+Alt+B');
     });
 
     test('clipboard ids are refused only where there is no clipboard', async ({ page }) => {
@@ -160,10 +160,10 @@ for (const mode of ['worker', 'legacy']) {
         ['unknown-id', 'nope'],
       ]);
       await canvas(page).click();
-      await page.keyboard.press('Control+Shift+K');
+      await page.keyboard.press('ControlOrMeta+Shift+K');
       await page.waitForTimeout(300);
       expect(await probe(page, 'probe.pluginRuns')).toBe(0);
-      await page.keyboard.press('Control+Alt+K');
+      await page.keyboard.press('ControlOrMeta+Alt+K');
       await expect.poll(() => probe(page, 'probe.pluginRuns')).toBe(1);
     });
   });

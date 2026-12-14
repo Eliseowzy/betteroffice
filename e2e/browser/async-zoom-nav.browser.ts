@@ -352,7 +352,7 @@ test('docx: jumping the scroll position paints distant pages and returning to th
   await expect.poll(async () => Number((await docxStatus(page).textContent())!.split(' ')[0])).toBeGreaterThan(8);
   await paintedDocx(page);
   await scroller.focus();
-  await scroller.press('ControlOrMeta+Home');
+  await scroller.press('Home');
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
   await paintedDocx(page);
   await unchanged(page, 'docx', info, original);

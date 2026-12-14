@@ -258,7 +258,7 @@ test('xlsx view: selected chart stays selected and aligned through scroll and zo
 });
 
 for (const modifier of [false, true]) {
-  test(`xlsx view: ${modifier ? 'Ctrl-click' : 'click'} follows a painted internal hyperlink to Sheet2 A1`, async ({ page }, info) => {
+  test(`xlsx view: ${modifier ? 'Ctrl or Cmd-click' : 'click'} follows a painted internal hyperlink to Sheet2 A1`, async ({ page }, info) => {
     const source = await linkWorkbook();
     await open(page, source);
     const origin = await selectionBox(page);
@@ -269,9 +269,9 @@ for (const modifier of [false, true]) {
     const painted = await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 });
     expect(painted.dark).toBeGreaterThan(20);
     expect(painted.blue).toBe(0);
-    if (modifier) await page.keyboard.down('Control');
+    if (modifier) await page.keyboard.down('ControlOrMeta');
     await page.mouse.click(link.x, link.y);
-    if (modifier) await page.keyboard.up('Control');
+    if (modifier) await page.keyboard.up('ControlOrMeta');
     await expect(page.getByRole('tab', { name: 'Sheet2', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A1');
     await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('Internal destination');
@@ -294,7 +294,7 @@ for (const modifier of [false, true]) {
   });
 }
 
-test('xlsx view: external hyperlink opens a separate window on click and Ctrl-click', async ({ page }, info) => {
+test('xlsx view: external hyperlink opens a separate window on click and Ctrl or Cmd-click', async ({ page }, info) => {
   await page.addInitScript(() => {
     const calls: { url: string; target: string | undefined; features: string | undefined }[] = [];
     Object.assign(window, { __viewOpenCalls: calls });
@@ -313,9 +313,9 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
   expect(painted.dark).toBeGreaterThan(20);
   expect(painted.blue).toBe(0);
   for (const modifier of [false, true]) {
-    if (modifier) await page.keyboard.down('Control');
+    if (modifier) await page.keyboard.down('ControlOrMeta');
     await page.mouse.click(origin.x + 25, origin.y + 20);
-    if (modifier) await page.keyboard.up('Control');
+    if (modifier) await page.keyboard.up('ControlOrMeta');
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__viewOpenCalls'))).toEqual(
       Array.from({ length: modifier ? 2 : 1 }, () => ({ url: 'https://example.invalid/report', target: '_blank', features: 'noopener,noreferrer' }))
     );

@@ -54,11 +54,11 @@ for (const mode of ['worker', 'legacy']) {
     test('a remapped plain paste leaves the old chord to the host', async ({ page }) => {
       const input = await open(page, mode, { pasteAsPlainText: 'Mod+Alt+V' });
       await clipboard(page);
-      await input.press('Control+Shift+V');
+      await input.press('ControlOrMeta+Shift+V');
       expect(await documentXml(page)).not.toContain('RICH');
       const keys = await page.evaluate(() => (window as unknown as { __shortcuts: Probe }).__shortcuts.hostKeys);
       expect(keys.at(-1)).toEqual({ key: 'v', prevented: false });
-      await input.press('Control+Alt+V');
+      await input.press('ControlOrMeta+Alt+V');
       const xml = await documentXml(page);
       expect(xml).toContain('RICH');
       expect(xml).not.toMatch(richTable);
@@ -67,7 +67,7 @@ for (const mode of ['worker', 'legacy']) {
     test('the default plain paste drops formatting', async ({ page }) => {
       const input = await open(page, mode, {});
       await clipboard(page);
-      await input.press('Control+Shift+V');
+      await input.press('ControlOrMeta+Shift+V');
       const xml = await documentXml(page);
       expect(xml).toContain('RICH');
       expect(xml).not.toMatch(richTable);
@@ -77,17 +77,17 @@ for (const mode of ['worker', 'legacy']) {
       const input = await open(page, mode, {});
       await clipboard(page);
       await page.evaluate(() => { (window as unknown as { __shortcuts: Probe }).__shortcuts.swallow = 'v'; });
-      await input.press('Control+Shift+V');
+      await input.press('ControlOrMeta+Shift+V');
       expect(await documentXml(page)).not.toContain('RICH');
       await page.evaluate(() => { (window as unknown as { __shortcuts: Probe }).__shortcuts.swallow = null; });
-      await input.press('Control+V');
+      await input.press('ControlOrMeta+V');
       expect(await documentXml(page)).toMatch(richTable);
     });
 
     test('a released paste chord leaves the context menu working', async ({ page }) => {
       const input = await open(page, mode, { paste: null });
       await clipboard(page);
-      await input.press('Control+V');
+      await input.press('ControlOrMeta+V');
       expect(await documentXml(page)).not.toContain('RICH');
       await page.locator(PAGE).click({ button: 'right', position: { x: 200, y: 200 } });
       const paste = page.getByRole('menuitem', { name: /^Paste(?! as)/ });
@@ -100,8 +100,8 @@ for (const mode of ['worker', 'legacy']) {
       await open(page, mode, { pasteAsPlainText: 'Mod+Alt+V', selectAll: null });
       await page.locator(PAGE).click({ button: 'right', position: { x: 200, y: 200 } });
       const plain = page.getByRole('menuitem', { name: /plain text/i });
-      await expect(plain).toContainText('Ctrl+Alt+V');
-      await expect(plain).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+V');
+      await expect(plain).toContainText(process.platform === 'darwin' ? '⌥⌘V' : 'Ctrl+Alt+V');
+      await expect(plain).toHaveAttribute('aria-keyshortcuts', process.platform === 'darwin' ? 'Meta+Alt+V' : 'Control+Alt+V');
       await expect(page.getByRole('menuitem', { name: /select all/i })).not.toContainText('Ctrl');
     });
 
@@ -109,25 +109,25 @@ for (const mode of ['worker', 'legacy']) {
       const input = await open(page, mode, { bold: 'Mod+Alt+B', italic: 'Mod+B' });
       const issues = await page.evaluate(() => (window as unknown as { __shortcuts: Probe }).__shortcuts.issues);
       expect(issues).toEqual([]);
-      await input.press('Control+A');
-      await input.press('Control+B');
+      await input.press('ControlOrMeta+A');
+      await input.press('ControlOrMeta+B');
       const italic = await documentXml(page);
       expect(italic).toContain('<w:i');
       expect(italic).not.toMatch(/<w:b\b/);
-      await input.press('Control+Alt+B');
+      await input.press('ControlOrMeta+Alt+B');
       expect(await documentXml(page)).toMatch(/<w:b\b/);
     });
 
     test('remapped select all, copy, cut and paste keep working', async ({ page }) => {
       const input = await open(page, mode, { selectAll: 'Mod+Alt+L', copy: 'Mod+Alt+A', cut: 'Mod+Alt+X', paste: 'Mod+Alt+P' });
-      await input.press('Control+Alt+L');
-      await input.press('Control+Alt+A');
+      await input.press('ControlOrMeta+Alt+L');
+      await input.press('ControlOrMeta+Alt+A');
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Base text');
       await input.press('ControlOrMeta+End');
-      await input.press('Control+Alt+P');
+      await input.press('ControlOrMeta+Alt+P');
       await expect.poll(() => documentXml(page)).toContain('Base textBase text');
-      await input.press('Control+Alt+L');
-      await input.press('Control+Alt+X');
+      await input.press('ControlOrMeta+Alt+L');
+      await input.press('ControlOrMeta+Alt+X');
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Base textBase text');
       await expect.poll(() => documentXml(page)).not.toContain('Base text');
     });
@@ -135,9 +135,9 @@ for (const mode of ['worker', 'legacy']) {
     test('a released copy chord leaves the clipboard alone', async ({ page }) => {
       const input = await open(page, mode, { copy: null, cut: null });
       await page.evaluate(() => navigator.clipboard.writeText('KEEP'));
-      await input.press('Control+A');
-      await input.press('Control+C');
-      await input.press('Control+X');
+      await input.press('ControlOrMeta+A');
+      await input.press('ControlOrMeta+C');
+      await input.press('ControlOrMeta+X');
       await page.waitForTimeout(300);
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('KEEP');
       expect(await documentXml(page)).toContain('Base text');
@@ -146,10 +146,10 @@ for (const mode of ['worker', 'legacy']) {
     test('a plugin takes a chord the host freed and follows a host remap', async ({ page }) => {
       const runs = () => page.evaluate(() => (window as unknown as { __shortcuts: Probe }).__shortcuts.pluginRuns);
       const freed = await open(page, mode, { insertLink: null });
-      await freed.press('Control+K');
+      await freed.press('ControlOrMeta+K');
       await expect.poll(runs).toBe(1);
       const moved = await open(page, mode, { 'plugin:acme.keys/run': 'Mod+Alt+R' });
-      await moved.press('Control+Alt+R');
+      await moved.press('ControlOrMeta+Alt+R');
       await expect.poll(runs).toBe(1);
     });
 
@@ -157,7 +157,7 @@ for (const mode of ['worker', 'legacy']) {
       const input = await open(page, mode, { pasteAsPlainText: 'Mod+Z' });
       await clipboard(page);
       await input.press('q');
-      await input.press('Control+Z');
+      await input.press('ControlOrMeta+Z');
       await expect.poll(() => documentXml(page)).toContain('RICH');
       expect(await documentXml(page)).toContain('q');
     });
@@ -165,8 +165,8 @@ for (const mode of ['worker', 'legacy']) {
     test('a native chord held by an unavailable plugin does nothing', async ({ page }) => {
       const input = await open(page, mode, { 'plugin:absent.keys/run': 'Mod+X' });
       await page.evaluate(() => navigator.clipboard.writeText('KEEP'));
-      await input.press('Control+A');
-      await input.press('Control+X');
+      await input.press('ControlOrMeta+A');
+      await input.press('ControlOrMeta+X');
       await page.waitForTimeout(300);
       expect(await documentXml(page)).toContain('Base text');
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('KEEP');
@@ -175,7 +175,7 @@ for (const mode of ['worker', 'legacy']) {
     test('a second editor on the page keeps a released chord released', async ({ page }) => {
       const input = await open(page, mode, { paste: null }, '&two=1');
       await clipboard(page);
-      await input.press('Control+V');
+      await input.press('ControlOrMeta+V');
       expect(await documentXml(page)).not.toContain('RICH');
     });
 
@@ -190,7 +190,7 @@ for (const mode of ['worker', 'legacy']) {
         clipboard.read = () => later(read());
         clipboard.readText = () => later(readText());
       });
-      await input.press('Control+Alt+P');
+      await input.press('ControlOrMeta+Alt+P');
       await input.press('q');
       await expect.poll(() => page.evaluate(() => (window as unknown as { __shortcuts: Probe }).__shortcuts.errors.length)).toBe(1);
       const xml = await documentXml(page);

@@ -320,7 +320,7 @@ test.describe('dots review', () => {
   });
 
   test('a balloon is placed with its own width before the next frame', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.setViewportSize({ width: 1100, height: 900 });
     const count = await begin(page, 'dots');
     await page.evaluate(() => {
       const request = window.requestAnimationFrame.bind(window);
@@ -341,7 +341,7 @@ test.describe('dots review', () => {
     }
   });
 
-  for (const width of [1440, 1280]) test(`places the balloon so it never covers the anchor text at ${width}`, async ({ page }) => {
+  for (const width of [1440, 1280, 1100]) test(`places the balloon so it never covers the anchor text at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const count = await begin(page, 'dots');
     for (const [index, text] of [[0, 'six weeks'], [count - 1, 'automatically']] as const) {
@@ -370,7 +370,7 @@ test.describe('dots review', () => {
         expect(panel.x).toBeLessThan(anchor.x);
         expect(panel.x + panel.width).toBeGreaterThanOrEqual(anchor.x + anchor.width - 1);
       } else expect(panel.x).toBeGreaterThanOrEqual(anchor.x + anchor.width);
-      if (width === 1280) expect(below).toBe(true);
+      if (width === 1100) expect(below).toBe(true);
       expect(panel.x + panel.width).toBeLessThanOrEqual(width);
     }
   });

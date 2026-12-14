@@ -34,20 +34,20 @@ for (const mode of ['async', 'legacy', 'legacy-worker']) {
       expect(await read(page, (probe) => probe.issues)).toEqual([]);
       const italic = await read(page, (probe) => probe.italic());
       const bold = await read(page, (probe) => probe.bold());
-      await grid.press('Control+B');
+      await grid.press('ControlOrMeta+B');
       await expect.poll(() => read(page, (probe) => probe.italic())).toBe(!italic);
       expect(await read(page, (probe) => probe.bold())).toBe(bold);
-      await grid.press('Control+Alt+B');
+      await grid.press('ControlOrMeta+Alt+B');
       await expect.poll(() => read(page, (probe) => probe.bold())).toBe(!bold);
       const button = page.getByRole('button', { name: 'Bold', exact: true }).first();
-      await expect(button).toHaveAttribute('title', /Ctrl\+Alt\+B/);
-      await expect(button).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+B');
+      await expect(button).toHaveAttribute('title', process.platform === 'darwin' ? /⌥⌘B/ : /Ctrl\+Alt\+B/);
+      await expect(button).toHaveAttribute('aria-keyshortcuts', process.platform === 'darwin' ? 'Meta+Alt+B' : 'Control+Alt+B');
     });
 
     test('a disabled chord passes through to the host', async ({ page }) => {
       const grid = await open(page, mode, { bold: null });
       const bold = await read(page, (probe) => probe.bold());
-      await grid.press('Control+B');
+      await grid.press('ControlOrMeta+B');
       await page.waitForTimeout(300);
       expect(await read(page, (probe) => probe.bold())).toBe(bold);
       expect((await read(page, (probe) => probe.hostKeys)).at(-1)).toEqual({ key: 'b', prevented: false });
@@ -58,20 +58,20 @@ for (const mode of ['async', 'legacy', 'legacy-worker']) {
       const grid = await open(page, mode, { paste: 'Mod+Alt+V', copy: null });
       await page.evaluate(() => navigator.clipboard.writeText('RICH'));
       const before = await page.getByTestId('xlsx-formula-input').inputValue();
-      await grid.press('Control+V');
+      await grid.press('ControlOrMeta+V');
       await page.waitForTimeout(400);
       await expect(page.getByTestId('xlsx-formula-input')).toHaveValue(before);
       expect((await read(page, (probe) => probe.hostKeys)).at(-1)).toEqual({ key: 'v', prevented: false });
-      await grid.press('Control+Alt+V');
+      await grid.press('ControlOrMeta+Alt+V');
       await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('RICH');
       if (mode !== 'async') return;
       await grid.press('Shift+F10');
       const menu = cellMenu(page);
       await expect(menu).toBeVisible();
       const paste = menu.getByRole('menuitem', { name: 'Paste', exact: true });
-      await expect(paste).toContainText('Ctrl+Alt+V');
-      await expect(paste).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+V');
-      await expect(menu.getByRole('menuitem', { name: 'Copy', exact: true })).not.toContainText('Ctrl');
+      await expect(paste).toContainText(process.platform === 'darwin' ? '⌥⌘V' : 'Ctrl+Alt+V');
+      await expect(paste).toHaveAttribute('aria-keyshortcuts', process.platform === 'darwin' ? 'Meta+Alt+V' : 'Control+Alt+V');
+      await expect(menu.getByRole('menuitem', { name: 'Copy', exact: true })).not.toContainText(process.platform === 'darwin' ? '⌘' : 'Ctrl');
     });
 
     test('a released chord reaches the host from the cell editor and chrome', async ({ page }) => {
@@ -79,11 +79,11 @@ for (const mode of ['async', 'legacy', 'legacy-worker']) {
       await grid.press('x');
       const editor = page.getByTestId('xlsx-cell-editor');
       await expect(editor).toBeFocused();
-      await editor.press('Control+S');
+      await editor.press('ControlOrMeta+S');
       expect((await read(page, (probe) => probe.hostKeys)).at(-1)).toEqual({ key: 's', prevented: false });
       await editor.press('Escape');
       await page.getByRole('button', { name: 'Bold', exact: true }).first().focus();
-      await page.keyboard.press('Control+Alt+C');
+      await page.keyboard.press('ControlOrMeta+Alt+C');
       const last = (await read(page, (probe) => probe.hostKeys)).at(-1);
       expect(last?.key).toBe('c');
       if (mode !== 'async') expect(last?.prevented).toBe(false);
@@ -99,10 +99,10 @@ for (const mode of ['async', 'legacy', 'legacy-worker']) {
         ['reserved-chord', 'bold'],
         ['unknown-id', 'nope'],
       ]);
-      await grid.press('Control+Shift+K');
+      await grid.press('ControlOrMeta+Shift+K');
       await page.waitForTimeout(300);
       expect(await read(page, (probe) => probe.pluginRuns)).toBe(0);
-      await grid.press('Control+Alt+K');
+      await grid.press('ControlOrMeta+Alt+K');
       await expect.poll(() => read(page, (probe) => probe.pluginRuns)).toBe(1);
     });
   });

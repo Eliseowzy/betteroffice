@@ -31,6 +31,10 @@ async function objectMenu(page: Page, x: number, y: number, action: string) {
   const surface = page.locator('.paged-editor__page').first();
   const box = (await surface.boundingBox())!;
   await surface.click({ button: 'right', position: { x: x * box.width / 816, y: y * box.height / 1056 }, force: true });
+  return openDialog(page, action);
+}
+
+async function openDialog(page: Page, action: string) {
   await page.getByRole('menuitem', { name: action, exact: true }).click();
   return page.getByRole('dialog', { name: action, exact: true });
 }
@@ -67,7 +71,8 @@ test('worker image context move uses the clicked physical image', async ({ page 
 
 test('worker cell context width targets the clicked column and saves it', async ({ page }, info) => {
   await open(page, 'table');
-  const dialog = await objectMenu(page, 384, 125, 'Column width');
+  await page.getByText('Second cell', { exact: true }).click({ button: 'right', force: true });
+  const dialog = await openDialog(page, 'Column width');
   await dialog.screenshot({ path: info.outputPath('column-width-dialog.png') });
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
   const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
