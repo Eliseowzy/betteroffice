@@ -27,31 +27,37 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
-/// The opportunities Word itself breaks at: UAX-14's, less a break right
-/// after `/ ? ! } |` when a letter or digit follows, plus a break after a `-`
-/// that a digit follows (`1998-|09-26`).
+/// Word also allows breaks after `-` between a non-space character and an ASCII digit.
 pub fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+    word_break_opportunities_for_runs(text, [text])
+}
+
+pub(crate) fn word_break_opportunities_for_runs<'a>(
+    text: &str,
+    runs: impl IntoIterator<Item = &'a str>,
+) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
-    opportunities.retain(|opportunity| {
-        opportunity.mandatory || word_latin_allows(text, opportunity.byte_index)
-    });
     let mut extra: Vec<usize> = Vec::new();
-    for (byte_index, character) in text.char_indices() {
-        let after = byte_index + character.len_utf8();
-        if character == '-'
-            && text[after..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit())
-            && text[..byte_index]
-                .chars()
-                .next_back()
-                .is_some_and(|c| !c.is_whitespace())
-            && !opportunities.iter().any(|o| o.byte_index == after)
-            && word_kinsoku_allows(text, after)
-        {
-            extra.push(after);
+    let mut start = 0;
+    for run in runs {
+        for (index, _) in run.match_indices('-') {
+            let after = start + index + 1;
+            if run
+                .as_bytes()
+                .get(index + 1)
+                .is_some_and(u8::is_ascii_digit)
+                && run[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+                && opportunities
+                    .binary_search_by_key(&after, |o| o.byte_index)
+                    .is_err()
+            {
+                extra.push(after);
+            }
         }
+        start += run.len();
     }
     if !extra.is_empty() {
         opportunities.extend(extra.into_iter().map(|byte_index| BreakOpportunity {
@@ -61,16 +67,6 @@ pub fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         opportunities.sort_by_key(|o| o.byte_index);
     }
     opportunities
-}
-
-fn word_latin_allows(text: &str, byte_index: usize) -> bool {
-    if byte_index == 0 || byte_index >= text.len() {
-        return true;
-    }
-    let previous = text[..byte_index].chars().next_back();
-    let next = text[byte_index..].chars().next();
-    !(previous.is_some_and(|ch| matches!(ch, '/' | '?' | '!' | '}' | '|'))
-        && next.is_some_and(char::is_alphanumeric))
 }
 
 /// Whether a line may break between `before` and `after` when they meet,
@@ -182,7 +178,7 @@ fn word_kinsoku_allows(text: &str, byte_index: usize) -> bool {
 
 #[cfg(test)]
 mod word_latin_tests {
-    use super::word_break_opportunities;
+    use super::{break_allowed_between, word_break_opportunities};
 
     fn breaks_after(text: &str, prefix: &str) -> bool {
         word_break_opportunities(text)
@@ -191,13 +187,32 @@ mod word_latin_tests {
     }
 
     #[test]
-    fn word_keeps_a_token_whole_across_slash_question_bang_brace_bar() {
-        for probe in ['/', '?', '!', '}', '|'] {
-            let prefix = format!("abcdef{probe}");
-            assert!(
-                !breaks_after(&format!("{prefix}ghij"), &prefix),
-                "{probe:?}"
-            );
+    fn word_allows_a_break_after_a_slash_before_a_letter() {
+        assert!(breaks_after("abc/def", "abc/"));
+    }
+
+    #[test]
+    fn word_keeps_punctuation_breaks() {
+        for prefix in ["abc?", "abc!", "abc}", "abc|"] {
+            for suffix in ["d", "5"] {
+                let text = format!("{prefix}{suffix}");
+                assert!(breaks_after(&text, prefix), "{text:?}");
+            }
+        }
+        assert!(breaks_after("abc/漢", "abc/"));
+    }
+
+    #[test]
+    fn word_breaks_only_after_the_second_hyphen_before_a_digit() {
+        assert!(!breaks_after("--5", "-"));
+        assert!(breaks_after("--5", "--"));
+    }
+
+    #[test]
+    fn word_breaks_after_hyphens_before_digits() {
+        for prefix in ["aaa-", "111-", "aa(-"] {
+            let text = format!("{prefix}111");
+            assert!(breaks_after(&text, prefix), "{text:?}");
         }
     }
 
@@ -207,6 +222,14 @@ mod word_latin_tests {
             let prefix = format!("abcdef{probe}");
             assert!(breaks_after(&format!("{prefix}ghij"), &prefix), "{probe:?}");
         }
+    }
+
+    #[test]
+    fn space_before_negative_number_and_run_seams_kept_as_main() {
+        assert!(breaks_after("aaa -111", "aaa "));
+        assert!(!breaks_after("aaa -111", "aaa -"));
+        assert!(break_allowed_between('/', 'b'));
+        assert!(!break_allowed_between('-', '1'));
     }
 }
 

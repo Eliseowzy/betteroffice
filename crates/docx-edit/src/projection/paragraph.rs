@@ -81,24 +81,39 @@ pub(super) fn formatting(
     properties: &ParagraphProperties,
     source: Option<&Paragraph>,
 ) -> Result<Option<ParagraphFormatting>, ProjectionError> {
-    let mut attrs = runs::attributes(&properties.values)?;
+    let inherited = context.inheritance.paragraph_formatting(
+        attr_string(&properties.values, "pStyle"),
+        story.table_paragraph_formatting.clone(),
+    );
+    written(
+        story_id,
+        story.in_table_cell,
+        &properties.values,
+        inherited,
+        source,
+    )
+}
+
+/// The paragraph properties an export writes for pilcrow `values` in `story_id`, given the
+/// paragraph formatting its style resolves to.
+pub(super) fn written(
+    story_id: &str,
+    in_table_cell: bool,
+    values: &Attrs,
+    inherited: Option<Value>,
+    source: Option<&Paragraph>,
+) -> Result<Option<ParagraphFormatting>, ProjectionError> {
+    let mut attrs = runs::attributes(values)?;
     if let Some(style) = attrs.remove("pStyle").filter(|style| !style.is_null()) {
         attrs.insert("styleId".to_owned(), style);
     } else {
         attrs.remove("styleId");
     }
     let numbering = attrs.get("numPr").filter(|value| !value.is_null());
-    let mut inherited = context
-        .inheritance
-        .paragraph_formatting(
-            attr_string(&properties.values, "pStyle"),
-            story.table_paragraph_formatting.clone(),
-        )
-        .and_then(|value| value.as_object().cloned());
+    let mut inherited = inherited.and_then(|value| value.as_object().cloned());
     if let Some(resolved) = &mut inherited {
         let stripped = strip_sdt_suffixes(story_id);
-        let nested =
-            !story.in_table_cell && crate::structured::source::story_root(stripped) != stripped;
+        let nested = !in_table_cell && crate::structured::source::story_root(stripped) != stripped;
         if numbering.is_none() && resolved.contains_key("numPr") {
             inherited = None;
         } else if numbering.is_some() || nested {
@@ -150,7 +165,7 @@ pub(super) fn formatting(
         if let Some(cnf) = non_null(&attrs, "cnfStyle") {
             set(&mut result, "cnfStyle", Some(cnf));
         }
-        paragraph_mark(&mut result, &properties.values, source)?;
+        paragraph_mark(&mut result, values, source)?;
         return decode(Some(&Value::Object(result)));
     }
 
@@ -166,7 +181,7 @@ pub(super) fn formatting(
             non_null(&attrs, key).map(|value| ((*key).to_owned(), value.clone()))
         }))
         .collect();
-    paragraph_mark(&mut result, &properties.values, None)?;
+    paragraph_mark(&mut result, values, None)?;
     if result.is_empty() && numbering.is_none() {
         return Ok(None);
     }

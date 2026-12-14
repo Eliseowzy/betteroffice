@@ -43,7 +43,6 @@ def macro(text):
 
 def main():
     indent = '<w:pPr><w:ind w:firstLine="360"/></w:pPr>'
-    indent = '<w:pPr><w:ind w:firstLine="360"/></w:pPr>'
     direct = f"<w:p>{indent}{run('D' + TEXT, SMALL)}</w:p>"
     styled = f"<w:p>{indent}{run('S' + TEXT, STYLED)}</w:p>"
     anchor = f'<w:p>{box(direct, 0)}{box(styled, 1000000)}<w:r><w:t>ANCHOR</w:t></w:r></w:p>'

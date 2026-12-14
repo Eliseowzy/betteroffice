@@ -563,10 +563,14 @@ impl Painter<'_, '_> {
                 .ok_or("invalid clip mask size".to_string())?,
         };
         // The path already carries the transform, so the mask takes identity.
+        let Some((path, placed)) = ooxml_raster::fill_geometry(&path, Transform::identity()) else {
+            mask.clear();
+            return Ok(Some(mask));
+        };
         if clip.is_some() {
-            mask.intersect_path(&path, FillRule::Winding, true, Transform::identity());
+            mask.intersect_path(&path, FillRule::Winding, true, placed);
         } else {
-            mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            mask.fill_path(&path, FillRule::Winding, true, placed);
         }
         Ok(Some(mask))
     }
@@ -671,7 +675,8 @@ impl Painter<'_, '_> {
         }
         if let Some(fill) = fill {
             let paint = shader_paint(fill, x, y, w, h)?;
-            self.pixmap.fill_path(&path, &paint, rule, transform, clip);
+            let mut target = self.pixmap.as_mut();
+            ooxml_raster::fill_path(&mut target, &path, &paint, rule, transform, clip);
         }
         if let Some(stroke) = stroke {
             self.stroke_path(&path, stroke, [x, y, w, h], transform, clip)?;
@@ -936,7 +941,11 @@ impl Painter<'_, '_> {
                         let mask = if bounded || !shadow.paths.is_empty() {
                             let mut mask = Mask::new(scratch.width(), scratch.height())
                                 .ok_or("invalid shadow mask size".to_string())?;
-                            mask.fill_path(&part.path, FillRule::Winding, true, local);
+                            if let Some((path, placed)) =
+                                ooxml_raster::fill_geometry(&part.path, local)
+                            {
+                                mask.fill_path(&path, FillRule::Winding, true, placed);
+                            }
                             Some(mask)
                         } else {
                             None
@@ -1072,7 +1081,14 @@ impl Painter<'_, '_> {
                         && let Some(fill) = fill
                     {
                         let paint = shader_paint(fill, x, y, w, h)?;
-                        scratch.fill_path(&part.path, &paint, FillRule::Winding, local, None);
+                        ooxml_raster::fill_path(
+                            &mut scratch.as_mut(),
+                            &part.path,
+                            &paint,
+                            FillRule::Winding,
+                            local,
+                            None,
+                        );
                     }
                     if let Some(stroke) = part.stroke
                         && let Some((paint, skia_stroke)) = stroke_paint(stroke, [x, y, w, h])?
@@ -1508,7 +1524,7 @@ fn stroke_visible_path(
             return Ok(());
         }
     }
-    target.stroke_path(path, paint, stroke, transform, clip);
+    ooxml_raster::stroke_path(&mut target.as_mut(), path, paint, stroke, transform, clip);
     Ok(())
 }
 
@@ -1688,6 +1704,7 @@ fn paint_line_end(
     transform: Transform,
     clip: Option<&Mask>,
 ) {
+    let (mut target, rule) = (pixmap.as_mut(), FillRule::Winding);
     let half = end.width / 2.0;
     let (nx, ny) = (-uy * half, ux * half);
     let (bx, by) = (tx - ux * end.length, ty - uy * end.length);
@@ -1699,7 +1716,7 @@ fn paint_line_end(
             builder.line_to(bx - nx, by - ny);
             builder.close();
             if let Some(path) = builder.finish() {
-                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
             }
         }
         "stealth" => {
@@ -1710,7 +1727,7 @@ fn paint_line_end(
             builder.line_to(bx - nx, by - ny);
             builder.close();
             if let Some(path) = builder.finish() {
-                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
             }
         }
         "arrow" => {
@@ -1724,7 +1741,7 @@ fn paint_line_end(
                     line_join: tiny_skia::LineJoin::Miter,
                     ..Stroke::default()
                 };
-                pixmap.stroke_path(&path, paint, &open, transform, clip);
+                ooxml_raster::stroke_path(&mut target, &path, paint, &open, transform, clip);
             }
         }
         "diamond" => {
@@ -1736,7 +1753,7 @@ fn paint_line_end(
             builder.line_to(tx - nx, ty - ny);
             builder.close();
             if let Some(path) = builder.finish() {
-                pixmap.fill_path(&path, paint, FillRule::Winding, transform, clip);
+                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
             }
         }
         "oval" => {
@@ -1753,10 +1770,24 @@ fn paint_line_end(
                     .pre_concat(Transform::from_scale(rx, half));
                 if shape_space_oval {
                     if let Some(ellipse) = circle.transform(ellipse_transform) {
-                        pixmap.fill_path(&ellipse, paint, FillRule::Winding, transform, clip);
+                        ooxml_raster::fill_path(
+                            &mut target,
+                            &ellipse,
+                            paint,
+                            rule,
+                            transform,
+                            clip,
+                        );
                     }
                 } else {
-                    pixmap.fill_path(&circle, paint, FillRule::Winding, ellipse_transform, clip);
+                    ooxml_raster::fill_path(
+                        &mut target,
+                        &circle,
+                        paint,
+                        rule,
+                        ellipse_transform,
+                        clip,
+                    );
                 }
             }
         }
