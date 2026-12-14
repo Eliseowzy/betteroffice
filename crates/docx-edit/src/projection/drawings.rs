@@ -92,12 +92,18 @@ pub(super) fn image_from_payload(
         polygon: None,
     };
 
-    let src = context.resolve_media_src(any_str(payload.get("src")).unwrap_or(""))?;
+    let src = any_str(payload.get("src")).unwrap_or("");
+    let relationship = any_str(payload.get("rId")).unwrap_or("");
+    let src = if context.native_save && !relationship.is_empty() {
+        src.to_owned()
+    } else {
+        context.resolve_media_src(src)?
+    };
     let mut image = Image {
         image_type: "image".to_owned(),
         id: None,
         name: None,
-        relationship_id: any_str(payload.get("rId")).unwrap_or("").to_owned(),
+        relationship_id: relationship.to_owned(),
         src: Some(src),
         mime_type: None,
         filename: None,

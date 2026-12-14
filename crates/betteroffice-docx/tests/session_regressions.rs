@@ -622,21 +622,30 @@ fn mf08_resolves_a_suggestion_using_its_model_revision_id() {
             "<w:r><w:t>Cell text</w:t></w:r></w:ins>",
         ),
     );
-    let mut document = Document::open(&source).unwrap();
-    let target = ChangeTarget::Revision("11".to_owned());
-    let version = document.version();
     for accept in [true, false] {
-        let result = if accept {
+        let mut document = Document::open(&source).unwrap();
+        let target = ChangeTarget::Revision("11".to_owned());
+        let receipt = if accept {
             document.accept_change(&target)
         } else {
             document.reject_change(&target)
-        };
-        assert!(
-            matches!(result, Err(Error::SessionSave(_))),
-            "{accept}: {result:?}"
+        }
+        .unwrap();
+        assert_eq!(receipt.revision_ids, ["11"]);
+        let saved = document.save().unwrap();
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(
+            get_paragraph_text(reopened.paragraph("1A000040").unwrap()),
+            if accept { "Cell text" } else { "" }
         );
-        assert_eq!(document.version(), version);
-        assert_eq!(document.save().unwrap(), source);
+        assert!(
+            !reopened
+                .paragraph("1A000040")
+                .unwrap()
+                .content
+                .iter()
+                .any(|item| matches!(item, ParagraphContent::Tracked(_)))
+        );
     }
 }
 

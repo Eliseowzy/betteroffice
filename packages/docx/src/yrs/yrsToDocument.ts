@@ -4735,8 +4735,8 @@ class SaveContext {
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     const numbered = properties.numPr != null;
     const legacyIndent = cell || numbered || properties.listNumFmt != null;
-    if (this.syntheticDefaults && !cell && !nested) {
-      return legacyIndent ? legacyZeroIndentBaseline : undefined;
+    if (this.syntheticDefaults && !cell && !nested && legacyIndent) {
+      return legacyZeroIndentBaseline;
     }
     const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     const tableFormatting = this.cellParagraphs.get(baselineStoryId);
@@ -4744,7 +4744,9 @@ class SaveContext {
       ? JSON.stringify([style, tableFormatting, numbered])
       : JSON.stringify([style, numbered, nested]);
     if (!this.inherited.has(key)) {
-      const resolved = cell
+      // The Rust seed also resolves spacing when the package has no styles
+      // part. Keep that inherited spacing out of direct paragraph overrides.
+      const resolved = cell || this.syntheticDefaults
         ? this.inheritance().paragraphFormatting(style || null, tableFormatting)
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
       if (resolved === undefined) {

@@ -303,22 +303,24 @@ fn with_comment(package: &[u8], anchor_part: &str, text: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
+fn compare_preserves_a_comment_anchored_in_the_body() {
     let original = with_comment(&sample_docx(), "word/document.xml", "DOCX");
     let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
-    let result = compare_docx(&original, &revised, &options()).unwrap();
-    let CompareResult::Refused { diagnostics } = &result else {
-        panic!("not refused: {result:?}");
-    };
+    let (docx, changes) = compared(compare_docx(&original, &revised, &options()).unwrap());
+    assert_eq!(changes.len(), 1);
+    let after = parts_of(&docx);
     assert_eq!(
-        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
-        vec![CompareDiagnosticCode::SerializationFailed]
+        part(&after, "word/comments.xml"),
+        part(&parts_of(&original), "word/comments.xml")
     );
-    assert!(
-        diagnostics[0].message.contains("commentRanges"),
-        "{}",
-        diagnostics[0].message
-    );
+    let body = part(&after, "word/document.xml");
+    for tag in [
+        "w:commentRangeStart",
+        "w:commentRangeEnd",
+        "w:commentReference",
+    ] {
+        assert_eq!(ids(&body, tag), ["7"]);
+    }
 }
 
 #[test]
@@ -494,7 +496,10 @@ fn repro_typed_compare_diagnostics() {
     );
 
     let tabbed = replace_text(&original, "<w:tab/>", "<w:tab/><w:tab/>");
-    assert!(!refusal(compare_docx(&original, &tabbed, &options()).unwrap()).is_empty());
+    let (docx, changes) = compared(compare_docx(&original, &tabbed, &options()).unwrap());
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].revised.text, "\t");
+    assert!(part(&parts_of(&docx), "word/document.xml").contains("<w:ins "));
 
     let tracked = replace_text(
         &original,

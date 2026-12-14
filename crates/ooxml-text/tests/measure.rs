@@ -574,6 +574,30 @@ fn soft_return_forces_new_line() {
     approx(last["lineHeight"].as_f64().unwrap(), LH, "mark lineHeight");
 }
 
+#[test]
+fn only_a_line_containing_just_the_break_takes_its_size() {
+    let result = measure(
+        json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "lineBreak", "fontSize": 24.0 },
+            { "kind": "lineBreak", "fontSize": 24.0 }
+        ]),
+        200.0,
+    )
+    .unwrap();
+    assert_eq!(
+        spans(&result),
+        vec![(0, 0, 1, 0), (2, 0, 2, 0), (3, 0, 3, 0)]
+    );
+    for (index, expected) in [LH, 2.0 * LH, LH].into_iter().enumerate() {
+        approx(
+            result["lines"][index]["lineHeight"].as_f64().unwrap(),
+            expected,
+            "line height",
+        );
+    }
+}
+
 // 5. multi-run line: metrics follow the largest font on the line
 #[test]
 fn multi_run_line_takes_max_font_basis() {
@@ -4895,9 +4919,9 @@ fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
             .unwrap(),
         )
         .expect("Noto Sans SC registers");
-    let lines = |text: &str, max: f64, attrs: Value| {
+    let localized_lines = |text: &str, max: f64, attrs: Value, language: Value| {
         let input = json!({
-            "block": { "kind": "paragraph", "runs": [{ "kind": "text", "text": text }], "attrs": attrs },
+            "block": { "kind": "paragraph", "runs": [{ "kind": "text", "text": text, "language": language }], "attrs": attrs },
             "maxWidth": max,
             "fontChains": { "liberation sans|0|0": [0, 1] },
             "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
@@ -4907,6 +4931,7 @@ fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
                 .unwrap();
         out["lines"].as_array().unwrap().clone()
     };
+    let lines = |text: &str, max, attrs| localized_lines(text, max, attrs, Value::Null);
     let width = |text: &str, attrs: Value| lines(text, 400.0, attrs)[0]["width"].as_f64().unwrap();
     let on = json!({ "compressPunctuation": true });
     let em = width("国", json!({}));
@@ -4930,6 +4955,16 @@ fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
 
     let text = "国国，国国国";
     let tight = 5.5 * em;
+    for (tag, count) in [
+        ("zh-CN", 1),
+        ("ZH_TW", 1),
+        ("ja", 1),
+        ("en-US", 2),
+        ("ko-KR", 2),
+    ] {
+        let measured = localized_lines(text, tight, on.clone(), json!({"eastAsia": tag}));
+        assert_eq!(measured.len(), count, "{tag}");
+    }
     let off = lines(text, tight, json!({}));
     let compressed = lines(text, tight, on.clone());
     assert_eq!(

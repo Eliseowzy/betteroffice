@@ -1565,6 +1565,33 @@ fn any_text_len(value: &Any) -> usize {
     }
 }
 
+// Hash the image once for the three story digests. The saved segments keep the original source.
+fn image_digest_segment(segment: &crate::StorySegment) -> Option<(crate::StorySegment, usize)> {
+    use sha2::Digest;
+    let crate::SegmentContent::OtherEmbed { kind, payload } = &segment.content else {
+        return None;
+    };
+    if kind != "image" {
+        return None;
+    }
+    let Any::String(src) = payload.get("src")? else {
+        return None;
+    };
+    let mut payload = payload.clone();
+    let digest = format!("{:x}", sha2::Sha256::digest(src.as_bytes()));
+    payload.insert("src".into(), Any::String(digest.into()));
+    Some((
+        crate::StorySegment {
+            content: crate::SegmentContent::OtherEmbed {
+                kind: kind.clone(),
+                payload,
+            },
+            attributes: segment.attributes.clone(),
+        },
+        src.len().saturating_sub(64),
+    ))
+}
+
 fn segment_canonical(segment: &crate::StorySegment, entry: &mut Vec<u8>, section: &mut Vec<u8>) {
     entry.clear();
     section.clear();
@@ -2059,8 +2086,12 @@ impl<'a> StoryFingerprint<'a> {
             .filter(|units| units.unique);
         let mut digested = 0usize;
         while let Some(segment) = self.next_segment(txn, budget)? {
-            segment_canonical(&segment, &mut self.bytes, &mut self.section_bytes);
-            let segment_bytes = self.bytes.len() + PRIME_SEGMENT_COST;
+            let image = image_digest_segment(&segment);
+            let (input, source_bytes) = image
+                .as_ref()
+                .map_or((&segment, 0), |(image, size)| (image, *size));
+            segment_canonical(input, &mut self.bytes, &mut self.section_bytes);
+            let segment_bytes = self.bytes.len() + PRIME_SEGMENT_COST + source_bytes;
             digested = digested.saturating_add(segment_bytes);
             self.charged = self.charged.saturating_add(segment_bytes as u64);
             self.unit.segment(&self.bytes);

@@ -126,7 +126,7 @@ export function useKeyboardShortcuts({
       }
     };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent, plainPaste = false) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!owns(event.target)) return;
       const { disableFindReplaceShortcuts: noFind, tableSelection: table, shortcuts: map } =
@@ -141,6 +141,7 @@ export function useKeyboardShortcuts({
       }
       const mac = isMacPlatform();
       const binding = commands.shortcutAt(event, mac);
+      if (plainPaste && (binding?.id !== 'pasteAsPlainText' || binding.chord !== 'Mod+Shift+v')) return;
       if (!binding) {
         const contributed = commands
           .pluginShortcuts()
@@ -152,7 +153,7 @@ export function useKeyboardShortcuts({
         return;
       }
       const { id, args, chord } = binding;
-      if (isNativeGesture(id, chord)) return;
+      if (!plainPaste && isNativeGesture(id, chord)) return;
       if (isForeignTextField(event.target) && !FIELD_COMMANDS.has(id)) return;
       if (noFind && FIND_REPLACE.has(id) && map?.[id as 'find'] === undefined) return;
       const state = commands.store.getState(id, args as never);
@@ -167,9 +168,19 @@ export function useKeyboardShortcuts({
       });
     };
 
+    // Chromium on macOS sends no paste event for Command-Shift-V. Give the host
+    // its usual chance to cancel the key before reading the clipboard.
+    const pastePlainOnMac = (event: KeyboardEvent) => {
+      if (event.metaKey && event.shiftKey && event.key.toLowerCase() === 'v' && isEditorInput(event.target)) {
+        handleKeyDown(event, true);
+      }
+    };
+
+    if (isMacPlatform()) window.addEventListener('keydown', pastePlainOnMac);
     document.addEventListener('keydown', handleInputChord, true);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.removeEventListener('keydown', pastePlainOnMac);
       document.removeEventListener('keydown', handleInputChord, true);
       document.removeEventListener('keydown', handleKeyDown);
     };

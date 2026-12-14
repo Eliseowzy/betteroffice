@@ -53,5 +53,5 @@ test('a styles part without docDefaults or Normal keeps Word\'s Normal fallback 
   const [rust, ts] = await spacings(docx(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style></w:styles>`));
   expect(ts).toEqual(rust);
   expect(rust?.after).toBeCloseTo(160 / 15, 6);
-  expect(rust?.line).toBeCloseTo(259 / 240, 9);
+  expect(rust?.line).toBeCloseTo(278 / 240, 9);
 });

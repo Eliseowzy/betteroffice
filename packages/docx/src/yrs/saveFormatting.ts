@@ -82,6 +82,8 @@ function withoutInherited(
   };
   for (const key of Object.keys(result) as (keyof ParagraphFormatting)[]) {
     if (
+      (key === 'spaceBefore' && result.spaceBeforeLines === 0 && result.beforeAutospacing === false) ||
+      (key === 'spaceAfter' && result.spaceAfterLines === 0 && result.afterAutospacing === false) ||
       key === 'styleId' ||
       key === 'numPr' ||
       key === 'lineSpacing' ||

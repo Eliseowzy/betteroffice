@@ -2821,6 +2821,7 @@ fn lower_table<T: ReadTxn>(
         compatibility_mode,
         cell_margin_left: table_margin("left"),
         cell_margin_right: table_margin("right"),
+        cell_margin_bottom: table_margin("bottom"),
         cell_spacing,
         gridlines: env.show_table_gridlines.then_some(true),
         first_column: table_look_first_column(tbl_pr).then_some(true),
@@ -5549,7 +5550,11 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
             width: None,
             leader_glyphs: None,
         }),
-        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun { pm_start, pm_end }),
+        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun {
+            font_size: raw.formatting.font_size,
+            pm_start,
+            pm_end,
+        }),
         RawRunKind::Image(mut image) => {
             image.pm_start = pm_start;
             image.pm_end = pm_end;
@@ -6012,18 +6017,7 @@ fn lower_paragraph_attrs(
     result.page_break_before_run = true_property(values, "pageBreakBeforeRun");
     result.contextual_spacing = true_property(values, "contextualSpacing");
     result.bidi = true_property(values, "bidi");
-    // Document-grid opt-out (w:snapToGrid, default on): the direct pPr child
-    // AND the paragraph-mark rPr (in defaultTextFormatting) both opt out.
-    result.snap_to_grid = false_property(values, "snapToGrid");
-    if values
-        .get("defaultTextFormatting")
-        .and_then(any_map)
-        .and_then(|defaults| defaults.get("snapToGrid"))
-        .and_then(any_bool)
-        == Some(false)
-    {
-        result.snap_to_grid = Some(false);
-    }
+    result.snap_to_grid = paragraph_snap_to_grid(values);
     // East Asian auto-spacing opt-outs (w:autoSpaceDE / w:autoSpaceDN, both
     // default on).
     result.auto_space_de = false_property(values, "autoSpaceDE");
@@ -6968,6 +6962,17 @@ fn numeric_id(id: &str, env: &RenderEnv) -> f64 {
         (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
     });
     (hash & ((1_u64 << 53) - 1)) as f64
+}
+
+fn paragraph_snap_to_grid(values: &BTreeMap<String, Any>) -> Option<bool> {
+    false_property(values, "snapToGrid").or_else(|| {
+        values
+            .get("defaultTextFormatting")
+            .and_then(any_map)
+            .and_then(|defaults| defaults.get("snapToGrid"))
+            .and_then(any_bool)
+            .filter(|snap| !snap)
+    })
 }
 
 fn true_property(values: &BTreeMap<String, Any>, key: &str) -> Option<bool> {

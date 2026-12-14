@@ -1258,14 +1258,7 @@ pub fn echo_character_faces(
     fmt: &types::RunFormatting,
     alphabet: &str,
 ) -> Vec<[Option<u32>; 4]> {
-    let display = display_list::display_character_faces(
-        store,
-        display_chains,
-        fmt.font_family.as_deref(),
-        fmt.bold == Some(true),
-        fmt.italic == Some(true),
-        alphabet,
-    );
+    let display = display_list::run_display_character_faces(store, display_chains, fmt, alphabet);
     let measured = typed_measure::defaults_in(&measurement.defaults).and_then(|defaults| {
         ooxml_text::measure::run_character_faces(
             store,

@@ -673,6 +673,7 @@ fn shape_paragraph(
         });
     let mut attrs = ParagraphAttrs {
         alignment,
+        snap_to_grid: super::paragraph_snap_to_grid(&values),
         compress_punctuation: env.compress_punctuation.then_some(true),
         ..ParagraphAttrs::default()
     };
@@ -975,6 +976,7 @@ fn shape_document_runs(run: &Value, styles: &ShapeRunStyles<'_>) -> Vec<Run> {
                 leader_glyphs: None,
             })),
             Some("break") => Some(Run::LineBreak(LineBreakRun {
+                font_size: formatting.font_size,
                 pm_start: None,
                 pm_end: None,
             })),
@@ -1049,6 +1051,7 @@ fn shape_run_formatting(source: Option<&Value>, env: &RenderEnv) -> RunFormattin
         }
     }
     for (source_key, target_key) in [
+        ("snapToGrid", "snapToGrid"),
         ("boldCs", "boldCs"),
         ("italicCs", "italicCs"),
         ("cs", "complexScript"),

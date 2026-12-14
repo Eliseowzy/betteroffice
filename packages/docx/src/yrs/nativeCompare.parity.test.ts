@@ -15,7 +15,6 @@ interface Case {
   name: string;
   pair: ComparePair;
   options: DocxCompareOptions;
-  nativeRefusal?: string;
 }
 
 function cases(): Case[] {
@@ -42,7 +41,6 @@ function cases(): Case[] {
       name: `unicode ${granularity}`,
       pair: redlines.unicode(),
       options: { ...OPTIONS, granularity },
-      nativeRefusal: 'unprojected Fields/unsourcedTab',
     })),
     { name: 'blocks', pair: redlines.blocks(), options: OPTIONS },
     { name: 'repeated ids', pair: redlines.repeatedIds(), options: OPTIONS },
@@ -89,18 +87,11 @@ beforeAll(async () => {
 }, 30_000);
 
 describe('native compare', () => {
-  it('matches compareDocx on supported cases and reports expected native refusals', async () => {
+  it('matches compareDocx on supported cases and refusals', async () => {
     const failures: string[] = [];
-    for (const { name, pair, options, nativeRefusal } of cases()) {
+    for (const { name, pair, options } of cases()) {
       const typescript = await compareDocx(pair[0], pair[1], options);
       const native = nativeCompare(pair, options);
-      if (nativeRefusal) {
-        expect(typescript.ok, name).toBe(true);
-        expect(native.ok, name).toBe(false);
-        expect(native.diagnostics.map(({ code }) => code), name).toEqual(['serialization-failed']);
-        expect(native.diagnostics[0]?.message.endsWith(nativeRefusal), name).toBe(true);
-        continue;
-      }
       const { docx: typescriptDocx, ...typescriptRest } = typescript as DocxCompareResult & { docx?: Uint8Array };
       const { docx: nativeDocx, ...nativeRest } = native as DocxCompareResult & { docx?: Uint8Array };
       const found = typescriptDocx && nativeDocx ? differences(nativeDocx, typescriptDocx) : [];

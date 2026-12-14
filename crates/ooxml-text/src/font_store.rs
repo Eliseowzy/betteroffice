@@ -386,7 +386,10 @@ pub fn covered_character(
     font: FontId,
     ch: char,
 ) -> Result<Option<char>, FontError> {
-    if store.covers(font, ch)? {
+    let entry = store.char_entry(font, ch)?;
+    if entry.mapped.is_some_and(|gid| gid != 0)
+        && !(entry.advance == Some(0.0) && crate::line_break::is_ideograph(ch))
+    {
         return Ok(Some(ch));
     }
     if ch == '\u{2011}' {
@@ -1317,6 +1320,30 @@ mod tests {
             store.cached_shape(&key("filler 0 0".to_owned())).is_none(),
             "entries untouched for a full generation age out"
         );
+    }
+
+    #[test]
+    fn zero_width_ideographs_in_a_subset_fall_through_but_combining_marks_stay() {
+        let mut store = FontStore::new();
+        let subset = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        let fallback = store
+            .register(include_bytes!("../tests/fonts/NotoSansKR-Subset.otf").to_vec())
+            .unwrap();
+        for (font, ch, width) in [
+            (subset, '文', 0.0),
+            (subset, '\u{301}', 0.0),
+            (fallback, '文', 1000.0),
+        ] {
+            store.fonts[font.0 as usize].char_cache.borrow_mut().insert(
+                ch,
+                CharEntry {
+                    mapped: Some(1),
+                    advance: Some(width),
+                },
+            );
+        }
+        assert_eq!(store.resolve(&[subset, fallback], '文'), Some(fallback));
+        assert_eq!(store.resolve(&[subset, fallback], '\u{301}'), Some(subset));
     }
 
     #[test]

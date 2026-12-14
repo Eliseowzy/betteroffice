@@ -6306,7 +6306,6 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
   delayQueries?: boolean;
   source?: Uint8Array;
   residentInput?: boolean;
-  publishLayout?: boolean;
   holdFullLayout?: boolean;
   holdReply?: (request: DocxEngineWorkerRequest) => boolean;
   onFirstPagePainted?: (input: { click(position: number): void; type(text: string): void }) => void;
@@ -6315,13 +6314,13 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
     request.type === 'open' && request.previewBlocks === undefined;
   let layoutHeld = false;
   let fullOpenId = 0;
-  const holdReply = options.holdFullLayout
-    ? (request: DocxEngineWorkerRequest) => options.holdReply?.(request) === true ||
-      (layoutHeld && (request.type === 'sync' || request.type === 'completeLayout'))
-    : options.holdReply;
-  const worker = installWorker(workerPreview
-    ? { holdReply: (request) => isFullOpen(request) || holdReply?.(request) === true, holdState: true }
-    : { holdOpen: true, holdState: true, holdReply });
+  const worker = installWorker({
+    holdOpen: !workerPreview,
+    holdReply: (request) => request.type === 'encodeState' || (workerPreview && isFullOpen(request)) ||
+      options.holdReply?.(request) === true ||
+      (layoutHeld && (request.type === 'sync' || request.type === 'completeLayout')),
+  });
+  const releaseState = async () => worker.reply(await worker.received('encodeState'));
   const frames = holdFrames(true);
   if (!document.fonts) Object.defineProperty(document, 'fonts', {
     value: { addEventListener: () => {}, removeEventListener: () => {} }, configurable: true,
@@ -6397,7 +6396,7 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
         measurementFontProvider={{ resolve: () => () => Promise.resolve(font.buffer as ArrayBuffer) }}
         fontRequirementsInWorker={harness.renderer.fontRequirementsInWorker}
         layoutInWorker={layoutInWorker}
-        onLayoutComputed={options.publishLayout || (options.holdFullLayout && !harness.core.previewing)
+        onLayoutComputed={!options.holdFullLayout || !harness.core.previewing
           ? harness.renderer.onLayoutComputed : undefined}
         applyResidentInput={options.residentInput ? harness.renderer.applyInput : undefined}
         canvasHostRef={canvasHost} displayListQueries={queriesReleased ? harness.renderer.queries : null}
@@ -6442,7 +6441,7 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
       expect(harness.core.sessionGeneration).toBe(generation);
     });
     const preview = harness.core.session!;
-    act(() => harness.pipeline.runLayoutPipeline());
+    if (options.holdFullLayout) act(() => harness.pipeline.runLayoutPipeline());
     await waitFor(() => expect(harness.renderer.presentedEngine).toBe(preview));
     await waitFor(() => expect(harness.renderer.queries?.isReady()).toBe(true));
     act(() => {
@@ -6474,8 +6473,6 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
     const presentFull = async (full: YrsSession, startPeer = true) => {
       if (options.holdFullLayout) {
         await worker.received('completeLayout', fullOpenId);
-      } else {
-        act(() => harness.pipeline.runLayoutPipeline());
       }
       await waitFor(() => expect(harness.renderer.presentedEngine).toBe(full));
       act(() => harness.presentFrame());
@@ -6486,13 +6483,13 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
     };
     const loadPeer = async (full: YrsSession) => {
       await act(async () => {
-        worker.workers.at(-1)!.release();
+        await releaseState();
         await awaitWorkerOpenReplica(full);
         await editor.current!.flushPendingInput();
       });
     };
     return {
-      ...worker, frames, editor, view, preview, click, type, switchToFull, presentFull, loadPeer,
+      ...worker, frames, editor, view, preview, click, type, switchToFull, presentFull, loadPeer, releaseState,
       mouseDown, mouseMove, mouseUp, pointAt, selections,
       reply(request: DocxEngineWorkerRequest) {
         worker.reply(request);
@@ -6702,7 +6699,7 @@ async function openingReplayEditor() {
     else Reflect.deleteProperty(document, 'fonts');
   });
   try {
-    const opened = await openingEditor(true, false, { residentInput: true, publishLayout: true });
+    const opened = await openingEditor(true, false, { residentInput: true });
     return {
       ...opened,
       get harness() { return opened.harness; },
@@ -6953,7 +6950,7 @@ async function finishHeldHydration(
     while (tasks.tasks.length) await tasks.run();
   });
   expect(opened.posted.filter((request) => request.type === 'encodeState')).toHaveLength(1);
-  await act(async () => opened.workers.at(-1)!.release());
+  await act(opened.releaseState);
   await waitFor(() => expect(tasks.tasks).toHaveLength(1));
   await act(async () => tasks.run());
   await act(async () => tasks.run());
@@ -7139,7 +7136,7 @@ test('an eager worker-open editor peer becoming ready delivers only the initial 
 
 test.each(['held keys', 'held composition'] as const)(
   'flush during opening waits for %s to land in the full session', async (kind) => {
-    const opened = await openingEditor(true, false, { publishLayout: true });
+    const opened = await openingEditor();
     try {
       const textarea = opened.view.getByTestId('yrs-input') as HTMLTextAreaElement;
       opened.click(6);
@@ -7683,7 +7680,7 @@ test('switching to viewing before eager hydration settles transferred input and 
     await opened.frames.settleAndIdle(opened.harness.renderer.settledDisplayList(null, null, 'window'));
     await waitFor(() => expect(opened.posted.some((request) => request.type === 'encodeState')).toBe(true));
     await act(async () => {
-      opened.workers.at(-1)!.release();
+      await opened.releaseState();
       await flush;
     });
     expect(flushed).toBe(true);

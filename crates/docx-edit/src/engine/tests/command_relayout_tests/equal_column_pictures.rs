@@ -70,6 +70,7 @@ fn package_below(first: (u32, u32), picture_x: u32, lead: usize, section: &str) 
         filler_paragraphs(0x2800, 30),
     );
     Package::new(&body)
+        .styles(SINGLE_SPACED)
         .rel("image", "image", "media/image1.png")
         .bytes()
 }
@@ -122,6 +123,7 @@ fn page_side_shape_with_inline_picture() -> Vec<u8> {
         filler_paragraphs(0x2A00, 12),
     );
     Package::new(&body)
+        .styles(SINGLE_SPACED)
         .rel("image", "image", "media/image1.png")
         .bytes()
 }

@@ -1974,6 +1974,18 @@ const PIN_RECOVERY_PHASES: usize = 2;
 
 const MAX_WRAP_STABILIZE_ROUNDS: usize = 32;
 
+fn wraps_preceding_paragraphs(table: &docx_layout::types::TableBlock) -> bool {
+    table.layout_era() != docx_layout::types::WordLayoutEra::Word2013
+        && table.floating.as_ref().is_some_and(|floating| {
+            floating.vert_anchor.as_deref() == Some("page")
+                && (floating.tblp_y.is_some_and(f64::is_finite)
+                    || matches!(
+                        floating.tblp_y_spec.as_deref(),
+                        Some("center" | "bottom" | "outside")
+                    ))
+        })
+}
+
 /// The zone the paragraphs laid out before a legacy (compatibilityMode < 15)
 /// page-anchored floating table on its first page wrap around.
 fn pre_anchor_wrap(
@@ -1986,15 +1998,7 @@ fn pre_anchor_wrap(
     let LayoutBlock::Table(table) = &measured.get(table_index)?.block else {
         return None;
     };
-    let floating = table.floating.as_ref()?;
-    if floating.vert_anchor.as_deref() != Some("page")
-        || !(floating.tblp_y.is_some_and(f64::is_finite)
-            || matches!(
-                floating.tblp_y_spec.as_deref(),
-                Some("center" | "bottom" | "outside")
-            ))
-        || table.layout_era() == docx_layout::types::WordLayoutEra::Word2013
-    {
+    if !wraps_preceding_paragraphs(table) {
         return None;
     }
     let (page_index, first) = layout
@@ -10216,9 +10220,17 @@ impl EngineSession {
                             &geometry,
                         )?;
                         has_floats = floats
-                            || table_wrap_frames.iter().any(|frame| frame.horizontal_frame.is_some());
-                        // margin-relative zones couple the whole flow; re-measure all
-                        if margin_floats || (floats && blocks.iter().any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))) {
+                            || table_wrap_frames
+                                .iter()
+                                .any(|frame| frame.horizontal_frame.is_some());
+                        // A page-anchored table can narrow paragraphs before its own flow key.
+                        let coupled = floats
+                            && blocks.iter().any(|block| match block {
+                                LayoutBlock::Shape(shape) => wraps_by_page_side(shape),
+                                LayoutBlock::Table(table) => wraps_preceding_paragraphs(table),
+                                _ => false,
+                            });
+                        if margin_floats || coupled {
                             return Ok(Arena::Full(blocks.to_vec(), true));
                         }
                         match self.resident_region_measured(
@@ -16149,6 +16161,8 @@ mod tests {
     mod preview_refresh_tests;
 
     mod command_relayout_tests;
+
+    const SINGLE_SPACED: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>"#;
 
     mod note_anchor_tests;
     mod note_keystroke_tests;
@@ -25196,7 +25210,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         inside: impl Fn(u32) -> String,
         trigger: RelayoutTrigger,
     ) -> (EngineSession, String) {
-        let section = r#"<w:sectPr><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
+        // Keep the floating table on one page even after the long edit. A split
+        // table requires a second placement pass and invalidates the measurement patch.
+        let section = r#"<w:sectPr><w:pgSz w:w="7200" w:h="15840"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
         let mut body = String::new();
         for index in 0..paragraphs {
             body.push_str(&before(index));
@@ -25209,7 +25225,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             body.push_str(&preview_fixture::paragraph(index + 1, &content));
         }
         body.push_str(section);
-        let bytes = preview_fixture::document(&body);
+        let bytes = lowering_fixture::Package::new(&body)
+            .styles(SINGLE_SPACED)
+            .rel("image", "image", "media/image.png")
+            .bytes();
         let engine = EngineSession::new(9635);
         crate::seed_from_docx(engine.doc(), &bytes).unwrap();
         engine.set_local_lowering(true);
@@ -29929,10 +29948,15 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             let anchor = boundary_float_anchor("column", "left");
             let spacing =
                 r#"<w:spacing w:before="0" w:after="0" w:line="600" w:lineRule="exact"/>"#;
+            let boundary = |text: &str, section: &str| {
+                format!(
+                    r#"<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>{section}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+                )
+            };
             let body = format!(
                 r#"{}<w:p><w:pPr>{spacing}</w:pPr><w:r><w:t>First column</w:t></w:r></w:p><w:p><w:pPr>{spacing}</w:pPr>{anchor}<w:r><w:t>Second column</w:t></w:r></w:p>{}{section}"#,
-                ending(old, &continuous_margin_section("", 1440, 1440, 0)),
-                ending("", &columns),
+                boundary(old, &continuous_margin_section("", 1440, 1440, 0)),
+                boundary("", &columns),
             );
             let bytes = boundary_float_document(&body);
             let (engine, request) = lowering_pages::laid_out(&bytes, 75234);

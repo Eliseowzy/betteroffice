@@ -3208,7 +3208,10 @@ fn synthetic_paragraph_extent(paragraph: &ParagraphBlock, content_width: f64) ->
                     .unwrap_or("1");
                 line_width += synthetic_text_width(fallback, &field.fmt, default_font_size);
             }
-            Run::LineBreak(_) => {
+            Run::LineBreak(br) => {
+                if head_run == index {
+                    font_px = valid_font_size(br.font_size, default_font_size) * 96.0 / 72.0;
+                }
                 lines.push(synthetic_row(
                     head_run,
                     0,
@@ -3371,7 +3374,10 @@ fn wrapped_synthetic_paragraph_extent(
                     synthetic_font_px(&field.fmt, default_font_size),
                 );
             }
-            Run::LineBreak(_) => {
+            Run::LineBreak(br) => {
+                if rows.head_run == index {
+                    rows.font_px = valid_font_size(br.font_size, default_font_size) * 96.0 / 72.0;
+                }
                 rows.finish(index, 0);
                 rows.head_run = index + 1;
                 rows.head_char = 0;
@@ -5187,7 +5193,8 @@ fn measure_table_with_compat_shift(
                         max_top_border + spacing
                     }
             }
-            (Some(height), Some("exact")) => height + max_padding_bottom,
+            // Word adds the table margin to the pitch, but keeps cell overrides inside the row.
+            (Some(height), Some("exact")) => height + table.cell_margin_bottom.unwrap_or_default(),
             (Some(height), _) if contiguous => max_height
                 .max(height + max_top_space + max_padding_bottom)
                 .max(height),
@@ -9064,8 +9071,8 @@ mod tests {
                 panic!("expected one paragraph extent");
             };
             assert_eq!(paragraph.lines.len(), 1);
-            if pitch.is_some() {
-                assert_eq!(paragraph.total_height, 24.0);
+            if let Some(pitch) = pitch {
+                assert_eq!(paragraph.total_height, 2.0 * pitch);
             } else {
                 assert!(paragraph.total_height > height);
             }

@@ -166,13 +166,22 @@ pub fn rezip_parts_borrowed<S: AsRef<[u8]>>(entries: &[(String, S)]) -> Result<V
 }
 
 fn validate_parts<S: AsRef<[u8]>>(entries: &[(String, S)]) -> Result<(), String> {
+    validate_sizes(
+        entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_ref().len() as u64)),
+    )
+}
+
+fn validate_sizes<'a>(
+    entries: impl ExactSizeIterator<Item = (&'a str, u64)>,
+) -> Result<(), String> {
     if entries.len() > MAX_ENTRY_COUNT {
         return Err(format!("zip entry count exceeds {MAX_ENTRY_COUNT}"));
     }
     let mut seen_paths = HashSet::new();
     let mut total = 0_u64;
-    for (name, bytes) in entries {
-        let bytes = bytes.as_ref();
+    for (name, size) in entries {
         let Some(security_path) = normalized_security_path(name) else {
             return Err(format!("unsafe zip entry path: {name}"));
         };
@@ -180,7 +189,7 @@ fn validate_parts<S: AsRef<[u8]>>(entries: &[(String, S)]) -> Result<(), String>
             return Err(format!("duplicate normalized zip entry path: {name}"));
         }
         total = total
-            .checked_add(bytes.len() as u64)
+            .checked_add(size)
             .ok_or_else(|| format!("inflated size exceeds {MAX_TOTAL_UNCOMPRESSED_BYTES} bytes"))?;
         if total > MAX_TOTAL_UNCOMPRESSED_BYTES {
             return Err(format!(
@@ -670,6 +679,39 @@ mod tests {
             entry_method(&out, "word/document.xml"),
             zip::CompressionMethod::Deflated
         );
+    }
+
+    #[test]
+    fn retained_rewrite_only_copies_unmodified_members() {
+        let mut entries = sample();
+        let source = stored_zip(&entries, "word/media/image1.png");
+        let original = RetainedPackage::from_bytes(source.into()).unwrap();
+        entries[1].1[0] ^= 1;
+        entries.push(("word/extra.xml".into(), b"<x/>".to_vec()));
+        let mut changes =
+            std::collections::BTreeMap::from([entries[1].clone(), entries.last().unwrap().clone()]);
+        let saved = original.rewrite(&changes).unwrap();
+        assert_eq!(unzip_parts(&saved).unwrap(), entries);
+        assert_eq!(
+            entry_method(&saved, "word/media/image1.png"),
+            zip::CompressionMethod::Stored
+        );
+        changes.insert("../escape".into(), Vec::new());
+        assert!(original.rewrite(&changes).is_err());
+    }
+
+    #[test]
+    fn retained_rewrite_checks_the_crc_of_untouched_media() {
+        let entries = sample();
+        let mut source = stored_zip(&entries, "word/media/image1.png");
+        let payload = &entries[2].1;
+        let start = source
+            .windows(payload.len())
+            .position(|chunk| chunk == payload)
+            .unwrap();
+        source[start] ^= 1;
+        let original = RetainedPackage::from_bytes(source.into()).unwrap();
+        assert!(original.rewrite(&Default::default()).is_err());
     }
 
     #[test]

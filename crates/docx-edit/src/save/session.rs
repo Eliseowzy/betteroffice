@@ -11,11 +11,13 @@ use docx_parse::paragraph_identity::{
 use docx_parse::paragraph_patch::UnitV1;
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
-use docx_parse::serializer::s13::{element_span, update_core_properties};
+use docx_parse::serializer::s13::{
+    element_span, retained_save_parts, update_core_properties, write_docx_s13_changes,
+};
 use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
     S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -349,74 +351,60 @@ impl EditingDoc {
             return Ok(saved);
         };
         let version = self.version();
-        let (mut bytes, report) = {
-            let original_parts =
-                ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-            prepared.assign_revision_ids(&original_parts, None)?;
-            write_docx_s13_parts_with_report(prepared.request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?
-        };
-        let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
-            .map_err(SessionSaveError::Write)?
-            .into_iter()
-            .collect();
-        let mut rezip_needed = false;
+        let original =
+            RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
+        let parts = retained_save_parts(&original).map_err(SessionSaveError::Write)?;
+        prepared.assign_revision_ids(&parts, None)?;
+        let (mut changes, report) = write_docx_s13_changes(prepared.request, &parts, &source)
+            .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+        let before: BTreeMap<_, _> = parts.into_iter().collect();
         if self.style_languages_json() != "{}" {
-            let styles_bytes = saved_parts.get("word/styles.xml").ok_or_else(|| {
-                SessionSaveError::Write("Language edits require a styles part".to_owned())
-            })?;
-            let styles_xml = String::from_utf8_lossy(styles_bytes);
+            let styles_bytes = changes
+                .get("word/styles.xml")
+                .or_else(|| before.get("word/styles.xml"))
+                .ok_or_else(|| {
+                    SessionSaveError::Write("Language edits require a styles part".to_owned())
+                })?;
             let patched = self
-                .patch_style_languages_xml(&styles_xml)
+                .patch_style_languages_xml(&String::from_utf8_lossy(styles_bytes))
                 .map_err(|error| SessionSaveError::Write(error.to_string()))?;
-            saved_parts.insert("word/styles.xml".to_owned(), patched.into_bytes());
-            rezip_needed = true;
+            changes.insert("word/styles.xml".to_owned(), patched.into_bytes());
         }
-        if crate::save::lists::write_list_definition_parts(&mut saved_parts, &prepared.list_plan)
-            .map_err(SessionSaveError::Write)?
-        {
-            rezip_needed = true;
-        }
-        if rezip_needed {
-            bytes = ooxml_opc::rezip_parts(
-                &saved_parts
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(SessionSaveError::Write)?;
+        if !prepared.list_plan.is_empty() {
+            for name in [
+                "word/numbering.xml",
+                "[Content_Types].xml",
+                "word/_rels/document.xml.rels",
+            ] {
+                if let Some(bytes) = before.get(name) {
+                    changes
+                        .entry(name.to_owned())
+                        .or_insert_with(|| bytes.clone());
+                }
+            }
+            crate::save::lists::write_list_definition_parts(&mut changes, &prepared.list_plan)
+                .map_err(SessionSaveError::Write)?;
         }
         if stamping {
-            let core = saved_parts
+            let core = changes
                 .get(CORE_PROPERTIES_PART)
+                .or_else(|| before.get(CORE_PROPERTIES_PART))
                 .ok_or(Unsupported::PackageMetadata)?;
             verify_core_stamp(core, options)?;
         }
-        let original =
-            RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
-        let mut spliced_body = prepared.spliced_body;
-        let mut changed_parts = BTreeSet::new();
-        for (position, (part, _)) in original.parts().enumerate() {
-            ooxml_opc::progress::pulse();
-            let Some(saved) = saved_parts.remove(part) else {
-                changed_parts.insert(part.to_owned());
-                continue;
-            };
-            let before = original
-                .read(position)
-                .or_else(|_| read_source_part(&source, part))
-                .map_err(SessionSaveError::Write)?;
-            if let Some(body) = spliced_body.take_if(|body| part == body.part.as_str()) {
-                body.verify(Some((&before, &saved)), &report)?;
-            }
-            if before != saved {
-                changed_parts.insert(part.to_owned());
-            }
+        if let Some(body) = prepared.spliced_body {
+            let pair = before.get(&body.part).map(|bytes| {
+                (
+                    bytes.as_slice(),
+                    changes.get(&body.part).unwrap_or(bytes).as_slice(),
+                )
+            });
+            body.verify(pair, &report)?;
         }
-        if let Some(body) = spliced_body {
-            body.verify(None, &report)?;
-        }
-        changed_parts.extend(saved_parts.into_keys());
+        changes.retain(|name, bytes| before.get(name) != Some(bytes));
+        let bytes = original
+            .rewrite(&changes)
+            .map_err(SessionSaveError::Write)?;
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
         if !options.revision_ids.is_empty() || self.version() == version {
             *saved_revision_ids = None;
@@ -424,7 +412,7 @@ impl EditingDoc {
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
-                changed_parts: changed_parts.into_iter().collect(),
+                changed_parts: changes.into_keys().collect(),
                 kept_unchanged: report.kept_unchanged,
                 kept_paragraphs: report.kept_paragraphs,
                 structure_dropped: report.structure_dropped,
@@ -495,7 +483,10 @@ impl EditingDoc {
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
         {
-            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
+            let parts = retained_save_parts(
+                &RetainedPackage::from_bytes(source.bytes()).map_err(SessionSaveError::Write)?,
+            )
+            .map_err(SessionSaveError::Write)?;
             let revision_ids = prepared.assign_revision_ids(&parts, saved_ids.as_ref())?;
             if let Some(ids) = &mut saved_ids {
                 ids.extend(revision_ids);
@@ -552,6 +543,27 @@ impl EditingDoc {
                 || self.style_languages_json() != "{}"
                 || !self.created_list_definitions().is_empty(),
         )?;
+        if !written.changed.is_empty() {
+            let mut ownership = None;
+            for identity in &identities.paragraphs {
+                let ParagraphRef::Session { story, para_id } = &identity.paragraph else {
+                    continue;
+                };
+                if story != BODY_STORY && written.changed.contains(para_id) {
+                    let owners = ownership.get_or_insert_with(|| {
+                        crate::policy::Ownership::build(self, &self.yrs_doc().transact())
+                    });
+                    if owners
+                        .chain(story)
+                        .map_err(|_| Unsupported::NestedParagraph)?
+                        .iter()
+                        .any(|owner| owner.content_locked())
+                    {
+                        return Err(Unsupported::NestedParagraph.into());
+                    }
+                }
+            }
+        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -574,6 +586,26 @@ impl EditingDoc {
             session_revision_placeholders,
             ..
         } = output;
+        if !written.auxiliary_parts_edited
+            && !plan
+                .whole_parts
+                .iter()
+                .any(|part| is_auxiliary_story_part(&part.part))
+            && !plan
+                .touched_parts
+                .iter()
+                .any(|(part, _)| is_auxiliary_story_part(part))
+        {
+            let original = &source_model.document.package;
+            document
+                .package
+                .header_entries
+                .clone_from(&original.header_entries);
+            document
+                .package
+                .footer_entries
+                .clone_from(&original.footer_entries);
+        }
         let list_plan =
             crate::save::lists::plan_created_lists(self, &source_model.document.package.numbering);
         crate::save::lists::apply_created_list_ids(self, &mut document.package, &list_plan);
@@ -1103,14 +1135,17 @@ fn validate_core_stamp(
 }
 
 fn save_stamp(
-    source: &[u8],
+    source: &ooxml_opc::PackageBytes,
     options: &SessionSaveOptions,
 ) -> Result<SessionSave, SessionSaveError> {
-    let mut parts = ooxml_opc::unzip_parts(source).map_err(SessionSaveError::Write)?;
-    let core_index = core_properties_index(&parts)?;
-    let core = &mut parts[core_index].1;
+    let package = RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
+    let index = package
+        .parts()
+        .position(|(name, _)| name == CORE_PROPERTIES_PART)
+        .ok_or(Unsupported::PackageMetadata)?;
+    let core = package.read(index).map_err(SessionSaveError::Write)?;
     let updated = update_core_properties(
-        core_stamp_source(core, options)?,
+        core_stamp_source(&core, options)?,
         options.update_modified_date,
         options.modified_by.as_deref(),
         &options.now,
@@ -1120,9 +1155,13 @@ fn save_stamp(
     let bytes = if updated.as_bytes() == core.as_slice() {
         source.to_vec()
     } else {
-        *core = updated.into_bytes();
         report.changed_parts.push(CORE_PROPERTIES_PART.to_owned());
-        ooxml_opc::rezip_parts_preserving(&parts, source).map_err(SessionSaveError::Write)?
+        package
+            .rewrite(&BTreeMap::from([(
+                CORE_PROPERTIES_PART.to_owned(),
+                updated.into_bytes(),
+            )]))
+            .map_err(SessionSaveError::Write)?
     };
     Ok(SessionSave { bytes, report })
 }

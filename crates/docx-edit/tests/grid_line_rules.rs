@@ -1,12 +1,20 @@
 use docx_edit::{EngineSession, seed_from_docx};
 use serde_json::{Value, json};
 
+#[allow(dead_code)]
+#[path = "support/structured_fixture.rs"]
+mod fixture;
+
 const ONE_ROW: &[u8] = include_bytes!("fixtures/grid-line-rules/one-row.docx");
 const TWO_ROWS: &[u8] = include_bytes!("fixtures/grid-line-rules/two-rows.docx");
 
 fn render(bytes: &[u8]) -> Value {
     let serif = docx_layout::register_measure_font(include_bytes!(
         "../../../packages/fonts/assets/LiberationSerif-Regular.ttf"
+    ))
+    .unwrap();
+    let calibri = docx_layout::register_measure_font(include_bytes!(
+        "../../../packages/fonts/assets/Carlito-Regular.ttf"
     ))
     .unwrap();
     let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
@@ -21,7 +29,7 @@ fn render(bytes: &[u8]) -> Value {
                 &json!({
                     "bodyStory": "body", "renderEnv": {},
                     "regions": {"sections": [{"properties": package.document.final_section_properties}], "settings": package.settings},
-                    "measurement": {"fontChains": {"times new roman|0|0": [serif]}, "defaults": {"fontFamily": "Times New Roman", "fontSize": 12}}
+                    "measurement": {"fontChains": {"times new roman|0|0": [serif], "calibri|0|0": [calibri]}, "defaults": {"fontFamily": "Times New Roman", "fontSize": 12}}
                 })
                 .to_string(),
             )
@@ -74,5 +82,64 @@ fn grid_line_heights_match_word() {
                 "{fixture} {tag}: {height}pt != Word {expected}pt"
             );
         }
+    }
+}
+
+#[test]
+fn word_grid_line_rules_and_page_boundary() {
+    let rows = [
+        ("auto", 240, 22, true, 18.0),
+        ("auto", 360, 22, true, 27.0),
+        ("exact", 300, 22, true, 15.0),
+        ("atLeast", 200, 22, true, 18.0),
+        ("atLeast", 0, 22, true, 13.42),
+        ("auto", 240, 32, true, 36.0),
+        ("auto", 240, 22, false, 13.42),
+        ("auto", 480, 22, true, 36.0),
+    ];
+    let mut body = String::new();
+    for (rule, line, size, snap, _) in rows {
+        let grid = if snap {
+            ""
+        } else {
+            r#"<w:snapToGrid w:val="0"/>"#
+        };
+        body.push_str(&format!(
+            r#"<w:p><w:pPr>{grid}<w:spacing w:after="0" w:line="{line}" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="{size}"/></w:rPr><w:t>{rule}</w:t></w:r></w:p>"#
+        ));
+    }
+    body.push_str(r#"<w:sectPr><w:pgSz w:w="12240" w:h="5720"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr>"#);
+    let output = render(&fixture::Package::new(&body).bytes());
+    let measured = heights(&output);
+    assert_eq!(measured.len(), rows.len());
+    for ((_, actual), (rule, line, _, _, expected)) in measured.iter().zip(rows) {
+        assert!(
+            (actual - expected).abs() < 0.02,
+            "{rule} {line}: {actual}pt != {expected}pt"
+        );
+    }
+    let pages = output["layout"]["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["fragments"].as_array().unwrap().len(), 7);
+}
+
+#[test]
+fn break_only_lines_follow_the_break_run_size() {
+    for (size, expected) in [(22, 12.64), (28, 16.2), (56, 32.2)] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="28"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:br/></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>After</w:t></w:r></w:p>"#
+        );
+        let output = render(&fixture::Package::new(&body).bytes());
+        let lines = output["measured"][0]["measure"]["lines"]
+            .as_array()
+            .unwrap();
+        assert_eq!(lines.len(), 2);
+        let after = lines[1]["lineHeight"].as_f64().unwrap() * 0.75;
+        assert!((after - 16.2).abs() < 0.15);
+        let height = lines[0]["lineHeight"].as_f64().unwrap() * 0.75;
+        assert!(
+            (height - expected).abs() < 0.15,
+            "{size}: {height}pt != {expected}pt"
+        );
     }
 }

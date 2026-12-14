@@ -517,6 +517,16 @@ impl Filler<'_> {
             let ri = run_index as u32;
             match prun {
                 PreparedRun::LineBreak => {
+                    if self.cur.head_run == ri
+                        && let Some(size) = self.p.runs.get(run_index).and_then(|run| run.font_size)
+                    {
+                        super::input::validate_pt_size(size, "run.fontSize")?;
+                        if let Some((font, _)) = self.p.mark_font {
+                            self.update_max_font(size, font, 0.0);
+                        } else {
+                            self.cur.max_font_size_pt = size;
+                        }
+                    }
                     // A soft return closes before its run and reopens after it.
                     self.cur.tail_run = ri;
                     self.cur.tail_char = 0;
@@ -550,7 +560,14 @@ impl Filler<'_> {
         if let Some(depth) = img.depth {
             self.cur.math_ascent_px = self.cur.math_ascent_px.max(img.height - depth);
             self.cur.math_depth_px = self.cur.math_depth_px.max(depth);
-        } else if img.height > self.cur.max_image_height_px {
+        } else if img.height > self.cur.max_image_height_px
+            && (!matches!(self.rule, wm::LineSpacingRule::Exact { .. })
+                || self
+                    .p
+                    .runs
+                    .get(ri as usize)
+                    .is_some_and(|run| run.position.is_some()))
+        {
             self.cur.max_image_height_px = img.height;
         }
         self.record_atomic(ri, 0, 1, img.width, img.bidi_level);

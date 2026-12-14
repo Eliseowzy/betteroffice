@@ -1047,6 +1047,14 @@ fn has_run_revisions(snapshot: &Snapshot) -> bool {
         })
 }
 
+fn removes_all(delta: &AttrDeltaV1) -> bool {
+    delta.path.len() == 1
+        && match &delta.after {
+            SlotV1::Missing => true,
+            SlotV1::Present { value } => value.is_null(),
+        }
+}
+
 fn validate_deltas(
     changes: &[AttrDeltaV1],
     accepts: fn(&[String]) -> bool,
@@ -1073,6 +1081,13 @@ fn validate_deltas(
     }
     for delta in changes {
         let rejected = if accepts(&delta.path) {
+            // A font reset removes w:rFonts with its hint. Editing the hint alone stays unsupported.
+            let accepts: fn(&[String]) -> bool =
+                if delta.path == ["fontFamily"] && removes_all(delta) {
+                    |path| run_key(path) || path == ["fontFamily", "hint"]
+                } else {
+                    accepts
+                };
             [&delta.before, &delta.after]
                 .into_iter()
                 .find_map(|slot| match slot {
@@ -1226,13 +1241,6 @@ fn validate_theme_fonts(
             .iter()
             .any(|key| fonts.get(*key).is_some_and(|value| !value.is_null()))
     });
-    let removes_all = |delta: &AttrDeltaV1| {
-        delta.path.len() == 1
-            && match &delta.after {
-                SlotV1::Missing => true,
-                SlotV1::Present { value } => value.is_null(),
-            }
-    };
     if themed
         && let Some(delta) = changes.iter().find(|delta| {
             delta.path.first().is_some_and(|key| key == "fontFamily")

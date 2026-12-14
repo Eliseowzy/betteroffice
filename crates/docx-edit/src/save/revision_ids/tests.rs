@@ -233,9 +233,8 @@ fn bases_assignments_on_kept_raw_xml_and_starts_at_one_without_reservations() {
     }
 }
 
-// The typed run property change has no previous-attributes carrier yet.
 #[test]
-fn stated_difference_previous_run_attributes_not_reserved() {
+fn previous_run_attributes_reserve_revision_ids() {
     let mut request = request(json!([{
         "type": "paragraph",
         "content": [{
@@ -253,14 +252,14 @@ fn stated_difference_previous_run_attributes_not_reserved() {
         }]
     }]));
     let assigned = assign_session_revision_ids(&mut request, &BTreeSet::from([FIRST])).unwrap();
-    assert_eq!(assigned, BTreeMap::from([(FIRST, 1)]));
+    assert_eq!(assigned, BTreeMap::from([(FIRST, 41)]));
 
     let document = write_document(request);
     assert_eq!(
         document_ids(&document),
         BTreeMap::from([
-            ("p/ins".to_owned(), vec!["1".to_owned()]),
-            ("p/ins/r/rPr/rPrChange".to_owned(), vec!["1".to_owned()]),
+            ("p/ins".to_owned(), vec!["41".to_owned()]),
+            ("p/ins/r/rPr/rPrChange".to_owned(), vec!["41".to_owned()]),
         ])
     );
     let insertion = document

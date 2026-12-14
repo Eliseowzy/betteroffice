@@ -291,7 +291,7 @@ fn renders_text_only_once_its_family_is_registered() {
 }
 
 #[test]
-fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
+fn docx_bold_with_only_a_regular_face_adds_ink_and_word_synthetic_advance() {
     use std::collections::BTreeMap;
 
     use docx_edit::layout_request::{measurement, region_layout_request};
@@ -396,7 +396,14 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
     };
     let plain_glyphs = glyph_geometry(&plain);
     assert!(!plain_glyphs.is_empty());
-    assert_eq!(glyph_geometry(&bold), plain_glyphs);
+    let bold_glyphs = glyph_geometry(&bold);
+    assert_eq!(bold_glyphs.len(), plain_glyphs.len());
+    let extra = f64::from(ooxml_text::WORD_SYNTHETIC_BOLD_EM) * 40.0;
+    for (index, (bold, plain)) in bold_glyphs.iter().zip(&plain_glyphs).enumerate() {
+        assert_eq!((bold.0, bold.2), (plain.0, plain.2));
+        assert!((bold.1 - plain.1 - extra * index as f64).abs() < 0.002);
+        assert!((bold.3 - plain.3 - extra).abs() < 0.002);
+    }
     for (runs, expected) in [(plain, false), (bold, true)] {
         for run in runs {
             let value = serde_json::to_value(run).unwrap();

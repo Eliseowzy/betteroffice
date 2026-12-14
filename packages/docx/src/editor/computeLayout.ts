@@ -103,6 +103,11 @@ export function buildResidentRegionLayoutRequest(
     if (note.noteType && note.noteType !== 'normal') continue;
     contents.push({ id: note.id, noteKind: 'endnote', height: 0 });
   }
+  const paragraphStyleNames = Object.fromEntries(
+    (document?.package.styles?.styles ?? [])
+      .filter((style) => style.type === 'paragraph' && style.styleId && style.name)
+      .map((style) => [style.styleId, style.name!])
+  );
   return {
     bodyStory: 'body',
     options: {
@@ -119,6 +124,7 @@ export function buildResidentRegionLayoutRequest(
     renderEnv: {
       fontTheme: document?.package.theme,
       compatibilityFlags: document?.package.settings?.compatibilityFlags,
+      ...(Object.keys(paragraphStyleNames).length ? { paragraphStyleNames } : {}),
       ...renderEnv,
       ...defaultParagraphStyleEnv(document, renderEnv),
       ...chainFontSizeEnv(document, renderEnv),
@@ -227,7 +233,7 @@ export function documentRenderEnv(document: Document | null | undefined, colorSc
   return {
     themeColors,
     defaultTabStopTwips: document?.package.settings?.defaultTabStop ?? null,
-    compressPunctuation: compressesPunctuation(document?.package.settings),
+    ...(compressesPunctuation(document?.package.settings) ? { compressPunctuation: true } : {}),
     numericIds: {},
     mediaTokens: true,
   };

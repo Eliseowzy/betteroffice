@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
@@ -122,6 +122,66 @@ impl RetainedPackage {
         self.parts
             .iter()
             .map(|part| (part.name.as_str(), part.size))
+    }
+
+    /// Replaces or appends parts, copying unchanged members from this archive only.
+    pub fn rewrite(&self, changes: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+        let mut added: BTreeMap<_, _> = changes.iter().collect();
+        let mut entries = Vec::with_capacity(self.parts.len());
+        for part in self.parts.iter() {
+            let size = added
+                .remove(&part.name)
+                .map_or(part.size, |bytes| bytes.len() as u64);
+            entries.push((part.name.as_str(), size));
+        }
+        entries.extend(
+            added
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.len() as u64)),
+        );
+        crate::validate_sizes(entries.into_iter())?;
+
+        let mut archive = self.archive.clone();
+        let mut cursor = Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        for (position, part) in self.parts.iter().enumerate() {
+            crate::progress::pulse();
+            let name = &part.name;
+            if let Some(bytes) = changes.get(name) {
+                crate::write_deflated(&mut writer, name, bytes)?;
+                continue;
+            }
+            let entry = archive
+                .by_index(part.index)
+                .map_err(|e| format!("read {name}: {e}"))?;
+            if entry
+                .extra_data_fields()
+                .any(|field| matches!(field, zip::ExtraField::UnicodePath(_)))
+            {
+                crate::write_deflated(&mut writer, name, &self.read(position)?)?;
+                continue;
+            }
+            // Check the CRC and expansion limit without holding inflated media in memory.
+            let size = std::io::copy(&mut entry.take(part.size + 1), &mut std::io::sink())
+                .map_err(|e| format!("read {name}: {e}"))?;
+            if size != part.size {
+                return Err(format!(
+                    "{name} inflates to other than its declared {} bytes",
+                    part.size
+                ));
+            }
+            let entry = archive
+                .by_index(part.index)
+                .map_err(|e| format!("reopen {name}: {e}"))?;
+            writer
+                .raw_copy_file_rename(entry, name.as_str())
+                .map_err(|e| format!("copy {name}: {e}"))?;
+        }
+        for (name, bytes) in added {
+            crate::write_deflated(&mut writer, name, bytes)?;
+        }
+        writer.finish().map_err(|e| format!("finish: {e}"))?;
+        Ok(cursor.into_inner())
     }
 
     /// The inflated bytes of the part at `position` in [`RetainedPackage::parts`].

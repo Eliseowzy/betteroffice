@@ -146,6 +146,67 @@ fn contains_comment_marker<'a>(element: &'a XmlElement, parents: &mut Vec<&'a Xm
     found
 }
 
+fn revision_elements(root: &XmlElement) -> BTreeMap<(&str, &str), Vec<&XmlElement>> {
+    let mut revisions = BTreeMap::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if (node.matches_name("w", "ins") || node.matches_name("w", "del"))
+            && let Some(id) = node.attribute(Some("w"), "id")
+        {
+            revisions
+                .entry((node.local_name(), id))
+                .or_insert_with(Vec::new)
+                .push(node);
+        }
+        pending.extend(node.child_elements());
+    }
+    revisions
+}
+
+// Reject partial resolution of an ambiguous source ID and loss of attributes
+// that the typed revision model cannot represent (for example w16du:dateUtc).
+fn check_surviving_revisions(
+    before: &[u8],
+    after: &[u8],
+    part: &str,
+    limits: &docx_parse::xml::ParseLimits,
+) -> Result<()> {
+    if before == after || !before.windows(4).any(|s| s == b":ins" || s == b":del") {
+        return Ok(());
+    }
+    let original = parse_xml(before, part, &mut ParseBudget::new(limits))?;
+    let saved = parse_xml(after, part, &mut ParseBudget::new(limits))?;
+    let (Some(original), Some(saved)) = (original.root(), saved.root()) else {
+        return Err(Error::SessionSave(
+            Unsupported::WholePart {
+                part: part.to_owned(),
+            }
+            .into(),
+        ));
+    };
+    let remaining = revision_elements(saved);
+    for (key, source) in revision_elements(original) {
+        let Some(current) = remaining.get(&key) else {
+            continue;
+        };
+        if current.len() != source.len()
+            || source.iter().zip(current).any(|(old, new)| {
+                old.attributes.iter().any(|(name, value)| {
+                    !name.starts_with("xmlns") && new.attributes.get(name) != Some(value)
+                })
+            })
+        {
+            return Err(Error::SessionSave(
+                Unsupported::WholePart {
+                    part: part.to_owned(),
+                }
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A version-token nonce no other document opened by this process shares.
 pub(super) fn version_nonce(seed: &str) -> u64 {
     let digest = u64::from_str_radix(&seed[..16], 16).unwrap_or_default();
@@ -827,13 +888,30 @@ impl Document {
             Some(&self.source),
         )
         .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        let mut edited = BTreeSet::from([body_part.as_str()]);
+        if let Some(plan) = &request.paragraph_ids {
+            edited.extend(plan.touched_parts.iter().map(|p| p.part.as_str()));
+            edited.extend(
+                plan.spliced_parts
+                    .iter()
+                    .filter(|p| !p.changed.is_empty())
+                    .map(|p| p.part.as_str()),
+            );
+            edited.extend(plan.whole_parts.iter().map(|p| p.part.as_str()));
+        }
         let saved =
             ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
-                part == body_part
+                edited.contains(part)
             })
             .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
+        for (part, after) in &saved {
+            if let Some((_, before)) = self.original_parts.iter().find(|(name, _)| name == part) {
+                check_surviving_revisions(before, after, part, &self.parse_limits)?;
+            }
+        }
+        let saved_body = saved.iter().find(|(name, _)| name == &body_part);
         if self.is_collaborative()
-            && let Some((_, body)) = saved.first()
+            && let Some((_, body)) = saved_body
             && !std::str::from_utf8(body).is_ok_and(|xml| {
                 xml.chars().all(|scalar| {
                     matches!(
@@ -853,7 +931,7 @@ impl Document {
             .iter()
             .find(|(part, _)| part == &body_part);
         let preserved = original
-            .zip(saved.first())
+            .zip(saved_body)
             .and_then(|((_, before), (_, after))| {
                 keeps_body_source(
                     before,
@@ -1169,6 +1247,52 @@ impl Document {
     }
 }
 
+// A plain-text splice keeps the source run, including its xml:space, and
+// places inserted tabs inside that same run.
+fn keep_spliced_run(source: &Paragraph, paragraph: &mut Arc<Paragraph>) {
+    use docx_parse::inline::{InlineNode, RunContent};
+    use docx_parse::paragraph::ParagraphContent;
+    let [ParagraphContent::Inline(InlineNode::Run(original))] = source.content.as_slice() else {
+        return;
+    };
+    let [RunContent::Text { preserve_space, .. }] = original.content.as_slice() else {
+        return;
+    };
+    if paragraph.content.is_empty() {
+        return;
+    }
+    let mut run = original.clone();
+    run.content.clear();
+    for item in &paragraph.content {
+        let ParagraphContent::Inline(InlineNode::Run(current)) = item else {
+            return;
+        };
+        if current.formatting != original.formatting
+            || current.property_changes != original.property_changes
+            || current.direction_scopes != original.direction_scopes
+        {
+            return;
+        }
+        for child in &current.content {
+            if !matches!(child, RunContent::Text { .. } | RunContent::Tab) {
+                return;
+            }
+            run.content.push(child.clone());
+        }
+    }
+    if let [
+        RunContent::Text {
+            preserve_space: current,
+            ..
+        },
+    ] = run.content.as_mut_slice()
+        && *preserve_space == Some(true)
+    {
+        *current = Some(true);
+    }
+    Arc::make_mut(paragraph).content = vec![ParagraphContent::Inline(InlineNode::Run(run))];
+}
+
 /// `projected` with the body blocks the save keeps as source bytes taken from `source`, as the
 /// projection defers or drops content they hold, such as page breaks.
 fn keep_source_blocks(
@@ -1205,6 +1329,26 @@ fn keep_source_blocks(
         .iter()
         .filter(|block| !matches!(block, BlockContent::Paragraph(_)))
         .collect();
+    let patched: BTreeSet<_> = plan
+        .spliced_parts
+        .iter()
+        .filter(|part| part.part == body_part)
+        .flat_map(|part| &part.paragraph_patches)
+        .filter(|patch| {
+            !patch.text_edits.is_empty()
+                && patch.run_edits.is_empty()
+                && patch.para_deltas.is_empty()
+        })
+        .map(|patch| patch.ordinal)
+        .collect();
+    let mut original = Vec::new();
+    if !patched.is_empty() {
+        collect_paragraphs(&source.content, &mut original);
+    }
+    let by_ordinal: BTreeMap<_, _> = original
+        .into_iter()
+        .filter_map(|p| Some((p.source_ordinal?, p)))
+        .collect();
     let swap = |blocks: &mut [BlockContent], next: &mut usize, aligned: bool| {
         for block in blocks {
             let kept = match block {
@@ -1230,6 +1374,15 @@ fn keep_source_blocks(
             };
             if let Some(kept) = kept {
                 *block = kept.clone();
+            } else if !patched.is_empty() && !matches!(block, BlockContent::Paragraph(_)) {
+                visit_paragraphs_mut(std::slice::from_mut(block), &mut |paragraph| {
+                    if let Some(ordinal) = paragraph.source_ordinal
+                        && patched.contains(&ordinal)
+                        && let Some(source) = by_ordinal.get(&ordinal)
+                    {
+                        keep_spliced_run(source, paragraph);
+                    }
+                });
             }
         }
     };

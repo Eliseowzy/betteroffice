@@ -549,7 +549,7 @@ fn text_only_text_box_still_paints() {
 #[test]
 fn text_box_paragraph_spacing_collapses_between_paragraphs() {
     let unspaced = primitives_for_paragraphs(
-        "<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>",
+        r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"#,
         true,
         true,
     );
@@ -565,6 +565,58 @@ fn text_box_paragraph_spacing_collapses_between_paragraphs() {
     assert!(spaced_second > unspaced_second);
     assert!((spaced_first - unspaced_first - 16.0).abs() < 1e-3);
     assert!((spaced_second - unspaced_second - 32.0).abs() < 1e-3);
+}
+
+#[test]
+fn exact_line_pitch_clips_a_tall_inline_picture_without_scaling_it() {
+    let picture = PICTURE.replace("914400", "381000");
+    for rule in ["exact", "atLeast"] {
+        let paragraph = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="280" w:lineRule="{rule}"/></w:pPr><w:r><w:t>First</w:t>{picture}<w:br/><w:t>Second</w:t>{picture}</w:r></w:p>"#
+        );
+        let primitives = primitives_for_paragraphs(&paragraph, false, true);
+        let pitch = baseline_y(text_primitive(&primitives, "Second"))
+            - baseline_y(text_primitive(&primitives, "First"));
+        let pictures = images(&primitives);
+        assert_eq!(pictures.len(), 2);
+        for image in pictures {
+            assert_eq!(image["h"].as_f64(), Some(40.0));
+            let clip = &image["clipGroup"]["clip"];
+            if rule == "exact" {
+                assert!((pitch * 0.75 - 14.0).abs() < 1e-3);
+                assert!((clip["h"].as_f64().unwrap() - pitch).abs() < 1e-3);
+                assert!(clip["y"].as_f64().unwrap() > image["y"].as_f64().unwrap());
+            } else {
+                assert!(pitch > 40.0);
+                assert!(clip.is_null());
+            }
+        }
+    }
+}
+
+#[test]
+fn text_box_grid_respects_paragraph_mark_and_run_opt_outs() {
+    let pitch = |ppr: &str, rpr: &str| {
+        let paragraph = format!(
+            r#"<w:p><w:pPr>{ppr}<w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>First</w:t><w:br/><w:t>Second</w:t></w:r></w:p>"#
+        );
+        let bytes = rewrite_document(&document_paragraphs(&paragraph, true), |xml| {
+            xml.replace(
+                "</w:sectPr>",
+                r#"<w:docGrid w:type="lines" w:linePitch="480"/></w:sectPr>"#,
+            )
+        });
+        let rendered = display(&bytes, true);
+        let primitives = rendered["pages"][0]["primitives"].as_array().unwrap();
+        baseline_y(text_primitive(primitives, "Second"))
+            - baseline_y(text_primitive(primitives, "First"))
+    };
+    let off = r#"<w:snapToGrid w:val="0"/>"#;
+    assert!((pitch("", "") - 32.0).abs() < 1e-3);
+    let natural = pitch("", off);
+    assert!(natural > 0.0 && natural < 32.0);
+    assert!((pitch(off, "") - natural).abs() < 1e-3);
+    assert!((pitch(&format!("<w:rPr>{off}</w:rPr>"), "") - natural).abs() < 1e-3);
 }
 
 #[test]

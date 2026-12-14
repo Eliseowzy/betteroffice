@@ -20,6 +20,7 @@ import { admitInputIntents, createInputAdmission } from './inputAdmission';
 import { normalizeInputEvent } from './inputEvents';
 import { createPeerlessViewStore } from './viewStore';
 import { decodeSvgMedia } from './svgMedia';
+import { compressesPunctuation } from '../internals/compressPunctuation';
 
 type DocxCommandInitRequest = Parameters<ResidentEngineWorkerClient['commandInit']>[0];
 type FontEnvironmentOptions = Parameters<typeof prepareWorkerFontEnvironment>[0];
@@ -86,6 +87,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     renderEnvironment: { current: { theme: null, requested: '' } },
     ResidentEngineWorkerClient: function () { return client; },
     decodeDocxHostJson: () => ({ document: { package: { document: { comments: [] }, settings: {} } } }),
+    compressesPunctuation,
     buildResidentRegionLayoutRequest: () => ({}),
     getRustTextEngine,
     observeFonts: (fonts: YrsResidentFontRegistration[]) => { collected = fonts; },

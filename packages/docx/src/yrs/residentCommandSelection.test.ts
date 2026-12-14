@@ -60,7 +60,9 @@ test('autofit_cell_click_preserves_dependent_tab_navigation_and_typing', async (
   if (!run) throw new Error('First cell has no rendered text');
   const clip = run.clipGroup?.clip;
   if (clip?.x === undefined || clip.w === undefined) throw new Error('First cell has no clip bounds');
-  expect(clip.x + clip.w).toBeLessThan(120);
+  expect(clip.w).toBeLessThan(4000 / 15);
+  expect(clip.x).toBeCloseTo(run.x, 2);
+  expect(clip.w).toBeCloseTo(run.width, 2);
   const clicked = ordered(arm, command(arm, 'selectPoint', {
     page: { pageId: page.pageId.toString(), pageIndex: 0 }, x: run.x + run.width / 2,
     y: run.baselineY - 5, layoutRevision: initial.layoutRevision, frameEpoch: initial.frame.frameEpoch,

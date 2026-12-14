@@ -156,7 +156,6 @@ function authoredRFontsAfterEdit(
         .filter(entry => entry.offset >= 0).sort((left, right) => right.offset - left.offset)[0]?.prefix;
       expect(prefix).toBeDefined();
       const expected = sourceFonts(prefix === 'BeforeSimple' ? 'SimplePrefix' : 'ComplexPrefix');
-      delete expected['w:hint'];
       expect(fonts).toHaveLength(1);
       expect(rFontsAttributes({ run: fonts }).run).toEqual([expected]);
       return run.replace(fonts[0]!, '');

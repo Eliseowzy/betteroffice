@@ -5475,6 +5475,63 @@ impl<'a> ShapeFonts<'a> {
         );
         self.chains.get(&key)
     }
+
+    fn slot_resolver<'b>(
+        &'b self,
+        chain: &'b ShapeFontChain,
+        family: &'b str,
+        bold: bool,
+        italic: bool,
+        slots: Option<&'b crate::types::RunFontSlots>,
+    ) -> impl Fn(usize, char) -> Option<ooxml_text::FontId> + 'b {
+        let slot_chains: [(&ShapeFontChain, &str); 4] = std::array::from_fn(|slot| {
+            let selected = slots.and_then(|slots| match slot {
+                0 => slots.ascii.as_deref(),
+                1 => slots.h_ansi.as_deref(),
+                2 => slots.east_asia.as_deref(),
+                _ => slots.cs.as_deref(),
+            });
+            selected
+                .filter(|name| !name.is_empty())
+                .and_then(|name| {
+                    self.chain_for(name, bold, italic)
+                        .filter(|chain| {
+                            !chain.ids.is_empty()
+                                && chain.ids.iter().all(|&id| self.store.metrics(id).is_ok())
+                        })
+                        .map(|chain| (chain, name))
+                })
+                .unwrap_or((chain, family))
+        });
+        move |slot, ch| {
+            let (selected, name) = slot_chains[slot];
+            let face = selected.resolve_with_style(self.store, ch, bold, italic, name);
+            if std::ptr::eq(selected, chain) {
+                return face;
+            }
+            // A slot's last resort may be .notdef. Prefer a covered glyph in the
+            // run's chain, including an equivalent face behind a metrics-only view.
+            let covered = |id| {
+                ooxml_text::covered_character(self.store, id, ch)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            };
+            if let Some(id) = face.filter(|&id| covered(id)) {
+                if let Ok(owner) = self.store.byte_owner(id)
+                    && owner != id
+                    && self.store.shapes_alike(id, owner, ch)
+                {
+                    return Some(owner);
+                }
+                return face;
+            }
+            chain
+                .resolve_with_style(self.store, ch, bold, italic, family)
+                .filter(|&id| covered(id))
+                .or(face)
+        }
+    }
 }
 
 /// The face the display list shapes each character of `text` with in a glyph run of `family`
@@ -5489,15 +5546,39 @@ pub fn display_character_faces(
     italic: bool,
     text: &str,
 ) -> Option<Vec<Option<ooxml_text::FontId>>> {
+    run_display_character_faces(
+        store,
+        font_chains,
+        &crate::types::RunFormatting {
+            font_family: family.map(str::to_owned),
+            bold: Some(bold),
+            italic: Some(italic),
+            ..Default::default()
+        },
+        text,
+    )
+}
+
+pub(crate) fn run_display_character_faces(
+    store: &ooxml_text::FontStore,
+    font_chains: &HashMap<String, Vec<u32>>,
+    fmt: &crate::types::RunFormatting,
+    text: &str,
+) -> Option<Vec<Option<ooxml_text::FontId>>> {
     let fonts = ShapeFonts::from_chains(font_chains, store)?;
-    let family = family.unwrap_or(DEFAULT_FONT_FAMILY);
+    let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+    let bold = fmt.bold == Some(true);
+    let italic = fmt.italic == Some(true);
     let chain = fonts.chain_for(family, bold, italic)?;
     if chain.ids.is_empty() || chain.ids.iter().any(|&id| store.metrics(id).is_err()) {
         return None;
     }
+    let slots = fmt.font_slots.as_ref();
+    let resolve = fonts.slot_resolver(chain, family, bold, italic, slots);
+    let hint = slots.and_then(|slots| slots.hint.as_deref()) == Some("eastAsia");
     Some(
-        text.chars()
-            .map(|ch| chain.resolve_with_style(store, ch, bold, italic, family))
+        ooxml_text::font_slot_characters(text, fmt.complex_script == Some(true), hint)
+            .map(|(ch, slot)| resolve(slot, ch))
             .collect(),
     )
 }
@@ -8955,7 +9036,13 @@ fn emit_line<'a>(
                     .as_ref()
                     .and_then(|bounds| bounds.height)
                     .unwrap_or(imr.height);
-                let y = if *single_image_line && line.descent <= 0.0 {
+                let oversized_inline = imr.position.is_none()
+                    && layout_height > line.line_height + 1e-4
+                    && imr.display_mode.as_deref() != Some("block")
+                    && imr.wrap_type.as_deref() != Some("topAndBottom");
+                let y = if oversized_inline {
+                    baseline - layout_height
+                } else if *single_image_line && line.descent <= 0.0 {
                     // Alone on its line: the image is the box's top, any
                     // added line spacing falls below it.
                     geom.line_top + (line.ascent - layout_height).max(0.0)
@@ -8974,6 +9061,20 @@ fn emit_line<'a>(
                     pen_x += math.width as f64;
                     continue;
                 }
+                let clip_inline = |attrs: &mut DocAttrs| {
+                    if oversized_inline {
+                        apply_clip_group(
+                            attrs,
+                            format!("inline-{pen_x}-{}", geom.line_top),
+                            ClipRect {
+                                x: Some(px(pen_x)),
+                                y: Some(px(geom.line_top)),
+                                w: Some(px(layout_width)),
+                                h: Some(px(line.line_height)),
+                            },
+                        );
+                    }
+                };
                 if let Some(inline_value) = imr.inline_shape.as_ref()
                     && let Some(shape_block) =
                         serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
@@ -8996,6 +9097,7 @@ fn emit_line<'a>(
                     for primitive in &mut prims[stamp_from..] {
                         if let Some(attrs) = doc_attrs_mut(primitive) {
                             attrs.inline_shape_atom = Some(true);
+                            clip_inline(attrs);
                             stamp_image_run_metadata(
                                 attrs,
                                 imr,
@@ -9032,6 +9134,7 @@ fn emit_line<'a>(
                     emit_chart_fragment(prims, &fragment, &chart_block);
                     for primitive in &mut prims[stamp_from..] {
                         if let Some(attrs) = doc_attrs_mut(primitive) {
+                            clip_inline(attrs);
                             stamp_image_run_metadata(
                                 attrs,
                                 imr,
@@ -9057,6 +9160,7 @@ fn emit_line<'a>(
                 img_attrs.logical_order = *logical_order;
                 img_attrs.bidi_level = logical_order.map(|_| *level);
                 stamp_image_run_attrs(&mut img_attrs, imr, pen_x, y, ctx.mark_styles.is_word());
+                clip_inline(&mut img_attrs);
                 prims.push(Primitive::Image(ImagePrimitive {
                     rel_id: imr.src.clone(),
                     x: px(pen_x),
@@ -10162,33 +10266,8 @@ fn try_emit_glyph_runs(
         ooxml_text::font_slot_characters(text, fmt.complex_script == Some(true), east_asia_hint)
             .map(|(_, slot)| slot)
             .collect();
-    let slot_chains: [(&ShapeFontChain, &str); 4] = std::array::from_fn(|slot| {
-        let selected = slots.and_then(|slots| match slot {
-            0 => slots.ascii.as_deref(),
-            1 => slots.h_ansi.as_deref(),
-            2 => slots.east_asia.as_deref(),
-            _ => slots.cs.as_deref(),
-        });
-        selected
-            .filter(|name| !name.is_empty())
-            .and_then(|name| {
-                shape_fonts
-                    .chain_for(name, bold, italic)
-                    .filter(|chain| {
-                        !chain.ids.is_empty()
-                            && chain
-                                .ids
-                                .iter()
-                                .all(|&id| shape_fonts.store.metrics(id).is_ok())
-                    })
-                    .map(|chain| (chain, name))
-            })
-            .unwrap_or((chain, family))
-    });
-    let resolve = |index: usize, ch| {
-        let (chain, family) = slot_chains[slot_of.get(index).copied().unwrap_or(1)];
-        chain.resolve_with_style(shape_fonts.store, ch, bold, italic, family)
-    };
+    let resolve_slot = shape_fonts.slot_resolver(chain, family, bold, italic, slots);
+    let resolve = |index: usize, ch| resolve_slot(slot_of[index], ch);
     let echo_font_route = fmt.complex_script != Some(true)
         && fmt.font_slots.as_ref().is_none_or(|slots| {
             slots.ascii == slots.h_ansi
@@ -10291,6 +10370,11 @@ fn try_emit_glyph_runs(
     // every boundary's gap onto its last glyph. A boundary that falls between
     // two same-font subranges is spaced from the next subrange's first
     // character. RTL never mixes with East Asian text here, so it is left out.
+    let compress_punctuation = auto_space.compresses_for(
+        fmt.language
+            .as_ref()
+            .and_then(|lang| lang.east_asia.as_deref()),
+    );
     let auto_space_active =
         auto_space.any() && direction != ooxml_text::ShapeDirection::Rtl && segment_count > 0;
     let subrange_first: Vec<Option<char>> = if auto_space_active {
@@ -10349,7 +10433,7 @@ fn try_emit_glyph_runs(
             Vec::new()
         };
         let trims: Vec<(usize, ooxml_text::PunctuationTrim)> =
-            if auto_space.compress_punctuation && direction != ooxml_text::ShapeDirection::Rtl {
+            if compress_punctuation && direction != ooxml_text::ShapeDirection::Rtl {
                 let mut trims = Vec::new();
                 for (index, g) in glyphs.iter().enumerate() {
                     let shares_cluster = |other: Option<&ooxml_text::ShapedGlyph>| {
@@ -13641,8 +13725,7 @@ fn emit_table_fragment_inner(
         };
         if let Some((frame, cell_measure)) = &content_frame {
             let content_cuts = frame.content_cuts(frag, g);
-            let place_cell_shapes =
-                plan.places_cell_shapes(frag, block, measure, g, &frame, nested);
+            let place_cell_shapes = plan.places_cell_shapes(frag, block, measure, g, frame, nested);
             emit_cell_content(
                 prims,
                 cell,
@@ -13664,6 +13747,21 @@ fn emit_table_fragment_inner(
             p.g.column_index
         );
         for (index, primitive) in prims.iter_mut().enumerate().skip(cell_stamp_from) {
+            if let Primitive::Shape(shape) = primitive
+                && cell.blocks.iter().any(|block| {
+                    let BlockIn::Shape(block) = block else {
+                        return false;
+                    };
+                    let matches = match &block.id {
+                        Value::Number(id) => shape.attrs.block_id.as_ref() == Some(id),
+                        Value::String(key) => shape.attrs.block_key.as_ref() == Some(key),
+                        _ => false,
+                    };
+                    matches && cell_overlay_shape(block)
+                })
+            {
+                continue;
+            }
             if windowed_lines
                 && index >= content_stamp_from
                 && let Primitive::Line(line) = primitive
@@ -14043,6 +14141,12 @@ struct CellShape<'a> {
     behind: bool,
 }
 
+fn cell_overlay_shape(shape: &ShapeBlockIn) -> bool {
+    shape.inner_text.is_empty()
+        && shape.text_body_properties.is_none()
+        && crate::anchor::is_cell_shape_anchor(shape.position.as_ref(), shape.wrap_type.as_deref())
+}
+
 fn cell_floating_shapes<'a>(
     cell: &'a TableCellIn,
     measure: &TableCellExtentIn,
@@ -14150,7 +14254,7 @@ fn emit_cell_content(
         .reservations
         .map_or(0, |reserved| reserved.borrow().len());
     let shapes = if place_cell_shapes {
-        cell_floating_shapes(cell, cell_measure, &frame, selectable)
+        cell_floating_shapes(cell, cell_measure, frame, selectable)
     } else {
         Vec::new()
     };
@@ -14375,8 +14479,18 @@ fn emit_cell_content(
             );
         } else if let (BlockIn::Shape(sb), MeasureIn::Shape(sm)) = (cell_block, m) {
             let mut synthetic = cell_shape_fragment(sb, sm, selectable);
-            synthetic.x = content_x;
-            synthetic.y = content_top + block_tops[i];
+            if cell_overlay_shape(sb) {
+                (synthetic.x, synthetic.y) = crate::anchor::cell_shape_position(
+                    sb.position.as_ref(),
+                    (content_x, content_width),
+                    block_tops[CellContentFrame::anchor_paragraph(cell, i)],
+                    (synthetic.width, synthetic.height),
+                );
+                synthetic.y += content_top;
+            } else {
+                synthetic.x = content_x;
+                synthetic.y = content_top + block_tops[i];
+            }
             let before = prims.len();
             emit_shape_fragment(prims, &synthetic, sb, ctx);
             postprocess_cell_primitives(

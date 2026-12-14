@@ -38,8 +38,12 @@ function part(root: 'hdr' | 'ftr', content: string): string {
  * pages 2 and 3.
  */
 export async function storyAnchorsDocx(): Promise<Uint8Array> {
+  // Fix the row's line pitch so the 70 lines span two pages even when the
+  // engine applies Word's default 8pt paragraph spacing to unstyled text.
   const split = Array.from({ length: 70 }, (_, index) =>
-    paragraph(`2${index.toString(16).padStart(7, '0')}`, `Split line ${index + 1}`)
+    `<w:p w14:paraId="2${index.toString(16).padStart(7, '0')}">` +
+    '<w:pPr><w:spacing w:after="0" w:line="300" w:lineRule="exact"/></w:pPr>' +
+    `<w:r>${font}<w:t>Split line ${index + 1}</w:t></w:r></w:p>`
   ).join('');
   const body =
     paragraph('00000001', 'Intro') +

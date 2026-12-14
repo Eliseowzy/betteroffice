@@ -116,7 +116,10 @@ for (const [previous, next] of [['Heading1', 'Normal'], ['Normal', 'Heading1']] 
     if (next === 'Heading1') {
       expectInherited(reopened, '112233', 240, 720);
     } else {
-      for (const key of ['borders', 'spaceBefore', 'spaceAfter', 'indentLeft', 'keepNext']) {
+      // This fixture declares docDefaults with no pPrDefault. Normal inherits
+      // Word's 8pt after-spacing and 1.15 lines. Neither belongs in direct XML.
+      expect(properties(reopened)).toMatchObject({ spaceAfter: 160, lineSpacing: 276 });
+      for (const key of ['borders', 'spaceBefore', 'indentLeft', 'keepNext']) {
         expect(properties(reopened)[key] ?? null).toBeNull();
       }
     }

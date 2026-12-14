@@ -252,7 +252,7 @@ fn detects_dropped_reservation_with_matching_used_ids_and_max() {
     let path = format!("{path}/info/id");
     let mut wire = request.clone();
     *wire.pointer_mut(&path).unwrap() = json!(41);
-    let case = Case {
+    let mut case = Case {
         document: "dropped-reservation".to_owned(),
         request: request.to_string(),
         session: BTreeSet::from([placeholder]),
@@ -278,6 +278,10 @@ fn detects_dropped_reservation_with_matching_used_ids_and_max() {
         skipped_views: BTreeSet::new(),
     };
     let mut census = DocumentCensus::default();
+    check_case(&case, &mut census).unwrap();
+    let mut missing = request;
+    *missing.pointer_mut(&witness).unwrap() = json!("no id");
+    case.request = missing.to_string();
     let error = check_case(&case, &mut census).unwrap_err();
     assert_eq!(
         error.to_string(),

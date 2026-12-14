@@ -311,15 +311,21 @@ impl SourceCache {
         }
     }
 
-    fn story(&mut self, doc: &EditingDoc, id: &str) -> Result<Arc<SourceStory>, ProjectionError> {
-        if let Some(story) = self.stories.get(id) {
+    fn story(
+        &mut self,
+        doc: &EditingDoc,
+        id: &str,
+        native_save: bool,
+    ) -> Result<Arc<SourceStory>, ProjectionError> {
+        let keep_tokens = native_save && self.media(doc).is_some();
+        if !keep_tokens && let Some(story) = self.stories.get(id) {
             return Ok(Arc::clone(story));
         }
         if id != "body" && !self.roots().contains_key(id) {
             return Ok(Arc::new(SourceStory::default()));
         }
         let blocks = self.blocks(id);
-        let blocks = if let Some(table) = self.media(doc) {
+        let blocks = if !keep_tokens && let Some(table) = self.media(doc) {
             materialize(&blocks.to_vec(), &table)?
         } else {
             blocks.to_vec()
@@ -330,7 +336,9 @@ impl SourceCache {
         };
         source.index(id);
         let source = Arc::new(source);
-        self.stories.insert(id.to_owned(), Arc::clone(&source));
+        if !keep_tokens {
+            self.stories.insert(id.to_owned(), Arc::clone(&source));
+        }
         Ok(source)
     }
 }
@@ -538,6 +546,7 @@ impl ProjectionCache {
 }
 
 struct ProjectionContext<'a, 'doc> {
+    fallback_media: Option<&'a docx_parse::media::MediaTable>,
     doc: &'a EditingDoc,
     txn: &'a Transaction<'doc>,
     input: &'a ProjectionInput,
@@ -570,7 +579,7 @@ impl ProjectionContext<'_, '_> {
             return Ok(url.clone());
         }
         if let Some(index) = docx_parse::media::media_token_index(src)
-            && let Some(table) = self.doc.media_table()
+            && let Some(table) = self.doc.media_table().as_deref().or(self.fallback_media)
         {
             return table.data_url(index).map_err(ProjectionError::SourceParse);
         }
@@ -588,6 +597,7 @@ impl ProjectionContext<'_, '_> {
         let source = self.source.child(id)?;
         let empty = SourceStory::default();
         let mut child = ProjectionContext {
+            fallback_media: self.fallback_media,
             doc: self.doc,
             txn: self.txn,
             input: self.input,
@@ -965,7 +975,12 @@ impl EditingDoc {
         let aliases = cache.aliases.active_aliases(self, &txn);
         let (mut document, envelope) = {
             let source = cache.source()?;
-            (source.document(self)?, Arc::clone(&source.envelope))
+            let document = if native_save {
+                source.envelope.document.clone()
+            } else {
+                source.document(self)?
+            };
+            (document, Arc::clone(&source.envelope))
         };
         apply_host_metadata(&mut document, &input.host);
         let comment_session_ids = if let Some((comments, session_ids)) = comments_override {
@@ -1091,7 +1106,7 @@ impl EditingDoc {
                 retained = root.is_some() && !input.host.replaces_auxiliary(root, candidate);
                 if override_blocks.is_some() || retained {
                     if override_blocks.is_none() && candidate != id {
-                        alternate = Some(source.story(self, candidate)?);
+                        alternate = Some(source.story(self, candidate, false)?);
                     }
                     break;
                 }
@@ -1209,7 +1224,8 @@ impl EditingDoc {
             return Ok(cached.projection.clone());
         }
 
-        let source = cache.source()?.story(self, id)?;
+        let fallback_media = cache.source()?.media.clone();
+        let source = cache.source()?.story(self, id, native_save)?;
         let projection = if body || crate::story_text(txn, id).is_some() {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
@@ -1255,6 +1271,7 @@ impl EditingDoc {
                         .any(|s| s.style_id == "CommentReference")
                 });
             let mut context = ProjectionContext {
+                fallback_media: fallback_media.as_deref(),
                 doc: self,
                 txn,
                 input,

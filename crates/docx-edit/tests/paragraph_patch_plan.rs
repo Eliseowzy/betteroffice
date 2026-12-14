@@ -1264,6 +1264,28 @@ fn font_family_delta_ignores_extra_members() {
 }
 
 #[test]
+fn clearing_a_hinted_theme_font_is_a_local_patch() {
+    let content = r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:hint="eastAsia"/></w:rPr><w:t>abc</w:t></w:r>"#;
+    let doc = open(content);
+    format(
+        &doc,
+        0,
+        3,
+        InlineFormatDelta {
+            font_family: Patch::Clear,
+            ..Default::default()
+        },
+    );
+    assert_eq!(patch(&doc).run_edits.len(), 1);
+    let (saved, warnings) = save_paragraph(&doc, content, |_| {});
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        saved.contains(">abc</w:t>") && !saved.contains("<w:rFonts"),
+        "{saved}"
+    );
+}
+
+#[test]
 fn clearing_font_family_still_removes_all_run_font_slots() {
     let doc = open(&font_run("中文", "Calibri", r#" w:cs="Arial""#));
     format(

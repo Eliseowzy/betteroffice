@@ -1070,9 +1070,15 @@ fn serialize_complex_field_with_end(
         }
     }
     output.push_str(&context.direction.transition(result_scopes));
-    output.push_str("<w:r>");
-    output.push_str(&properties);
-    output.push_str("<w:fldChar w:fldCharType=\"separate\"/></w:r>");
+    let display_from_code = matches!(field.field_type.as_str(), "MACROBUTTON" | "GOTOBUTTON")
+        && field.field_result.is_empty()
+        && field.structured_result.is_none()
+        && !end_later;
+    if !display_from_code {
+        output.push_str("<w:r>");
+        output.push_str(&properties);
+        output.push_str("<w:fldChar w:fldCharType=\"separate\"/></w:r>");
+    }
     if let Some((nodes, spanning)) = written_field_result(field, end_later) {
         let within = Within {
             spanning_result: spanning || context.in_spanning_result,
@@ -2259,6 +2265,18 @@ mod tests {
                     "{name}: {output}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn buttons_with_display_text_in_the_code_keep_no_result_separator() {
+        for name in ["MACROBUTTON", "GOTOBUTTON"] {
+            let source = format!(
+                r#"<w:p xmlns:w="{WORD}"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{name} Target Click</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+            );
+            let output = round_trip(&source);
+            assert!(output.contains(&format!("{name} Target Click")), "{output}");
+            assert!(!output.contains("separate"), "{output}");
         }
     }
 

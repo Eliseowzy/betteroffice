@@ -769,6 +769,7 @@ fn run_leaf(
                 "hAnsiTheme" => ("w:hAnsiTheme", None),
                 "eastAsiaTheme" => ("w:eastAsiaTheme", None),
                 "csTheme" => ("w:cstheme", None),
+                "hint" if value.is_none() => ("w:hint", None),
                 _ => return Err(unsupported(path)),
             };
             set(changes, "rFonts", attr, string(value)?);

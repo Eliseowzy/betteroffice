@@ -3,7 +3,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     AtomKind, ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditFailureCode, EditGuard,
     EditHistory, EditOperation, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
@@ -4690,7 +4689,7 @@ fn page_break_refuses_without_a_final_mark_or_on_a_tracked_change_or_field_resul
 }
 
 #[test]
-fn native_save_refuses_a_session_inserted_page_break() {
+fn native_save_writes_a_session_inserted_page_break() {
     let doc = open(&format!(
         "{}{}",
         p("00000001", &r("First")),
@@ -4701,15 +4700,22 @@ fn native_save_refuses_a_session_inserted_page_break() {
         &UndoSession::new(),
         vec![page_break_after(body("00000001"))],
     );
-    let saved = doc.save_docx();
-    assert!(
-        matches!(
-            &saved,
-            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, paragraph: 1, .. }))
-                if kind == "pageBreak"
-        ),
-        "{saved:?}"
-    );
+    let saved = doc.save_docx().unwrap();
+    let parts = ooxml_opc::unzip_parts(&saved.bytes).unwrap();
+    let body = &parts
+        .iter()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap()
+        .1;
+    let xml = std::str::from_utf8(body).unwrap();
+    let middle = xml
+        .split_once("First")
+        .unwrap()
+        .1
+        .split_once("Last")
+        .unwrap()
+        .0;
+    assert_eq!(middle.matches(r#"<w:br w:type="page""#).count(), 1, "{xml}");
 }
 
 #[test]

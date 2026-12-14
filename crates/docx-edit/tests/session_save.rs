@@ -2045,8 +2045,7 @@ fn repro_unedited_save_validates_options() {
     );
 }
 
-#[test]
-fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+fn inline_image_parts() -> BTreeMap<String, Vec<u8>> {
     let source = package(concat!(
         r#"<w:p w14:paraId="1A000031"><w:r><w:t>A</w:t></w:r>"#,
         r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
@@ -2078,6 +2077,52 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         "word/media/image.png".to_owned(),
         b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
     );
+    image_parts
+}
+
+#[test]
+fn typing_keeps_the_embedded_image_and_unknown_parts() {
+    let mut entries = inline_image_parts();
+    entries.insert(
+        "customXml/opaque.xml".into(),
+        b"<opaque   preserve='yes'/>".to_vec(),
+    );
+    let source = ooxml_opc::rezip_parts(&entries.clone().into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "A");
+    session
+        .insert_text("body", &id, 0, "B", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let after = parts(&saved.bytes);
+    for (name, data) in entries {
+        if name != "word/document.xml" {
+            assert_eq!(after[&name], data);
+        }
+    }
+    assert!(document_xml(&saved.bytes).contains(r#"r:embed="rIdImage""#));
+    assert_eq!(key(&open(&saved.bytes), "body", "BA"), id);
+}
+
+#[test]
+fn editing_with_a_missing_internal_image_fails() {
+    let mut entries = inline_image_parts();
+    entries.remove("word/media/image.png");
+    let source = ooxml_opc::rezip_parts(&entries.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    assert_eq!(save(&session).bytes, source);
+    let id = key(&session, "body", "A");
+    session
+        .insert_text("body", &id, 0, "B", None, None)
+        .unwrap();
+    assert!(matches!(session.save_docx(&SessionSaveOptions::default()),
+        Err(SessionSaveError::Write(message)) if message.contains("word/media/image.png")));
+}
+
+#[test]
+fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+    let image_parts = inline_image_parts();
     let source = ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap();
     let session = open(&source);
     let id = key(&session, "body", "A");

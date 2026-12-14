@@ -32,10 +32,9 @@ export interface ResolvedParagraphStyle {
 }
 
 /**
- * Word's default-template Normal style, used as a last-resort fallback for a
- * bare document that ships neither a `Normal` style nor `w:docDefaults`. These
- * are the values Word writes into a freshly created document's Normal: 8pt
- * (160 twips) after spacing, 1.08x line spacing.
+ * The native seeder's Normal style, used as a last-resort fallback for a
+ * bare document that ships neither a `Normal` style nor `w:docDefaults`. Use the
+ * same 160 twips after spacing and 278/240 line spacing as native import.
  *
  * It is NOT applied when the document provides `w:docDefaults`. Those defaults
  * are the authoritative paragraph defaults per ECMA-376 §17.7.5; an empty
@@ -50,7 +49,7 @@ const BUILTIN_NORMAL_STYLE: Style = {
   default: true,
   pPr: {
     spaceAfter: 160,
-    lineSpacing: 259,
+    lineSpacing: 278,
     lineSpacingRule: 'auto',
   },
 };
@@ -298,7 +297,7 @@ export class StyleResolver {
     // Fall back to "Normal" for paragraph styles. Only synthesize the
     // default-template Normal for a bare document with no docDefaults; when
     // docDefaults exist they are the authoritative paragraph defaults and an
-    // absent Normal must not re-introduce the template's 8pt/1.08 spacing.
+    // absent Normal must not re-introduce the built-in paragraph spacing.
     if (type === 'paragraph') {
       return this.stylesById.get('Normal') ?? (this.docDefaults ? undefined : BUILTIN_NORMAL_STYLE);
     }

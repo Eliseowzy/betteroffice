@@ -261,7 +261,11 @@ fn run_in(run: &Run) -> Option<RunIn> {
             Some(out)
         }
         Run::Tab(tab) => Some(formatted_run("tab", &tab.fmt)),
-        Run::LineBreak(_) => Some(bare_run("lineBreak")),
+        Run::LineBreak(br) => {
+            let mut out = bare_run("lineBreak");
+            out.font_size = br.font_size.and_then(finite);
+            Some(out)
+        }
         Run::Field(field) => {
             let mut out = formatted_run("field", &field.fmt);
             out.fallback = field.fallback.clone();
@@ -648,6 +652,7 @@ mod parity_tests {
             vec![
                 text_run("000 000 000 000"),
                 Run::LineBreak(crate::types::LineBreakRun {
+                    font_size: None,
                     pm_start: None,
                     pm_end: None,
                 }),

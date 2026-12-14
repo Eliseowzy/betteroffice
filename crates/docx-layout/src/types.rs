@@ -443,6 +443,8 @@ pub struct ImageRun {
 #[serde(rename_all = "camelCase")]
 pub struct LineBreakRun {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_end: Option<f64>,
@@ -1081,6 +1083,8 @@ pub struct TableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_margin_right: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_margin_bottom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<f64>,
     /// Report the cell edges without a visible border as view-only guides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1683,10 +1687,11 @@ impl PartialEq for ReservedBlock {
 impl PartialEq for LineBreakRun {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            font_size,
             pm_start: _,
             pm_end: _,
         } = other;
-        true
+        self.font_size == *font_size
     }
 }
 
@@ -1755,6 +1760,7 @@ impl PartialEq for TableBlock {
             compatibility_mode: _,
             cell_margin_left: _,
             cell_margin_right: _,
+            cell_margin_bottom: _,
             cell_spacing: _,
             gridlines: _,
             first_column: _,
@@ -1781,6 +1787,7 @@ impl PartialEq for TableBlock {
             && self.compatibility_mode == other.compatibility_mode
             && self.cell_margin_left == other.cell_margin_left
             && self.cell_margin_right == other.cell_margin_right
+            && self.cell_margin_bottom == other.cell_margin_bottom
             && self.cell_spacing == other.cell_spacing
             && self.gridlines == other.gridlines
             && self.first_column == other.first_column

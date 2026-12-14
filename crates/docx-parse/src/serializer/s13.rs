@@ -154,6 +154,52 @@ fn default_true() -> bool {
     true
 }
 
+#[doc(hidden)]
+pub fn retained_save_parts(
+    package: &ooxml_opc::RetainedPackage,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use crate::relationships::{
+        RelationshipTarget, images, parse_relationships, resolve_relationship_target,
+    };
+    use crate::xml::ParseBudget;
+
+    let mut remaining = ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES;
+    let mut parts = Vec::new();
+    let mut paths = HashSet::new();
+    for (index, (path, size)) in package.parts().enumerate() {
+        ooxml_opc::progress::pulse();
+        remaining = remaining
+            .checked_sub(size)
+            .ok_or_else(|| "Package exceeds the inflated size limit".to_owned())?;
+        paths.insert(path);
+        // Reserve image numbers for the serializer. Only its overrides go back to the ZIP.
+        let bytes = if path.starts_with("word/media/") {
+            Vec::new()
+        } else {
+            package.read(index)?
+        };
+        parts.push((path.to_owned(), bytes));
+    }
+    let limits = save_limits();
+    let mut budget = ParseBudget::new(&limits);
+    for (path, bytes) in &parts {
+        if !path.ends_with(".rels") || !path.starts_with("word/") {
+            continue;
+        }
+        let rels =
+            parse_relationships(bytes, path, &mut budget).map_err(|error| error.to_string())?;
+        for image in images(&rels) {
+            if let RelationshipTarget::Internal(target) =
+                resolve_relationship_target(path, image).map_err(|error| error.to_string())?
+                && !paths.contains(target.as_str())
+            {
+                return Err(format!("Missing image part {target} referenced by {path}"));
+            }
+        }
+    }
+    Ok(parts)
+}
+
 /// Assemble a complete DOCX package and deflate it through the existing
 /// `ooxml-opc` writer. Original entries seed the output in archive order;
 /// only editor-owned parts are overwritten or appended.
@@ -168,9 +214,12 @@ pub fn write_docx_s13_with_warnings(
     request: S13SaveRequest,
     original_docx: &[u8],
 ) -> Result<(Vec<u8>, Vec<String>), ParseError> {
-    let original_parts = ooxml_opc::unzip_parts(original_docx).map_err(ParseError::Container)?;
-    write_docx_s13_parts_with_report(request, &original_parts, Some(original_docx))
-        .map(|(bytes, report)| (bytes, report.warnings))
+    let source = ooxml_opc::RetainedPackage::from_bytes(original_docx.into())
+        .map_err(ParseError::Container)?;
+    let original_parts = retained_save_parts(&source).map_err(ParseError::Container)?;
+    let (changes, report) = write_docx_s13_changes(request, &original_parts, original_docx)?;
+    let bytes = source.rewrite(&changes).map_err(ParseError::Container)?;
+    Ok((bytes, report.warnings))
 }
 
 /// [`write_docx_s13`] seeded from already-inflated parts. `source` is the
@@ -193,7 +242,35 @@ pub fn write_docx_s13_parts_with_report(
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(request, original_parts, source, limits, depth, None)
+        write_parts(
+            request,
+            original_parts,
+            source,
+            limits,
+            depth,
+            None,
+            |package| rezip_package(&package, source),
+        )
+    })
+}
+
+#[doc(hidden)]
+pub fn write_docx_s13_changes(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: &[u8],
+) -> Result<(BTreeMap<String, Vec<u8>>, S13SaveReport), ParseError> {
+    let depth = crate::nesting::scan_package(original_parts, true);
+    crate::nesting::with_nesting_stack(depth, move || {
+        write_parts(
+            request,
+            original_parts,
+            Some(source),
+            save_limits(),
+            depth,
+            None,
+            |package| Ok(package.changes()),
+        )
     })
 }
 
@@ -208,8 +285,10 @@ pub(crate) fn write_json_with_report(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<(Vec<u8>, S13SaveReport), String> {
-    let original_parts = ooxml_opc::unzip_parts(original_docx)
+    let source = ooxml_opc::RetainedPackage::from_bytes(original_docx.into())
         .map_err(|error| ParseError::Container(error).to_string())?;
+    let original_parts =
+        retained_save_parts(&source).map_err(|error| ParseError::Container(error).to_string())?;
     let limits = save_limits();
     let depth = crate::nesting::scan_package(&original_parts, true);
     crate::nesting::with_nesting_stack(depth, || {
@@ -229,19 +308,25 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
+            |package| {
+                source
+                    .rewrite(&package.changes())
+                    .map_err(ParseError::Container)
+            },
         )
         .map_err(|error| error.to_string())
     })
 }
 
-fn write_parts(
+fn write_parts<T>(
     mut request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
-) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    finish: impl FnOnce(Package) -> Result<T, ParseError>,
+) -> Result<(T, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
@@ -370,7 +455,7 @@ fn write_parts(
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
         update_core_part(&request.options, &mut package, context.now());
-        let bytes = rezip_package(&package, source)?;
+        let bytes = finish(package)?;
         return Ok((bytes, context.take_report()));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
@@ -395,7 +480,7 @@ fn write_parts(
                 .ok_or_else(|| save_error("unsafe section XML patch"))?;
             package.set_text("word/document.xml", patched);
             update_core_part(&request.options, &mut package, &request.determinism.now);
-            return Ok((rezip_package(&package, source)?, S13SaveReport::default()));
+            return Ok((finish(package)?, S13SaveReport::default()));
         }
     }
     apply_paragraph_id_assignments(&mut request, &paragraph_ids, &relationships, &package)?;
@@ -814,7 +899,7 @@ fn write_parts(
         }
     }
     update_core_part(&request.options, &mut package, context.now());
-    let bytes = rezip_package(&package, source)?;
+    let bytes = finish(package)?;
     Ok((bytes, context.take_report()))
 }
 
@@ -1109,6 +1194,17 @@ impl<'a> Package<'a> {
             document_path,
             document_relationships_path,
         }
+    }
+
+    fn changes(self) -> BTreeMap<String, Vec<u8>> {
+        self.overrides
+            .into_iter()
+            .filter_map(|(index, bytes)| {
+                let (name, before) = &self.original[index];
+                (before != &bytes).then(|| (name.clone(), bytes))
+            })
+            .chain(self.appended)
+            .collect()
     }
 
     fn resolve_path<'b>(&'b self, path: &'b str) -> &'b str {
@@ -5700,6 +5796,33 @@ mod tests {
         ] {
             assert_eq!(saved[path], parts[path], "{path}");
         }
+    }
+
+    #[test]
+    fn json_save_reserves_original_image_names_without_inflating_their_payloads() {
+        let base = base_package(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#,
+        );
+        let mut entries = ooxml_opc::unzip_parts(&base).unwrap();
+        entries.push(("word/media/image1.png".into(), vec![9, 8, 7]));
+        let original = ooxml_opc::rezip_parts(&entries).unwrap();
+        let package = ooxml_opc::RetainedPackage::from_bytes(original.as_slice().into()).unwrap();
+        let parts = retained_save_parts(&package).unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|(path, bytes)| path == "word/media/image1.png" && bytes.is_empty())
+        );
+        let request = json!({
+            "determinism": determinism(),
+            "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+            "options": { "updateModifiedDate": false }
+        });
+        let saved = crate::write_docx_s13_json(&request.to_string(), &original).unwrap();
+        let parts = part_map(&saved);
+        assert_eq!(parts["word/media/image1.png"], [9, 8, 7]);
+        assert_eq!(parts["word/media/image2.png"], [1, 2, 3]);
+        assert_eq!(parts["custom/opaque.dat"], b"opaque\0bytes");
     }
 
     #[test]

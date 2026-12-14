@@ -536,3 +536,31 @@ fn an_invalid_scale_fails_as_the_saved_render_does() {
         assert_eq!(format!("{fast:?}"), format!("{saved:?}"), "scale {scale}");
     }
 }
+
+#[test]
+fn page_count_matches_rendering_without_probing() {
+    let mut multipage = false;
+    for (name, bytes) in fixtures() {
+        let document = open(&bytes);
+        let count = document.page_count().unwrap();
+        assert!(count > 0 && count < PAGE_CAP, "{name}: {count}");
+        multipage |= count > 1;
+        let options = RenderOptions {
+            scale: 0.2,
+            ..RenderOptions::default()
+        };
+        for page in [0, count - 1] {
+            let (image, total) = document
+                .render_png_with_page_count(PngTarget { page }, &options)
+                .unwrap();
+            assert_eq!(total, count, "{name}");
+            assert!(!image.bytes.is_empty());
+        }
+        assert!(
+            document
+                .render_png(PngTarget { page: count }, &options)
+                .is_err()
+        );
+    }
+    assert!(multipage);
+}

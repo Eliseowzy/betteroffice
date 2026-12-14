@@ -401,14 +401,19 @@ fn apply_punctuation_compression(input: &MeasureRequest<'_>, prepared: &mut [Pre
         let PreparedRun::Text(text) = run else {
             continue;
         };
-        let Some(source) = input
-            .block
-            .runs
-            .get(run_index)
-            .and_then(|run| run.text.as_deref())
-        else {
+        let Some(run) = input.block.runs.get(run_index) else {
             continue;
         };
+        let Some(source) = run.text.as_deref() else {
+            continue;
+        };
+        if !spacing.compresses_for(
+            run.language
+                .as_ref()
+                .and_then(|lang| lang.east_asia.as_deref()),
+        ) {
+            continue;
+        }
         let offsets = utf16_chars(source);
         for cluster in &mut text.chars {
             if cluster.source_chars != 1 {

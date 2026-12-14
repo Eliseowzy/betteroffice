@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
     ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
-    StoryRange, Unsupported, get_paragraph_text,
+    StoryRange, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -320,21 +320,23 @@ fn accepts_and_rejects_source_revisions() {
         let source = package();
         let mut document = Document::open(&source).unwrap();
         let target = ChangeTarget::Revision(id.to_owned());
-        let version = document.version();
-        let result = if accept {
+        let receipt = if accept {
             document.accept_change(&target)
         } else {
             document.reject_change(&target)
+        }
+        .unwrap();
+        assert_eq!(receipt.revision_ids, [id]);
+        let xml = document_xml(&document.save().unwrap());
+        let remaining = if id == "11" {
+            ("<w:del ", 12)
+        } else {
+            ("<w:ins ", 11)
         };
-        assert!(
-            matches!(
-                result,
-                Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
-            ),
-            "{accept} {id}: {result:?}"
-        );
-        assert_eq!(document.version(), version);
-        assert_eq!(document.save().unwrap(), source);
+        assert_eq!(revision_ids(&xml), [remaining]);
+        assert!(xml.contains(UNTOUCHED));
+        assert!(xml.contains("added") == (id == "12" || accept));
+        assert!(xml.contains("removed") == (id == "11" || !accept));
 
         let revision = format!(
             r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:{tag} w:id="{id}" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:{text_tag}>{marked}</w:{text_tag}></w:r></w:{tag}><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
@@ -472,7 +474,7 @@ fn a_batch_the_save_cannot_write_changes_nothing() {
 }
 
 #[test]
-fn a_page_break_batch_returns_the_save_error_without_changing_the_document() {
+fn a_page_break_batch_validates_without_mutating_then_saves_the_break() {
     let source = package_with(concat!(
         r#"<w:p w14:paraId="1A000001"><w:r><w:t>First</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="1A000002"><w:r><w:t>Last</w:t></w:r></w:p>"#,
@@ -486,24 +488,20 @@ fn a_page_break_batch_returns_the_save_error_without_changing_the_document() {
             "target": { "story": "body", "paraId": "1A000001" },
         }]),
     );
-    let refused = |result: Result<(), Error>| {
-        assert!(
-            matches!(
-                &result,
-                Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                    kind, paragraph: 1, ..
-                }))) if kind == "pageBreak"
-            ),
-            "{result:?}"
-        );
-    };
-    refused(document.validate_edits(&batch).map(|_| ()));
+    document.validate_edits(&batch).unwrap().unwrap();
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
-
-    refused(document.apply_edits(&batch).map(|_| ()));
-    assert_eq!(document.version(), version);
-    assert_eq!(document.save().unwrap(), source);
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_ne!(document.version(), version);
+    let xml = document_xml(&document.save().unwrap());
+    let middle = xml
+        .split_once("First")
+        .unwrap()
+        .1
+        .split_once("Last")
+        .unwrap()
+        .0;
+    assert_eq!(middle.matches(r#"<w:br w:type="page""#).count(), 1, "{xml}");
 }
 
 #[test]

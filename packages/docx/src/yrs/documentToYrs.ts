@@ -330,6 +330,7 @@ function formattingToMarks(formatting: TextFormatting | undefined): MarkDescript
       hAnsiTheme: formatting.fontFamily.hAnsiTheme ?? null,
       eastAsiaTheme: formatting.fontFamily.eastAsiaTheme ?? null,
       csTheme: formatting.fontFamily.csTheme ?? null,
+      ...(formatting.fontFamily.hint != null ? { hint: formatting.fontFamily.hint } : {}),
     });
   }
   if (formatting.vertAlign === 'superscript') add('superscript');
@@ -2595,6 +2596,19 @@ function restampFieldRuns(fields: ComplexField[], originals: Map<ComplexField, s
   }
 }
 
+function seedStyleResolver(session: YrsSession, document: Document): StyleResolver {
+  const styles = document.package.styles;
+  if (styles) return createStyleResolver(styles);
+  // Resolve missing styles with the same defaults as native seeding and save.
+  const inheritance = session.runInheritance(styles);
+  try {
+    const pPr = inheritance.paragraphFormatting(null, undefined);
+    return createStyleResolver({ styles: [], docDefaults: { pPr } });
+  } finally {
+    inheritance.dispose();
+  }
+}
+
 function seedDocument(
   session: YrsSession,
   document: Document,
@@ -2603,7 +2617,7 @@ function seedDocument(
   noteYrsStoriesDirty(session, 'all');
   assertOpaqueSeedBudget(document);
   const context: LoweringContext = {
-    styleResolver: document.package.styles ? createStyleResolver(document.package.styles) : null,
+    styleResolver: seedStyleResolver(session, document),
     theme: document.package.theme ?? null,
     plans: [],
     compatibilityMode: compatibilityModeFromDocument(document),

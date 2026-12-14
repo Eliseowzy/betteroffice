@@ -353,6 +353,7 @@ export type ImageRun = {
 /** Run for an explicit w:br — ends the line, not the paragraph. */
 export type LineBreakRun = {
   kind: 'lineBreak';
+  fontSize?: number;
   pmStart?: number;
   pmEnd?: number;
 };

@@ -112,36 +112,53 @@ fn validate_scale(options: &RenderOptions) -> Result<()> {
 
 impl Document {
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            if !self.renders_from_model() {
-                return self.render_png_saved(target, options);
-            }
-            validate_scale(options)?;
-            let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
-                return self.render_png_saved(target, options);
-            };
-            #[cfg(feature = "render-path-counter")]
-            MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
-            rendered
+        self.render_png_with_page_count(target, options)
+            .map(|(page, _)| page)
+    }
+
+    /// Count laid-out pages without rasterizing or probing for the last page.
+    pub fn page_count(&self) -> Result<usize> {
+        self.with_layout(FontPolicy::default(), None, |list, _, _| {
+            Ok(list.pages.len())
         })
     }
 
-    /// The page laid out from the model, or `None` when its conversion failed or omitted content.
-    fn render_png_from_model(
+    /// Both results use the same font selection and pagination pass.
+    pub fn render_png_with_page_count(
         &self,
         target: PngTarget,
         options: &RenderOptions,
-    ) -> Result<Option<RenderedPage>> {
-        let (converted, aliases, report) =
-            self.model_display_list(options.fonts, &|page| page == target.page)?;
-        let Some((display_list, unreadable)) = converted else {
-            return Ok(None);
-        };
-        if !unreadable.is_empty() {
-            return Ok(None);
-        }
-        self.render_display_list_scaled(&display_list, target.page, options, aliases, Some(report))
-            .map(Some)
+    ) -> Result<(RenderedPage, usize)> {
+        validate_scale(options)?;
+        self.with_layout(options.fonts, Some(target.page), |list, aliases, report| {
+            let page =
+                self.render_display_list_scaled(list, target.page, options, aliases, Some(report))?;
+            Ok((page, list.pages.len()))
+        })
+    }
+
+    fn with_layout<T>(
+        &self,
+        fonts: FontPolicy,
+        page: Option<usize>,
+        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+    ) -> Result<T> {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if self.renders_from_model() {
+                let (converted, aliases, report) =
+                    self.model_display_list(fonts, &|i| page == Some(i))?;
+                if let Some((list, unreadable)) = converted
+                    && unreadable.is_empty()
+                {
+                    #[cfg(feature = "render-path-counter")]
+                    if page.is_some() {
+                        MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
+                    }
+                    return consume(&list, aliases, report);
+                }
+            }
+            self.with_saved_display_list(fonts, consume)
+        })
     }
 
     /// [`Document::render_png`] through a save and a parse of the saved bytes, in every state.

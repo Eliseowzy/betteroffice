@@ -96,7 +96,7 @@ export function renderEnvironment(
     themeColors,
     defaultTabStopTwips:
       overrides?.defaultTabStopTwips ?? document.package.settings?.defaultTabStop ?? null,
-    compressPunctuation: compressesPunctuation(document.package.settings),
+    ...(compressesPunctuation(document.package.settings) ? { compressPunctuation: true } : {}),
     numericIds: {},
     showHiddenText: overrides?.showHiddenText ?? false,
   };

@@ -66,6 +66,14 @@ impl AutoSpace {
         }
     }
 
+    pub fn compresses_for(self, east_asia: Option<&str>) -> bool {
+        self.compress_punctuation
+            && east_asia.is_none_or(|tag| {
+                let lang = tag.split(['-', '_']).next().unwrap_or_default();
+                tag.is_empty() || lang.eq_ignore_ascii_case("zh") || lang.eq_ignore_ascii_case("ja")
+            })
+    }
+
     pub fn punctuation_trim(
         self,
         ch: char,

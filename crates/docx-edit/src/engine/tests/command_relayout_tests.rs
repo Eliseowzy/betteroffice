@@ -1111,6 +1111,7 @@ fn table_reuse_package(first_cell: &str) -> Vec<u8> {
         para("0000F105", &run("After both tables")),
     );
     Package::new(&body)
+        .styles(SINGLE_SPACED)
         .rel("rIdImage", "image", "media/image1.png")
         .bytes()
 }
@@ -2060,6 +2061,7 @@ fn deleting_text_moves_a_keep_lines_picture_back_to_the_first_column() {
             picture_section("continuous", 360, 360, TWO_COLUMNS),
         );
         let bytes = Package::new(&body)
+            .styles(SINGLE_SPACED)
             .rel("image", "image", "media/image1.png")
             .bytes();
         let engine = seeded_engine(261702, &bytes);
@@ -2806,7 +2808,7 @@ fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
         para("00001700", &run("Between")),
         filler(5, 6),
     );
-    let bytes = Package::new(&body).bytes();
+    let bytes = Package::new(&body).styles(SINGLE_SPACED).bytes();
     (seeded_engine(client_id, &bytes), bytes)
 }
 
@@ -3869,4 +3871,29 @@ fn setting_a_window_after_split_table_display_reuse_demotes_trailing_pages() {
     let cold = cold_session(&engine, client, Some((client, &bytes)));
     window(&cold);
     assert_split_table_display_matches_fresh(&host, &cold);
+}
+
+#[test]
+fn typing_before_a_page_anchored_split_table_matches_a_fresh_layout() {
+    let bytes =
+        include_bytes!("../../../tests/fixtures/table-split-bands/page-bottom-boundary.docx");
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let engine = seeded_engine(71234, bytes);
+    let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
+        .unwrap()
+        .document
+        .package;
+    let section = json!({"properties": package.document.final_section_properties});
+    let request = json!({
+        "bodyStory":"body", "options":{"pageGap":24},
+        "regions":{"sections":[section, section], "settings":package.settings},
+        "renderEnv":{"fontTheme":package.theme, "defaultTabStopTwips":720},
+        "measurement":{"fontChains":{"arial|0|0":[font],"calibri|0|0":[font]},
+            "defaults":{"fontSize":11,"fontFamily":"Calibri"}, "authoritativeShaping":true}
+    });
+    let mut host = CommandHost::open_with(&engine, request.to_string());
+    host.delete(81, 83);
+    host.insert(104, "yx");
+    host.insert(2, "a x");
+    host.assert_matches_cold("before split table");
 }

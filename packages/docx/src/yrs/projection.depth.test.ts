@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 
 import { toBytes } from '../docx/rezip/parts';
 import type { BlockContent } from '../types/document';
+import { unzipContainer } from '../wasm/opc';
+import { saveYrsDocx } from './index';
 import { createdListKey } from './listDefinitionSave';
 import {
   buildDocxFromParts,
@@ -13,7 +15,6 @@ import {
   nativeProjection,
   nativeStoryProjection,
   preloadProjectionWasm,
-  type Deferral,
 } from './projectionParity.support';
 import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
@@ -90,7 +91,7 @@ describe('Native DOCX projection depth', () => {
     }
   }, 30_000);
 
-  it('defers a session-created list kept only in the previous formatting of a suggested removal', () => {
+  it('projects a session-created list kept only in the previous formatting of a suggested removal', async () => {
     const raw = createEditSession(CLIENT);
     const session = wrapSession(raw, CLIENT);
     try {
@@ -112,21 +113,24 @@ describe('Native DOCX projection depth', () => {
         previousFormatting: { numPr: listed.numPr, listDef: listed.listDef },
       }]);
 
-      const { deferred } = nativeProjection(raw, base.originalBuffer!);
-      const defersPreviousList = deferred.some(({ storyId, paragraph, family, kind }) =>
-        storyId === 'body' && paragraph === 0 &&
-        ((family === 'markers' && kind === 'pPrChange') || (family === 'storiesAux' && kind === 'listDef'))
-      );
-      expect(defersPreviousList,
-        'A suggested removal leaves a session-created list in previous formatting and requires markers/pPrChange or storiesAux/listDef'
-      ).toBe(true);
+      const native = nativeProjection(raw, base.originalBuffer!);
+      expect(native.deferred).toEqual([]);
+      expect(native.document.package.document.content[0]).toMatchObject({
+        propertyChanges: [{ previousFormatting: { numPr: listed.numPr } }],
+      });
+      const parts = unzipContainer((await saveYrsDocx(session)).bytes);
+      const xml = new TextDecoder().decode(parts['word/document.xml']);
+      const numbering = new TextDecoder().decode(parts['word/numbering.xml']);
+      const id = /<w:pPrChange\b[\s\S]*?<w:numId w:val="(\d+)"/.exec(xml)?.[1];
+      expect(id).toBeDefined();
+      expect(numbering).toContain(`<w:num w:numId="${id}"`);
     } finally {
       session.destroy();
     }
   });
 
   for (const levels of [1, TABLE_LEVELS]) {
-    it(`reports all ${levels} session-created tables as deferred`, () => {
+    it(`projects all ${levels} session-created tables`, () => {
       const raw = createEditSession(CLIENT);
       const session = wrapSession(raw, CLIENT);
       try {
@@ -134,11 +138,9 @@ describe('Native DOCX projection depth', () => {
         const base = session.materializeDocx()!;
         const source = canonicalStories(session, base);
         let storyId = 'body';
-        const expected: Deferral[] = [];
         for (let depth = 0; depth < levels; depth++) {
           const { paraId } = session.paragraphs(storyId)[0]!;
           const receipt = session.insertTable({ story: storyId, paraId, offset: 0 }, 1, 1);
-          expected.push({ family: 'tables', kind: 'table', storyId, paragraph: 0 });
           storyId = receipt.createdStoryIds[0]!;
         }
         const { paraId } = session.paragraphs(storyId)[0]!;
@@ -148,8 +150,10 @@ describe('Native DOCX projection depth', () => {
 
         const native = nativeProjection(raw, base.originalBuffer!);
         const story = nativeStoryProjection(raw, 'body');
-        expect(native.deferred.filter(({ family }) => family === 'tables')).toEqual(expected);
-        expect(story.deferred.filter(({ family }) => family === 'tables')).toEqual(expected);
+        expect(native.deferred).toEqual([]);
+        expect(story.deferred).toEqual([]);
+        expectDeepMarker(native.document.package.document.content, levels);
+        expectDeepMarker(story.blocks, levels);
         expect(check(session, ts, native, source)).toEqual([]);
         expect(checkStory(canonicalStories(session, ts), story, source)).toEqual([]);
         expect(checkComposition(session, [story], native)).toEqual([]);

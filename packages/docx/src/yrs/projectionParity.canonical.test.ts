@@ -82,13 +82,19 @@ describe('DOCX projection canonical form', () => {
     const stories = canonicalStories(session, document);
     const table: Deferral = { family: 'tables', kind: 'table', storyId: 'body', paragraph: 0 };
     const native = { document, paragraphSessionKeys: [], sessionRevisionPlaceholders: [], createdListSites: [], deferred: [table] };
-    const entries = projectionAllowlist.filter(({ family, kind }) => family === table.family && kind === table.kind);
+    const allowance = { family: table.family, kind: table.kind, path: 'deferred', reason: 'test fixture' };
+    const unused = { ...allowance, path: 'rows' };
     const used: AllowanceUsage = new Map();
-    expect(check(session, document, native, stories, undefined, used)).toEqual([]);
-    expect(checkStory(stories, { ...native, storyId: 'body', blocks: [] }, stories, used)).toEqual([]);
-    expect([...used].map(([{ family, kind, path }, count]) => ({ family, kind, path, count })))
-      .toEqual([{ family: 'tables', kind: 'table', path: 'deferred', count: 2 }]);
-    expect(entries.filter((entry) => !used.has(entry))).toEqual(entries.filter(({ path }) => path !== 'deferred'));
+    const length = projectionAllowlist.length;
+    try {
+      projectionAllowlist.push(allowance, unused);
+      expect(check(session, document, native, stories, undefined, used)).toEqual([]);
+      expect(checkStory(stories, { ...native, storyId: 'body', blocks: [] }, stories, used)).toEqual([]);
+      expect([...used]).toEqual([[allowance, 2]]);
+      expect(used.has(unused)).toBe(false);
+    } finally {
+      projectionAllowlist.length = length;
+    }
   });
 
   it('checks the source ordinal of an edited nested field paragraph', () => {
@@ -189,9 +195,11 @@ describe('DOCX projection canonical form', () => {
       storyId, blocks, paragraphSessionKeys: [], sessionRevisionPlaceholders: [], createdListSites: [],
       deferred,
     };
-    expect(checkStory(stories, native, stories)).toEqual([]);
-    expect(checkStory(stories, { ...native, paragraphSessionKeys: ['unexpected'] }, stories).join('\n'))
-      .toContain('paragraphSessionKeys[0]');
+    const rejected = 'story hf:header, paragraph -, deferred: storiesAux/headerFooterStory';
+    expect(checkStory(stories, native, stories)).toEqual([rejected]);
+    const differences = checkStory(stories, { ...native, paragraphSessionKeys: ['unexpected'] }, stories);
+    expect(differences).toContain(rejected);
+    expect(differences.join('\n')).toContain('paragraphSessionKeys[0]');
   });
 
   it('detects a nested source ordinal change between snapshots', () => {

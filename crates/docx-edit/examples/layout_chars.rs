@@ -30,10 +30,15 @@ fn main() {
         serde_json::from_str(&std::fs::read_to_string(&fonts).expect("read fonts"))
             .expect("fonts json");
 
-    let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
-        .expect("parse docx")
-        .document
-        .package;
+    let (envelope, parts) = docx_parse::parse_docx_s9_wire_parts_with_limits(
+        &bytes,
+        Default::default(),
+        &Default::default(),
+    )
+    .expect("parse docx");
+    let embedded = embedded_faces(&parts);
+    drop(parts);
+    let package = envelope.document.package;
     let mut sections: Vec<Value> = package
         .document
         .sections
@@ -144,20 +149,29 @@ fn main() {
         let family = key.split('|').next().unwrap_or_default();
         let regular = format!("{family}|0|0");
         let substitute = word_substitute(family).map(|name| format!("{name}|0|0"));
-        let (used, path) = [key.as_str(), regular.as_str()]
+        let mut chain = Vec::new();
+        for candidate in [key.as_str(), regular.as_str()]
             .into_iter()
             .chain(substitute.as_deref())
             .chain([FALLBACK_KEY])
-            .find_map(|candidate| {
-                font_files
-                    .get(candidate)
-                    .map(|path| (candidate.to_owned(), path.clone()))
-            })
-            .expect("fallback font missing from FONTS.json");
-        if used != key {
-            fallbacks.insert(key.clone(), json!(used));
+        {
+            let face = embedded.get(candidate);
+            let file = font_files.get(candidate);
+            if chain.is_empty() && candidate != key && (face.is_some() || file.is_some()) {
+                fallbacks.insert(key.clone(), json!(candidate));
+            }
+            if let Some(&id) = face
+                && !chain.contains(&id)
+            {
+                chain.push(id);
+            }
+            if let Some(path) = file {
+                chain.push(register(path));
+                break;
+            }
         }
-        chains.insert(key, json!([register(&path)]));
+        assert!(!chain.is_empty(), "fallback font missing from FONTS.json");
+        chains.insert(key, json!(chain));
     }
     request["measurement"] = json!({
         "fontChains": chains,
@@ -205,6 +219,33 @@ fn main() {
         }));
     }
     println!("{}", json!({"pages": pages, "fontFallbacks": fallbacks}));
+}
+
+fn embedded_faces(parts: &[(String, Vec<u8>)]) -> HashMap<String, u32> {
+    let part = |path: &str| {
+        parts
+            .iter()
+            .find(|(name, _)| name == path)
+            .map(|(_, bytes)| bytes.as_slice())
+    };
+    betteroffice_fonts::embedded_font_definitions(
+        "word/fontTable.xml",
+        part("word/fontTable.xml").unwrap_or_default(),
+        part("word/_rels/fontTable.xml.rels").unwrap_or_default(),
+        part,
+    )
+    .into_iter()
+    .filter_map(|font| {
+        let id = docx_layout::register_measure_font(&font.data).ok()?;
+        let key = format!(
+            "{}|{}|{}",
+            font.family.trim().to_lowercase(),
+            u8::from(font.bold),
+            u8::from(font.italic)
+        );
+        Some((key, id))
+    })
+    .collect()
 }
 
 /// The face Word for Mac substitutes for an uninstalled Chinese font, as seen in its PDFs.
@@ -301,4 +342,22 @@ fn integral_floats_to_ints(value: &mut Value) {
         Value::Object(map) => map.values_mut().for_each(integral_floats_to_ints),
         _ => {}
     }
+}
+
+#[test]
+fn embedded_faces_decode_obfuscated_styles_and_skip_broken_fonts() {
+    let font = include_bytes!("../../../packages/fonts/assets/Carlito-Bold.ttf");
+    let mut masked = font.to_vec();
+    for (i, byte) in masked[..32].iter_mut().enumerate() {
+        *byte ^= 15 - (i % 16) as u8;
+    }
+    let parts = [
+        ("word/fontTable.xml".into(), br#"<w:fonts><w:font w:name="Example"><w:embedBold r:id="bold" w:fontKey="{00010203-0405-0607-0809-0A0B0C0D0E0F}"/><w:embedRegular r:id="bad"/></w:font></w:fonts>"#.to_vec()),
+        ("word/_rels/fontTable.xml.rels".into(), br#"<Relationships><Relationship Id="bold" Target="fonts/bold.odttf"/><Relationship Id="bad" Target="fonts/bad.ttf"/></Relationships>"#.to_vec()),
+        ("word/fonts/bold.odttf".into(), masked),
+        ("word/fonts/bad.ttf".into(), vec![0, 1, 0, 0]),
+    ];
+    let faces = embedded_faces(&parts);
+    assert_eq!(faces.len(), 1);
+    assert!(faces.contains_key("example|1|0"));
 }

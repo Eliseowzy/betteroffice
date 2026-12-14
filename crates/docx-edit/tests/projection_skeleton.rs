@@ -4,7 +4,6 @@ use std::sync::Arc;
 use docx_edit::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
 };
-use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx,
     seed_from_docx_with_generation_and_limits,
@@ -239,19 +238,19 @@ fn saved_document_xml(doc: &EditingDoc) -> String {
     String::from_utf8(xml).unwrap()
 }
 
-fn assert_source_insertion_refusal(doc: &EditingDoc) {
-    let result = doc.save_docx();
+fn assert_distinct_insertions(doc: &EditingDoc, source: u64, assigned: u64) {
+    let xml = saved_document_xml(doc);
+    assert_eq!(xml.matches("<w:ins ").count(), 2);
     assert!(
-        matches!(
-            result,
-            Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                family: ProjectionFamily::Markers,
-                ref kind,
-                ..
-            })) if kind == "ins"
-        ),
-        "{result:?}"
+        xml.contains(&format!(r#"<w:ins w:id="{source}" w:author="Source""#)),
+        "{xml}"
     );
+    assert!(
+        xml.contains(&format!(r#"<w:ins w:id="{assigned}" w:author="Ada""#)),
+        "{xml}"
+    );
+    assert_ne!(source, assigned);
+    assert_eq!(saved_document_xml(doc), xml);
 }
 
 #[test]
@@ -286,7 +285,7 @@ fn repro_m1_projection_switches_revision_id_mappings_in_both_orders() {
 }
 
 #[test]
-fn repro_m1_cached_projection_revision_ids_leak_into_save() {
+fn repro_m1_cached_projection_revision_ids_do_not_leak_into_save() {
     let plain = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
     let tracked = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#;
     let plain = suggested_insertion(plain);
@@ -297,7 +296,7 @@ fn repro_m1_cached_projection_revision_ids_leak_into_save() {
 
     let tracked = suggested_insertion(tracked);
     tracked.project_document(&mapped_insertion(11.0)).unwrap();
-    assert_source_insertion_refusal(&tracked);
+    assert_distinct_insertions(&tracked, 11, 12);
 }
 
 const READ1_BODY: &str = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
@@ -436,12 +435,11 @@ fn suggested_insertion_saves_with_unresolvable_footnotes_target() {
 }
 
 #[test]
-fn read1_n6_cached_saves_refuse_source_rewrites_and_json_keeps_numeric_ids() {
+fn read1_n6_cached_saves_preserve_source_ids_and_json_keeps_numeric_ids() {
     let doc = suggested_insertion(
         r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#,
     );
-    assert_source_insertion_refusal(&doc);
-    assert_source_insertion_refusal(&doc);
+    assert_distinct_insertions(&doc, 11, 12);
 
     let json: serde_json::Value =
         serde_json::from_str(&doc.project_document_json("{}").unwrap()).unwrap();
@@ -460,11 +458,11 @@ fn read1_n6_cached_saves_refuse_source_rewrites_and_json_keeps_numeric_ids() {
 }
 
 #[test]
-fn repro_m6_refuses_edit_when_source_revision_id_matches_placeholder() {
+fn repro_m6_keeps_source_revision_id_matching_placeholder() {
     let doc = suggested_insertion(&format!(
         r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#
     ));
-    assert_source_insertion_refusal(&doc);
+    assert_distinct_insertions(&doc, REVISION_41_1_PLACEHOLDER, 1);
 }
 
 #[test]
@@ -565,23 +563,34 @@ fn projects_live_language_on_runs_of_new_paragraphs() {
 }
 
 #[test]
-fn defers_boundary_only_breaks_and_note_number_marks() {
+fn projects_boundary_only_breaks_and_note_number_marks() {
     let doc = seeded(concat!(
         r#"<w:p><w:r><w:br w:type="page"/><w:t>Leading</w:t></w:r></w:p>"#,
         r#"<w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Note</w:t></w:r></w:p>"#,
     ));
     let output = doc.project_document(&ProjectionInput::default()).unwrap();
-    for (kind, paragraph) in [("pageBreak", 0), ("noteMarks", 1)] {
-        assert!(
-            output.deferred.iter().any(|entry| {
-                entry.family == ProjectionFamily::Fields
-                    && entry.kind == kind
-                    && entry.story_id == "body"
-                    && entry.paragraph == Some(paragraph)
-            }),
-            "missing {kind} deferral"
-        );
-    }
+    let blocks = body(&output);
+    let contents: Vec<_> = blocks
+        .iter()
+        .flat_map(|block| &paragraph(block).content)
+        .flat_map(|item| &run(item).content)
+        .collect();
+    assert!(
+        matches!(contents.first(), Some(RunContent::Break {break_type: Some(kind),..}) if kind == "page"),
+        "{contents:?}"
+    );
+    assert!(
+        contents
+            .iter()
+            .any(|item| matches!(item, RunContent::FootnoteRefMark)),
+        "{contents:?}"
+    );
+    assert!(
+        !output
+            .deferred
+            .iter()
+            .any(|entry| matches!(entry.kind.as_str(), "pageBreak" | "noteMarks"))
+    );
 }
 
 #[test]
@@ -707,17 +716,10 @@ fn reprojects_after_an_edit_even_when_no_roots_are_requested() {
 }
 
 #[test]
-fn defers_tab_in_its_paragraph_and_carries_the_source_tab() {
+fn projects_the_source_tab_in_its_paragraph() {
     let doc = seeded(r#"<w:p><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>"#);
     let output = doc.project_document(&ProjectionInput::default()).unwrap();
-    let tab = output
-        .deferred
-        .iter()
-        .find(|deferred| deferred.kind == "tab")
-        .unwrap();
-    assert_eq!(tab.family, ProjectionFamily::Fields);
-    assert_eq!(tab.story_id, "body");
-    assert_eq!(tab.paragraph, Some(0));
+    assert!(!output.deferred.iter().any(|item| item.kind == "tab"));
     let content = &paragraph(&body(&output)[0]).content;
     assert!(
         content
@@ -728,7 +730,7 @@ fn defers_tab_in_its_paragraph_and_carries_the_source_tab() {
 }
 
 #[test]
-fn carries_a_deferred_table_without_projecting_its_paragraph_keys() {
+fn projects_a_table_without_mixing_its_paragraph_keys_into_the_body() {
     let doc = seeded(concat!(
         r#"<w:p w14:paraId="00000011"><w:r><w:t>First</w:t></w:r></w:p>"#,
         r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
@@ -742,12 +744,12 @@ fn carries_a_deferred_table_without_projecting_its_paragraph_keys() {
     assert_eq!(text(paragraph(&table.rows[0].cells[0].content[0])), "Cell");
     assert_eq!(text(paragraph(last)), "Last");
     assert_eq!(output.paragraph_session_keys, ["00000011", "00000012"]);
-    assert!(output.deferred.iter().any(|deferral| {
-        deferral.family == ProjectionFamily::Tables
-            && deferral.kind == "table"
-            && deferral.story_id == "body"
-            && deferral.paragraph == Some(1)
-    }));
+    assert!(
+        !output
+            .deferred
+            .iter()
+            .any(|entry| entry.family == ProjectionFamily::Tables)
+    );
 }
 
 const TABLE_LEVELS: usize = 5;
@@ -825,17 +827,15 @@ fn projects_five_nested_tables() {
 }
 
 #[test]
-fn reports_each_deferred_session_table_without_recursing_through_the_tables() {
+fn projects_each_inserted_table_and_its_innermost_text() {
     for levels in [1, TABLE_LEVELS] {
         let doc = seeded("<w:p/>");
         let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z");
         let mut story = "body".to_owned();
-        let mut owners = Vec::new();
         for _ in 0..levels {
             let receipt = doc
                 .insert_table(&ctx, Position::new(&story, 0), 1, 1)
                 .unwrap();
-            owners.push(story);
             story = receipt.created_story_ids.into_iter().next().unwrap();
         }
         doc.insert_text(
@@ -845,23 +845,24 @@ fn reports_each_deferred_session_table_without_recursing_through_the_tables() {
             FormatPolicy::Inherit,
         )
         .unwrap();
+        let input = ProjectionInput::default();
+        let document = doc.project_document(&input).unwrap();
+        let story = doc.project_story("body", &input).unwrap();
+        assert_nested_table_marker(body(&document), levels);
+        assert_nested_table_marker(&story.blocks, levels);
         for json in [
             doc.project_document_json("{}").unwrap(),
             doc.project_story_json("body", "{}").unwrap(),
         ] {
             let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
-            let tables: Vec<_> = wire["deferred"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|entry| entry["family"] == "tables")
-                .map(|entry| {
-                    assert_eq!(entry["kind"], "table");
-                    assert_eq!(entry["paragraph"], 0);
-                    entry["storyId"].as_str().unwrap()
-                })
-                .collect();
-            assert!(tables.iter().copied().eq(owners.iter().map(String::as_str)));
+            assert!(
+                !wire["deferred"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["family"] == "tables")
+            );
+            assert!(json.contains(DEEP_MARKER));
         }
     }
 }
