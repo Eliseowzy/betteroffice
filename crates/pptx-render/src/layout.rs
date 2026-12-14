@@ -5342,17 +5342,16 @@ fn resolve_content(
         let paragraph_start = story_offset;
         for run in &paragraph.runs {
             for (text, direct_east_asian) in east_asian_pieces(run) {
-                let style =
-                    substitutions.with_metrics_only(text.is_empty(), |substitutions| {
-                        resolve_style(
-                            renderer,
-                            theme,
-                            &run.style,
-                            direct_east_asian,
-                            properties.default_run.as_ref(),
-                            substitutions,
-                        )
-                    })?;
+                let style = substitutions.with_metrics_only(text.is_empty(), |substitutions| {
+                    resolve_style(
+                        renderer,
+                        theme,
+                        &run.style,
+                        direct_east_asian,
+                        properties.default_run.as_ref(),
+                        substitutions,
+                    )
+                })?;
                 let start = story_offset;
                 story_offset = story_offset.saturating_add(utf16_len(text));
                 let requested =

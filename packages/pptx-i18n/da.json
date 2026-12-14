@@ -61,6 +61,8 @@
     "textBoxTool": "Tekstboks",
     "shapeTool": "Figur",
     "fontFamily": "Skrifttype",
+    "themeFontHeadings": "{family} (Overskrifter)",
+    "themeFontBody": "{family} (Brødtekst)",
     "mixed": "Blandet",
     "decreaseFontSize": "Formindsk skriftstørrelse",
     "increaseFontSize": "Forøg skriftstørrelse",

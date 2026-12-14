@@ -111,48 +111,21 @@ export interface PptxCommandEnvironment {
   translate: TFunction;
 }
 
-const REASON_KEYS: Record<PptxCommandFailureCode, TranslationKey> = {
-  'clipboard-unavailable': 'commands.reasons.clipboardUnavailable',
-  'table-required': 'commands.reasons.tableRequired',
-  'last-slide': 'commands.reasons.lastSlide',
-  'editor-unavailable': 'commands.reasons.editorUnavailable',
-  'document-loading': 'commands.reasons.documentLoading',
-  'no-document': 'commands.reasons.noDocument',
-  'read-only': 'commands.reasons.readOnly',
-  'nothing-to-undo': 'commands.reasons.nothingToUndo',
-  'nothing-to-redo': 'commands.reasons.nothingToRedo',
-  'text-selection-required': 'commands.reasons.textSelectionRequired',
-  'shape-required': 'commands.reasons.shapeRequired',
-  'slide-required': 'commands.reasons.slideRequired',
-  'unsupported-selection': 'commands.reasons.unsupportedSelection',
-  'invalid-layout': 'commands.reasons.invalidLayout',
-  'invalid-adjustment': 'commands.reasons.invalidAdjustment',
-  'z-order-boundary': 'commands.reasons.zOrderBoundary',
-  'review-active': 'commands.reasons.reviewActive',
-  'preview-pending': 'commands.reasons.previewPending',
-  'preview-failed': 'commands.reasons.previewFailed',
-  'proposal-stale': 'commands.reasons.proposalStale',
-  'proposal-not-found': 'commands.reasons.proposalNotFound',
-  'proposals-unavailable': 'commands.reasons.proposalsUnavailable',
-  'host-disabled': 'commands.reasons.hostDisabled',
-  'unsupported-command': 'commands.reasons.unsupportedCommand',
-  'invalid-arguments': 'commands.reasons.invalidArguments',
-  'permission-denied': 'commands.reasons.permissionDenied',
-  'unsupported-policy': 'commands.reasons.unsupportedPolicy',
-  'plugin-unavailable': 'commands.reasons.pluginUnavailable',
-  aborted: 'commands.reasons.aborted',
-  'input-failed': 'commands.reasons.inputFailed',
-  'document-replaced': 'commands.reasons.documentReplaced',
-  'target-changed': 'commands.reasons.targetChanged',
-  'gesture-active': 'commands.reasons.gestureActive',
-  'command-failed': 'commands.reasons.commandFailed',
-};
+// Failure codes and locale keys have the same words in kebab-case and camelCase.
+// Check the complete derived key union against TranslationKey at the call site.
+type Camel<S extends string> = S extends `${infer Head}-${infer Tail}`
+  ? `${Head}${Capitalize<Camel<Tail>>}` : S;
+type ReasonKey = `commands.reasons.${Camel<PptxCommandFailureCode>}`;
+
+function reasonKey(code: PptxCommandFailureCode): ReasonKey {
+  return `commands.reasons.${code.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())}` as ReasonKey;
+}
 
 /** A localized reason; without an editor the message is English. */
 export function commandReason<Code extends PptxCommandFailureCode>(
   code: Code,
   env: Pick<PptxCommandEnvironment, 'translate'> | null,
-  key: TranslationKey = REASON_KEYS[code]
+  key: TranslationKey = reasonKey(code)
 ): CommandReason<Code> {
   return {
     code,

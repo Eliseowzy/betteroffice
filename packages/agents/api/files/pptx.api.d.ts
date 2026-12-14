@@ -240,6 +240,8 @@ export declare class PptxAgentPresentation extends PrototypeDocument<SlideTextCh
                             baselinePct?: number | null;
                             kernPt?: number | null;
                             caps?: "none" | "small" | "all" | null;
+                            fontTheme?: import("@betteroffice/pptx").PptxThemeFontSlot | null;
+                            eastAsianFontTheme?: import("@betteroffice/pptx").PptxThemeFontSlot | null;
                         };
                     }[];
                     runCount: number;

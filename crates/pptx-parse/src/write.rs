@@ -3045,12 +3045,12 @@ fn rebuild_paragraphs(
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        let source = if let Some(first) = paragraph.source_paragraphs.first() {
-            first
-                .as_ref()
-                .map(|xml| parse_xml(xml.as_bytes(), "paragraph", &mut budget))
-                .transpose()?
-        } else if let Some(xml) = &paragraph.preserved_xml {
+        let source = if let Some(xml) = paragraph
+            .source_paragraphs
+            .first()
+            .and_then(Option::as_ref)
+            .or(paragraph.preserved_xml.as_ref())
+        {
             Some(parse_xml(xml.as_bytes(), "paragraph", &mut budget)?)
         } else {
             paragraph

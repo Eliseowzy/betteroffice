@@ -841,7 +841,9 @@ fn paragraph_writes(
     let mut writes = Vec::with_capacity(story.paragraphs.len());
     for (paragraph_index, paragraph) in story.paragraphs.iter().enumerate() {
         let source_index = paragraph
-            .id
+            .source_paragraphs
+            .first()
+            .map_or(&paragraph.id, |source| &source.id)
             .strip_prefix(&prefix)
             .and_then(|index| index.parse::<usize>().ok())
             .filter(|_| paragraph.preserved_xml.is_none());
