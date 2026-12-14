@@ -14,6 +14,7 @@ import {
   DEFAULT_FONT_FAMILIES,
   DEFAULT_FONT_SIZES,
   isCellCommand,
+  isStructureCommand,
   type XlsxCommandEnvironment,
   type XlsxSelectionEnvironment,
 } from './evaluate';
@@ -32,6 +33,7 @@ import type {
   XlsxCommandResult,
 } from './types';
 
+import type { XlsxStructureHost, XlsxStructureOperation } from './structureHost';
 import type { WorkerXlsxEditorBridge } from './useWorkerXlsxCommands';
 
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
@@ -49,6 +51,7 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
   session(): (PeerlessWorkerCommandSession & Pick<
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
+  structureHost?: XlsxStructureHost;
   deliverPng?(bytes: Uint8Array): void;
   /** The faces the editor paints these fonts with, forwarded to a PNG export. */
   exportFonts?(fonts: XlsxPngFont[]): Promise<XlsxFontFace[] | undefined>;
@@ -126,6 +129,9 @@ export function createPeerlessWorkerXlsxCommandBinding(
   let formatThroughSeq = 0;
   let offAck = () => {};
   let offInput = () => {};
+  let watchedHost: XlsxStructureHost | undefined;
+  let hostEpoch: string | undefined;
+  let offHost = () => {};
   let admission: { env: XlsxCommandEnvironment; selection?: WorkbookCommandSelection;
     frame?: WorkbookCommandFrameRequest; selectionRevision?: number } | null = null;
 
@@ -161,6 +167,16 @@ export function createPeerlessWorkerXlsxCommandBinding(
     const session = bridge().session();
     const coordinator = bridge().coordinator;
     const key = sessionKey();
+    const host = bridge().structureHost;
+    if (session !== watched || key !== identity) hostEpoch = undefined;
+    if (session) hostEpoch ??= host?.epoch;
+    if (watchedHost !== host) {
+      offHost();
+      watchedHost = host;
+      offHost = host?.subscribe(() => {
+        if (bridge().structureHost === host) for (const listener of listeners) listener();
+      }) ?? (() => {});
+    }
     if (session === watched && coordinator === watchedInput && identity === key) return;
     offAck(); offInput();
     watched = session;
@@ -211,6 +227,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
       status: current.status(), readOnly: current.readOnly() || current.coordinator.readOnly || state.readOnly === true,
       allowHostProposals: current.allowHostProposals?.(),
       collaborative: current.collaborative(),
+      structureCapabilities: hostEpoch && current.structureHost?.epoch === hostEpoch
+        ? current.structureHost.capabilities() : undefined,
       selection: view.chartSelected ? 'chart' : range ? {
         sheet, ...range, merged: state.mergedRanges ?? [],
         formatting: state.formattingAvailable === false ? null : state.formatting ?? null,
@@ -342,6 +360,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
         range: { kind: 'rowCol', start: { row: 0, col: 0 }, end: { row: 0, col: 0 } } } : undefined;
       let settle: (() => void) | null = null;
       let input: PeerlessWorkerCommandInput;
+      let structure: XlsxStructureOperation | undefined;
       switch (id) {
         case 'insertRows': case 'deleteRows': case 'insertColumns': case 'deleteColumns': {
           if (!cells || !target) return fail('cell-selection-required');
@@ -350,13 +369,15 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const count = rows ? cells.bottom - cells.top + 1 : cells.right - cells.left + 1;
           const at = rows ? (after ? cells.bottom + 1 : cells.top) : (after ? cells.right + 1 : cells.left);
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
-          input = { kind: 'applyOps', payload: { args: [[{ type, sheet: cells.sheet, at, count, target }]], selection } };
+          structure = { type, sheet: cells.sheet, at, count };
+          input = { kind: 'applyOps', payload: { args: [[{ ...structure, target }]], selection } };
           break;
         }
         case 'insertSheet': {
           if (!workbook || !menu) return fail('unsupported-command');
           const name = nextSheetName(env.translate('editor.sheetNamePrefix'), workbook.sheets);
-          input = { kind: 'applyOps', payload: { args: [[{ type: 'addSheet', index: workbook.active, name }]] } };
+          structure = { type: 'addSheet', index: workbook.active, name };
+          input = { kind: 'applyOps', payload: { args: [[structure]] } };
           settle = () => menu.activate(name);
           break;
         }
@@ -364,7 +385,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
           const next = workbook.visibleNeighbors?.right ?? workbook.visibleNeighbors?.left;
           if (next === undefined) return fail('last-sheet');
-          input = { kind: 'applyOps', payload: { args: [[{ type: 'removeSheet', index: workbook.active, target: sheetTarget }]] } };
+          structure = { type: 'removeSheet', index: workbook.active };
+          input = { kind: 'applyOps', payload: { args: [[{ ...structure, target: sheetTarget }]] } };
           settle = () => menu.activate(workbook.sheets[next]);
           break;
         }
@@ -372,14 +394,16 @@ export function createPeerlessWorkerXlsxCommandBinding(
           if (!workbook || !sheetTarget) return fail('unsupported-command');
           const name = (args as XlsxCommandArgs['renameSheet'])!.name;
           if (name === workbook.sheets[workbook.active]) return done(false);
-          input = { kind: 'applyOps', payload: { args: [[{ type: 'renameSheet', sheet: workbook.active, name, target: sheetTarget }]] } };
+          structure = { type: 'renameSheet', sheet: workbook.active, name };
+          input = { kind: 'applyOps', payload: { args: [[{ ...structure, target: sheetTarget }]] } };
           break;
         }
         case 'moveSheet': {
           if (!workbook || !menu || !sheetTarget) return fail('unsupported-command');
           const to = workbook.visibleNeighbors?.[argsRecord.direction === 'left' ? 'left' : 'right'];
           if (to === undefined) return fail('sheet-at-edge');
-          input = { kind: 'applyOps', payload: { args: [[{ type: 'moveSheet', from: workbook.active, to, target: sheetTarget }]] } };
+          structure = { type: 'moveSheet', from: workbook.active, to };
+          input = { kind: 'applyOps', payload: { args: [[{ ...structure, target: sheetTarget }]] } };
           const moved = workbook.sheets[workbook.active];
           settle = () => menu.activate(moved);
           break;
@@ -421,6 +445,18 @@ export function createPeerlessWorkerXlsxCommandBinding(
         } }; break;
         case 'proposalReject': input = { kind: 'rejectProposal', payload: { args: [argsRecord.proposalId] } }; break;
         default: return fail('unsupported-command');
+      }
+      if (structure && env.collaborative && isStructureCommand(id)) {
+        const host = current.structureHost;
+        if (!host || host.epoch !== hostEpoch || host.capabilities()[id]?.mode !== 'host') return fail('collaboration-unsupported');
+        const key = 'at' in structure ? target?.sheetId : activeId;
+        if (!key) return fail('target-changed');
+        const result = await host.execute({
+          epoch: host.epoch, version: session.confirmedBasis.version, sheetId: key, operation: structure,
+        });
+        if (bridge().generation() !== generation || bridge().session() !== session ||
+          bridge().structureHost !== host) return fail('document-replaced');
+        return result;
       }
       const ticket = current.coordinator.command(input, { frame: admitted?.frame,
         selectionRevision: admitted?.selectionRevision });
@@ -473,14 +509,25 @@ export function createPeerlessWorkerXlsxCommandBinding(
     environment, ordered: (id) => !IMMEDIATE.has(id), perform,
     admit(operation, id) {
       const env = environment(false);
+      const host = id && isStructureCommand(id) && env.collaborative ? bridge().structureHost : undefined;
+      const epoch = host?.epoch;
+      const sheets = host && JSON.stringify(bridge().session()?.editState.sheets);
       const captured = { env, selection: selectionOf(), frame: structuredClone(bridge().frame()),
         selectionRevision: bridge().selectionRevision() };
       return bridge().coordinator.runAfterPendingInput(() => {
+        if (host) {
+          const current = bridge();
+          if (current.structureHost !== host || host.epoch !== epoch) throw new XlsxCommandAdmissionError('document-replaced');
+          if (JSON.stringify(current.session()?.editState.sheets) !== sheets) throw new XlsxCommandAdmissionError('target-changed');
+          const live = environment(false);
+          captured.env = { ...env, status: live.status, structureCapabilities: live.structureCapabilities,
+            hostDisabled: live.hostDisabled ?? env.hostDisabled, readOnly: env.readOnly || live.readOnly };
+        }
         const previous = admission;
         admission = captured;
-        try { return operation(env.readOnly); }
+        try { return operation(captured.env.readOnly); }
         finally { admission = previous; }
-      }, id === 'exportPng');
+      }, id === 'exportPng' || !!host);
     },
     capture(id) {
       if (bridge().status() === 'empty') return null;
@@ -498,7 +545,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
       return () => { listeners.delete(listener); };
     },
     refreshSubscription,
-    dispose() { offAck(); offInput(); listeners.clear(); watched = null; watchedInput = null; identity = ''; },
+    dispose() { offAck(); offInput(); offHost(); watchedHost = undefined; listeners.clear(); watched = null; watchedInput = null; identity = ''; },
   };
 }
 

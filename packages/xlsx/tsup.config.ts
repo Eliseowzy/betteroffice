@@ -7,6 +7,7 @@ export default defineConfig((options) => ({
   entry: {
     index: 'src/index.ts',
     'wasm-preflight': 'src/wasm/preflight.ts',
+    structure: 'src/structure.ts',
     headless: 'src/headless.ts',
     worker: 'src/worker.ts',
     collaboration: 'src/collaboration/index.ts',

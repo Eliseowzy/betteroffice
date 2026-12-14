@@ -1783,6 +1783,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   usePeerlessWorkerXlsxCommands(commands, {
     requestSave,
     session: () => run?.session ?? null, coordinator,
+    structureHost: props.collaboration?.structureHost,
     status: () => run?.ready ? 'ready' : run && !run.failure || loading ? 'loading' : 'empty',
     readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,

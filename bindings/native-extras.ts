@@ -56,7 +56,7 @@ export const docxWasmOnly = {
 } satisfies Record<string, Extra>;
 
 const WASM_CLASSES = {
-  xlsx: { wrapped: ['XlsxDocument'], all: ['XlsxDocument', 'XlsxSnapshotBuilder'] },
+  xlsx: { wrapped: ['XlsxDocument'], all: ['XlsxDocument', 'XlsxSnapshotBuilder', 'XlsxStructureReplica'] },
   pptx: { wrapped: ['PptxDocument'], all: ['PptxDocument', 'PptxRenderer', 'MetafileConverter'] },
   docx: { wrapped: ['RetainedLayoutMeta', 'RunInheritance'], all: ['EditSession', 'RetainedLayoutMeta', 'RunInheritance'] },
 } as const;

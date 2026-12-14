@@ -14,6 +14,7 @@ export default defineConfig({
   entry: {
     index: `${source}/src/index.ts`,
     'wasm-preflight': `${source}/src/wasm/preflight.ts`,
+    structure: `${source}/src/structure.ts`,
     headless: `${source}/src/headless.ts`,
     worker: `${source}/src/worker.ts`,
     collaboration: `${source}/src/collaboration/index.ts`,

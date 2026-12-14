@@ -3,20 +3,21 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
-import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
+import { drainForRestructure, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
 import type { CommandStatus, OpenWorkbookSessionOptions, WorkbookCommand } from '@betteroffice/xlsx/worker';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session';
 import { capturedWorkbookCommand, createTestWorkbookSession, numbersWorkbook } from '../../../xlsx/src/session/testHelpers';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { MOUNTED } from '../__fixtures__/mounted';
 import { isMacPlatform } from '../commands/descriptors';
+import type { XlsxStructureHost, XlsxStructureRequest } from '../commands/structureHost';
 import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
 import { XlsxWorkerEditor } from './XlsxWorkerEditor';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
 
 const restore: (() => void)[] = [];
 let frames: Map<number, FrameRequestCallback>;
@@ -95,7 +96,7 @@ function selectColumn(view: ReturnType<typeof render>, col: number, shiftKey = f
 }
 
 async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Array,
-  options?: OpenWorkbookSessionOptions, proposalsAvailable = false) {
+  options?: OpenWorkbookSessionOptions, proposalsAvailable = false, structureHost?: XlsxStructureHost) {
   bytes ??= await numbersWorkbook(1);
   const calls = new Map<number, WorkbookCommand>();
   const statuses = new Map<number, CommandStatus>();
@@ -124,6 +125,7 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
   restore.push(() => open.mockRestore(), () => proposals.mockRestore());
   let api: XlsxAsyncEditorApi | undefined;
   const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} showSheetHeaders
+    collaboration={structureHost && { structureHost }}
     onReady={(ready) => { api = ready; }} />);
   await waitFor(async () => {
     await paintFrames();
@@ -172,6 +174,51 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
     },
   };
 }
+
+test('the collaborative editor dispatches the selected row to its host and releases the subscription', async () => {
+  const requests: XlsxStructureRequest[] = [];
+  let subscriptions = 0;
+  const run = await mount('B2', undefined, { collaborative: true, clientId: 701 }, false, {
+    epoch: 'room1',
+    capabilities: () => ({ insertRows: { mode: 'host', requiresOnline: true } }),
+    subscribe() { subscriptions++; return () => { subscriptions--; }; },
+    async execute(request) {
+      const replica = run.api.collaboration!;
+      const guard = await drainForRestructure(replica, request.epoch, await replica.encodeStateVector(),
+        async (epoch, update) => {
+          expect(epoch).toBe('room1');
+          expect(update.byteLength).toBeGreaterThan(0);
+        });
+      try {
+        guard.assertReady();
+        requests.push(request);
+        return { ok: true, status: 'executed' };
+      } finally {
+        guard.dispose();
+      }
+    },
+  });
+  expect(subscriptions).toBe(1);
+  expect(run.api.commands.getState('deleteRows').enabled).toBe(false);
+  const version = run.session.confirmedBasis.version;
+  await act(async () => {
+    expect(await run.api.commands.execute('insertRows', { position: 'above' })).toEqual({ ok: true, status: 'executed' });
+  });
+  expect(requests).toEqual([{
+    epoch: 'room1', version, sheetId: run.session.selection!.sheetId,
+    operation: { type: 'insertRows', sheet: 0, at: 1, count: 1 },
+  }]);
+  const row = run.view.getByTestId('xlsx-row-headers').querySelector('[data-row="2"]')!;
+  fireEvent.contextMenu(row, { button: 2, clientX: 8, clientY: 64 });
+  const menu = await waitFor(() => run.view.getByTestId('xlsx-row-header-menu'), MOUNTED);
+  fireEvent.click(within(menu).getByRole('menuitem', { name: /Insert rows below/ }));
+  await waitFor(() => expect(requests[1]?.operation).toEqual({
+    type: 'insertRows', sheet: 0, at: 3, count: 1,
+  }), MOUNTED);
+  expect(run.session.confirmedBasis.version).toBe(version);
+  run.view.unmount();
+  expect(subscriptions).toBe(0);
+}, 15_000);
 
 type MountedEditor = Awaited<ReturnType<typeof mount>>;
 

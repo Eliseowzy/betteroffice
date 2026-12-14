@@ -440,7 +440,37 @@ const differingRanges = (left: Uint8Array, right: Uint8Array) => {
   return ranges;
 };
 
+function withStructure<R>(engine: XlsxEngine, read: (peer: wasmXlsx.XlsxStructureReplica) => R): R {
+  const peer = new engine.XlsxStructureReplica(fixture, '9007199254740993', 45000.75);
+  try {
+    peer.edit(0, JSON.stringify({ Input: { at: { row: 3, col: 1 }, input: 'Offline' } }));
+    return read(peer);
+  } finally {
+    peer.free();
+  }
+}
+
 const rows: Row<Xlsx>[] = [
+  { method: 'XlsxStructureReplica.edit', call: ({ engine }) => withStructure(engine, p => p.edit(0, JSON.stringify({ Insert: { axis: 'Row', at: 2, count: 1 } }))) },
+  { method: 'XlsxStructureReplica.stateVector', call: ({ engine }) => withStructure(engine, p => p.stateVector()) },
+  { method: 'XlsxStructureReplica.updateSince', call: ({ engine }) => withStructure(engine, p => p.updateSince(new Uint8Array())) },
+  { method: 'XlsxStructureReplica.conflictsJson', call: ({ engine }) => withStructure(engine, p => p.conflictsJson()) },
+  { method: 'XlsxStructureReplica.save', call: ({ engine }) => withStructure(engine, p => new ZipReturn(p.save())) },
+  {
+    method: 'XlsxStructureReplica.receive',
+    call: ({ engine }) => withStructure(engine, p => {
+      const remote = new (otherEngine(engine).XlsxStructureReplica)(fixture, '31', 45000.75);
+      try {
+        remote.edit(0, JSON.stringify({ Insert: { axis: 'Row', at: 2, count: 2 } }));
+        const delta = remote.updateSince(p.stateVector());
+        p.receive(delta);
+        p.receive(delta);
+        return new ZipReturn(p.save());
+      } finally {
+        remote.free();
+      }
+    }),
+  },
   { method: 'XlsxDocument.open', call: ({ engine }) => scoped(engine.XlsxDocument.open(fixture), (d) => [d.sheetInfoJson(), d.saveWarningsJson()]) },
   {
     method: 'XlsxDocument.openWithCalculationJson',
@@ -892,6 +922,7 @@ const exclusions: Exclusion[] = [
   { method: 'allocationFailure', reason: 'heap accounting of the calling thread; the native and wasm allocators differ by design' },
   { method: 'install_panic_hook', reason: 'process-wide panic logging with no document result' },
   { method: 'XlsxDocument.free', reason: 'releases the object; the harness frees every document itself' },
+  { method: 'XlsxStructureReplica.free', reason: 'releases the object; nothing to compare' },
   { method: 'XlsxSnapshotBuilder.free', reason: 'releases the object; nothing to compare' },
   { method: 'XlsxDocument.editCellProfiledJson', reason: TIMINGS },
   { method: 'XlsxDocument.applyOpsProfiledJson', reason: TIMINGS },

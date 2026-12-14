@@ -113,6 +113,17 @@ export declare class XlsxSnapshotBuilder {
   free(): void
 }
 
+export declare class XlsxStructureReplica {
+  constructor(source: Uint8Array, actor: string, nowSerial?: number | undefined | null)
+  edit(sheet: number, json: string): number
+  stateVector(): Uint8Array
+  updateSince(vector: Uint8Array): Uint8Array
+  receive(bytes: Uint8Array): void
+  conflictsJson(): string
+  save(): Uint8Array
+  free(): void
+}
+
 export declare function allocationFailure(): number
 
 /** Internal, called by the package loader. */

@@ -226,6 +226,9 @@ jobs:
       - name: Build
         run: bun run build:packages
 
+      - name: Exchange XLSX edits between Rust and Wasm
+        run: cargo test -p betteroffice-xlsx --no-default-features --test coordinated_wasm -- --ignored
+
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt

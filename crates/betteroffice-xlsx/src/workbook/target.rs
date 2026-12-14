@@ -477,6 +477,8 @@ impl Workbook {
                     facts.as_ref(),
                     self.preserved.created.get(index).copied().unwrap_or(false),
                 ),
+                frozen: freeze_pane_counts(sheet.freeze_pane),
+                auto_filter: sheet_auto_filter(sheet),
                 sheet_id: keys[index].clone(),
                 name: sheet.name.clone(),
                 visibility: crate::structured::sheet_visibility(

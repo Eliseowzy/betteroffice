@@ -10,6 +10,7 @@ import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
+import type { XlsxStructureHost, XlsxStructureRequest } from './structureHost';
 import type { InputDraft } from './inputCoordinator';
 import { PLAIN_FORMATTING } from './testing';
 import type { XlsxEditorView } from './useXlsxCommands';
@@ -203,6 +204,85 @@ describe('peerless worker XLSX commands', () => {
     { index: 4, id: 'sheet:4', name: 'Last' },
     { index: 5, id: 'hidden:5', name: 'Hidden end', hidden: true },
   ];
+
+  test('coordinated commands route the captured sheet and area to the host only', async () => {
+    const { store, bridge, state, view, push, sent } = peerlessCommands();
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    view.sheet = 1;
+    push({ throughSeq: 0, version: 'local0', statuses: [], editState: { sheets } });
+    const enabled = { mode: 'host', requiresOnline: true } as const;
+    const execute = mock(async (_request: XlsxStructureRequest) => ({ ok: true, status: 'executed' } as const));
+    bridge.structureHost = {
+      epoch: 'room1', execute, subscribe: () => () => {},
+      capabilities: () => ({
+        insertRows: enabled, deleteRows: enabled, insertColumns: enabled, deleteColumns: enabled,
+        insertSheet: enabled, deleteSheet: enabled, renameSheet: enabled, moveSheet: enabled,
+      }),
+    };
+    for (const [id, args, operation] of [
+      ['insertRows', { position: 'below' }, { type: 'insertRows', sheet: 1, at: 3, count: 3 }],
+      ['deleteRows', null, { type: 'deleteRows', sheet: 1, at: 0, count: 3 }],
+      ['insertColumns', { position: 'right' }, { type: 'insertCols', sheet: 1, at: 2, count: 2 }],
+      ['deleteColumns', null, { type: 'deleteCols', sheet: 1, at: 0, count: 2 }],
+      ['insertSheet', null, { type: 'addSheet', index: 1, name: 'editor.sheetNamePrefix7' }],
+      ['deleteSheet', null, { type: 'removeSheet', index: 1 }],
+      ['renameSheet', { name: 'New' }, { type: 'renameSheet', sheet: 1, name: 'New' }],
+      ['moveSheet', { direction: 'right' }, { type: 'moveSheet', from: 1, to: 4 }],
+    ] as const) {
+      expect(await store.execute(id, args)).toEqual({ ok: true, status: 'executed' });
+      expect(execute).toHaveBeenLastCalledWith({ epoch: 'room1', version: 'local0', sheetId: 'sheet:1', operation });
+    }
+    expect(sent).toHaveLength(0);
+    expect(execute).toHaveBeenCalledTimes(8);
+  });
+
+  test('host capabilities refresh on subscription and cannot bypass read-only or a replaced room', async () => {
+    const { store, controller, binding, bridge, state, sent, ack } = peerlessCommands();
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    let notify = () => {};
+    const detach = mock(() => {});
+    let online = false;
+    const execute = mock(async () => ({ ok: false, failure: { code: 'host-refused', message: 'denied' } } as const));
+    const host: XlsxStructureHost = {
+      epoch: 'e1', execute,
+      capabilities: () => ({ deleteRows: { mode: online ? 'host' : 'readonly', requiresOnline: true, reason: 'offline' } }),
+      subscribe(listener) { notify = listener; return detach; },
+    };
+    bridge.structureHost = host;
+    binding.subscribe(() => controller.refresh());
+    expect(store.getState('deleteRows').disabledReason?.message).toBe('offline');
+    online = true;
+    notify();
+    expect(store.getState('deleteRows').enabled).toBe(true);
+    expect(store.getState('deleteColumns').enabled).toBe(false);
+    state.readOnly = true;
+    expect(await store.execute('deleteRows', null)).toMatchObject({ ok: false, failure: { code: 'read-only' } });
+    state.readOnly = false;
+    const posted = deferred<void>();
+    const off = bridge.coordinator.subscribe((event) => {
+      if (event.type === 'dispatched') posted.resolve();
+    });
+    const write = store.execute('bold', null);
+    const queued = store.execute('deleteRows', null);
+    await posted.promise;
+    off();
+    expect(sent).toHaveLength(1);
+    expect(execute).not.toHaveBeenCalled();
+    bridge.structureHost = { ...host, epoch: 'e2' };
+    ack(1);
+    await write;
+    expect(await queued).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
+    expect(execute).not.toHaveBeenCalled();
+    expect(store.getState('deleteRows').enabled).toBe(false);
+    state.generation++;
+    expect(await store.execute('deleteRows', null)).toMatchObject({ ok: false, failure: { code: 'host-refused' } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    binding.dispose();
+    expect(detach).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveLength(1);
+  });
 
   test('moves to the next visible sheet and disables moves past visible edges', async () => {
     for (const [from, to, direction, edge] of [[1, 4, 'right', 'left'], [4, 1, 'left', 'right']] as const) {

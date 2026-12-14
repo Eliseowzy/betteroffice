@@ -3,6 +3,10 @@
  * glue only; all compute lives in `@betteroffice/xlsx`.
  */
 
+export type {
+  XlsxStructureCapabilities, XlsxStructureCommand, XlsxStructureHost,
+  XlsxStructureOperation, XlsxStructureRequest,
+} from './commands/structureHost';
 export { XlsxEditor, XlsxSaveRefusedError } from './XlsxEditor';
 export type {
   XlsxEditorProps,

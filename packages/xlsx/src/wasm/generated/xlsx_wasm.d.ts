@@ -210,6 +210,21 @@ export class XlsxSnapshotBuilder {
 }
 
 /**
+ * Offline journal for a fixed sheet set, separate from the live cell room.
+ */
+export class XlsxStructureReplica {
+    free(): void;
+    [Symbol.dispose](): void;
+    conflictsJson(): string;
+    edit(sheet: number, json: string): number;
+    constructor(source: Uint8Array, actor: string, now_serial?: number | null);
+    receive(bytes: Uint8Array): void;
+    save(): Uint8Array;
+    stateVector(): Uint8Array;
+    updateSince(vector: Uint8Array): Uint8Array;
+}
+
+/**
  * bytes of the last allocation the engine could not get, or 0.
  */
 export function allocationFailure(): number;
@@ -245,6 +260,7 @@ export interface InitOutput {
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbg_xlsxdocument_free: (a: number, b: number) => void;
     readonly __wbg_xlsxsnapshotbuilder_free: (a: number, b: number) => void;
+    readonly __wbg_xlsxstructurereplica_free: (a: number, b: number) => void;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
@@ -342,6 +358,13 @@ export interface InitOutput {
     readonly xlsxsnapshotbuilder_finish: (a: number) => [number, number, number];
     readonly xlsxsnapshotbuilder_new: () => number;
     readonly xlsxsnapshotbuilder_push: (a: number, b: number, c: number) => [number, number];
+    readonly xlsxstructurereplica_conflictsJson: (a: number) => [number, number, number, number];
+    readonly xlsxstructurereplica_edit: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly xlsxstructurereplica_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly xlsxstructurereplica_receive: (a: number, b: number, c: number) => [number, number];
+    readonly xlsxstructurereplica_save: (a: number) => [number, number, number, number];
+    readonly xlsxstructurereplica_stateVector: (a: number) => [number, number, number, number];
+    readonly xlsxstructurereplica_updateSince: (a: number, b: number, c: number) => [number, number, number, number];
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;

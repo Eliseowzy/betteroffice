@@ -1,4 +1,5 @@
 import type { MergedRange, SelectionFormatting } from '@betteroffice/xlsx';
+import type { XlsxStructureCommand, XlsxStructureCapabilities } from './structureHost';
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type {
   BorderPreset,
@@ -54,6 +55,7 @@ export interface XlsxCommandEnvironment {
   readOnly: boolean;
   allowHostProposals?: boolean;
   collaborative: boolean;
+  structureCapabilities?: XlsxStructureCapabilities;
   /** `'chart'` while a chart object is selected instead of cells. */
   selection: XlsxSelectionEnvironment | 'chart' | null;
   canUndo: boolean;
@@ -240,6 +242,10 @@ const STRUCTURE_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'renameSheet',
   'moveSheet',
 ]);
+
+export function isStructureCommand(id: XlsxCommandId): id is XlsxStructureCommand {
+  return STRUCTURE_COMMANDS.has(id);
+}
 
 const FORBIDDEN_SHEET_NAME = /[:\\/?*[\]]/;
 
@@ -515,8 +521,9 @@ function evaluate<K extends XlsxCommandId>(
   let evaluation: Evaluation<K>;
   if (env.unsupportedCommands?.has(id) || (WORKBOOK_COMMANDS.has(id) && !env.workbook)) {
     evaluation = { gate: 'unsupported-command' };
-  } else if (STRUCTURE_COMMANDS.has(id) && env.collaborative) evaluation = { gate: 'collaboration-unsupported' };
-  else if (!CELL_COMMANDS.has(id)) evaluation = evaluateSession(id, args, env);
+  } else if (isStructureCommand(id) && env.collaborative && env.structureCapabilities?.[id]?.mode !== 'host') {
+    evaluation = { gate: env.structureCapabilities?.[id]?.mode === 'readonly' ? 'read-only' : 'collaboration-unsupported' };
+  } else if (!CELL_COMMANDS.has(id)) evaluation = evaluateSession(id, args, env);
   else if (env.selection === null) evaluation = { gate: 'cell-selection-required' };
   else if (env.selection === 'chart') evaluation = { gate: 'unsupported-selection' };
   else evaluation = evaluateCells(id, args, env, env.selection);
@@ -628,11 +635,14 @@ export function evaluateXlsxCommand<K extends XlsxCommandId>(
         }
       : {}),
   };
+  const hostReason = env.collaborative && isStructureCommand(id) && !env.readOnly &&
+    (evaluation.gate === 'read-only' || evaluation.gate === 'collaboration-unsupported')
+    ? env.structureCapabilities?.[id]?.reason : undefined;
   return evaluation.gate
     ? ({
         ...extras,
         enabled: false,
-        disabledReason: commandReason(evaluation.gate, env),
+        disabledReason: hostReason ? { code: evaluation.gate, message: hostReason } : commandReason(evaluation.gate, env),
       } as XlsxCommandState<K>)
     : ({ ...extras, enabled: true } as XlsxCommandState<K>);
 }

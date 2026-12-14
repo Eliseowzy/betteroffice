@@ -51,3 +51,4 @@ export {
   type CollaborationUser,
   type CollaborationUserOptions,
 } from './types';
+export { drainForRestructure } from './restructure';

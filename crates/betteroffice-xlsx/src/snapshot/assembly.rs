@@ -95,6 +95,7 @@ impl Lineage {
             chart_cache: _,
             conditional_cache: _,
             source_part_hashes: _,
+            room_epoch: _,
             calculated_now: _,
         } = workbook;
         workbook.require_snapshot_standalone()?;
@@ -2140,6 +2141,7 @@ impl WorkbookSnapshotBuilder {
             sheet_info_cache: Mutex::new(None),
             model_epoch,
             geometry_cache: Mutex::new(HashMap::new()),
+            room_epoch: super::batch::mint_nonce(),
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),

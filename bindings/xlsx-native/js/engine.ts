@@ -11,6 +11,7 @@ type Engine = Pick<
   typeof Wasm,
   | 'XlsxDocument'
   | 'XlsxSnapshotBuilder'
+  | 'XlsxStructureReplica'
   | 'allocationFailure'
   | 'decodeFontFace'
   | 'displayListCellLimit'
@@ -25,7 +26,7 @@ type NativeFontLoader = Pick<XlsxNativeExtras['functions'], 'configureFontPacks'
 const require = createRequire(import.meta.url);
 const binding = require('../index.js') as Engine & NativeFontLoader;
 binding.install_panic_hook();
-installDispose(binding.XlsxDocument, binding.XlsxSnapshotBuilder);
+installDispose(binding.XlsxDocument, binding.XlsxSnapshotBuilder, binding.XlsxStructureReplica);
 
 function packDirectory(pack: 'latin' | 'intl' | 'cjk'): string | undefined {
   try {
@@ -44,6 +45,8 @@ export async function fontPackDiagnostics(): Promise<FontPackDiagnostic[]> {
   return packDiagnostics.map((diagnostic) => ({ ...diagnostic }));
 }
 
+export const XlsxStructureReplica = binding.XlsxStructureReplica;
+export type XlsxStructureReplica = Wasm.XlsxStructureReplica;
 export const XlsxDocument = binding.XlsxDocument;
 export type XlsxDocument = Wasm.XlsxDocument;
 export const XlsxSnapshotBuilder = binding.XlsxSnapshotBuilder;

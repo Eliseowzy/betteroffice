@@ -31,6 +31,12 @@
       "import": "./dist/worker.js",
       "default": "./dist/worker.js"
     },
+    "./structure": {
+      "types": "./dist/structure.d.ts",
+      "browser": "./dist/browser.js",
+      "import": "./dist/structure.js",
+      "default": "./dist/structure.js"
+    },
     "./collaboration": {
       "types": "./dist/collaboration.d.ts",
       "browser": "./dist/browser.js",

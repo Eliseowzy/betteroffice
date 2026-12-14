@@ -1,6 +1,8 @@
 //! the single wasm-bindgen boundary: coarse json-string calls over the pure
 //! `Session` methods in `core.rs`.
 
+mod structure;
+
 use wasm_bindgen::prelude::*;
 #[cfg(feature = "peer-snapshot")]
 use xlsx_engine::SnapshotBuilder;

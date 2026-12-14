@@ -4,6 +4,7 @@ export {
   default,
   XlsxDocument,
   XlsxSnapshotBuilder,
+  XlsxStructureReplica,
   allocationFailure,
   decodeFontFace,
   displayListCellLimit,

@@ -103,6 +103,8 @@ export interface XlsxWorkerViewerApi extends Omit<
 }
 
 export interface XlsxEditorCollaborationOptions {
+  /** Opt into host-coordinated structural commands in the worker editor. */
+  structureHost?: import('./commands/structureHost').XlsxStructureHost;
   /** Peer-unique Yrs client ID. Generated securely when omitted. */
   clientId?: number;
   /** Shared Yrs state applied before the replica is exposed. */

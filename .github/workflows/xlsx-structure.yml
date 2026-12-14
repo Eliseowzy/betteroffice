@@ -1,0 +1,28 @@
+name: XLSX structure convergence
+on:
+  schedule:
+    - cron: '23 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-toolchain
+      - name: Exercise concurrent insertions and deletions
+        shell: bash
+        env:
+          PROPTEST_CASES: '10000'
+          PROPTEST_RNG_SEED: ${{ github.run_id }}
+        run: cargo test --release -p betteroffice-xlsx --no-default-features --test structure_merge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: xlsx-regressions
+          path: crates/betteroffice-xlsx/**/*.proptest-regressions
+          if-no-files-found: ignore

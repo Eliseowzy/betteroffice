@@ -2,6 +2,7 @@ pub(crate) mod batch;
 #[cfg(test)]
 mod chart_cache_tests;
 pub mod charts;
+pub mod coordinated;
 #[cfg(test)]
 mod deferred_authority_tests;
 #[cfg(test)]
@@ -580,6 +581,7 @@ pub struct Workbook {
     model_epoch: u64,
     geometry_cache: Mutex<HashMap<SheetId, geometry::GeometryState>>,
     /// Rotated whenever the authority is replaced; half of [`Workbook::version`].
+    room_epoch: String,
     version_nonce: String,
     /// Changes committed since the nonce was minted; the other half.
     committed_changes: u64,
@@ -1211,6 +1213,7 @@ impl Workbook {
             sheet_info_cache: Mutex::new(None),
             model_epoch: 0,
             geometry_cache: Mutex::new(HashMap::new()),
+            room_epoch: batch::mint_nonce(),
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
@@ -8992,6 +8995,7 @@ impl Workbook {
             sheet_info_cache: Mutex::new(None),
             model_epoch: 0,
             geometry_cache: Mutex::new(HashMap::new()),
+            room_epoch: batch::mint_nonce(),
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),

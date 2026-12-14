@@ -182,10 +182,83 @@ changes, for example from a copy of the workbook edited outside the session, is
 refused with `remote update changes the frozen workbook structure`
 (`Error::CollaborativeStructureChanged`).
 
+### Coordinated XLSX changes
+
+A Rust host can restart collaboration for row or column insertions and deletions,
+sheet additions, removals, moves and renames, or chart edits. This requires
+control of every writer and the transport. The ordinary relay cannot do it.
+
+1. Bind each connection to the host's `collaboration_epoch()`. Use
+   `apply_epoch_update_v1` for incoming updates. Never relabel queued messages.
+2. Pause all writers, including agents. Finish pending editor commands. On each
+   client call `drainForRestructure(replica, epoch, hostVector, acknowledge)`
+   from `@betteroffice/xlsx/collaboration`. Resolve the callback only after the
+   host merges the diff. Abort if a writer cannot drain. Keep the old session
+   and any draft on failure.
+3. Revalidate the intended targets after draining. Pass the host's current
+   `version()` to `restructure_collaborative` or `edit_charts_coordinated`.
+   Success replaces the host workbook in memory and returns new XLSX bytes.
+   This resets undo history and observers. Reattach listeners and keep the
+   document marked unsaved until the host writes the file.
+4. Open fresh replicas from those bytes under the new epoch. Call the returned
+   guard's `assertReady()` before discarding the previous client. If it fails,
+   retain that client as a separate draft. Call `dispose()` on the guard in
+   either case. Reconnect only to the new room.
+
+To retain object keys across reordering and restarts, create the Rust host with
+`StructureBarrier::open_room(source, client_id, None)` and run changes through
+`prepare`, `acknowledge` and `commit`. Persist the commit's `baseline` and
+`identity` together, along with `previous_checkpoint` and `previous_identity`
+for rollback. A failed persistence callback leaves the live room unchanged.
+Pass the saved identity as the third argument to `open_room` when reopening a
+baseline. Use `restore_room` for the checkpoint pair. A new epoch is issued in
+both cases. Keep the last accepted request IDs in your own durable request log.
+
+`object_keys(&book)` returns sheet keys in visible model order and chart frame,
+table and defined name keys scoped to their owners. Scope all keys to the
+application's document ID and workbook lineage. Chart keys distinguish frames
+sharing a chart part. The current barrier supports chart title and series edits.
+Changing frame IDs or renaming table and defined name objects outside the
+barrier requires a new mapping. The sidecar is private workspace data.
+
 Use the same BetterOffice version line for collaborating peers. The engine checks
 workbook schemas. A peer that predates sheet appends refuses a room that has them with
 `unsupported schema version 7`, and one that predates replicated names refuses a
 room with a name edit with `collaborative document roots do not match the schema`.
+
+### Offline XLSX structure (experimental)
+
+Use a separate room for `structure_merge::Replica` in Rust,
+`@betteroffice/xlsx/structure` in a worker, or `@betteroffice/xlsx-native/structure`
+in Node. Every replica needs the same original file bytes and calculation time,
+and a unique unsigned 64-bit actor ID. Positions are zero-based in each writer’s view.
+
+```ts
+import { openStructureReplica } from '@betteroffice/xlsx/structure';
+
+const a = await openStructureReplica(source, 1n, 45000);
+const b = await openStructureReplica(source, 2n, 45000);
+try {
+  a.edit(0, { Insert: { axis: 'Row', at: 2, count: 2 } });
+  b.edit(0, { Input: { at: { row: 4, col: 1 }, input: 'Offline' } });
+  a.receive(b.updateSince(a.stateVector()));
+  b.receive(a.updateSince(b.stateVector()));
+  // Both copies now have 'Offline' at B7.
+  const conflicts = a.conflictsJson();
+  const workbook = a.save();
+} finally {
+  a.dispose();
+  b.dispose();
+}
+```
+
+Persist the original bytes and the full `updateSince()` journal together. To
+recover, open the original and call `receive` with that journal. An exported
+workbook alone loses the operation history. Keep conflicting inputs for review
+and preserve rejected updates as drafts. This protocol accepts cell inputs,
+row and column inserts and deletes, and sheet renames on a fixed sheet set.
+Concurrent renames of the same sheet require review. It rebuilds the projection
+from the journal and cannot consume Yrs updates.
 
 ## VSDX limits
 

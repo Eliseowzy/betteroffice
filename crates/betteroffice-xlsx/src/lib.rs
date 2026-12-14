@@ -27,6 +27,7 @@ mod simulate;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;
 mod sort;
+pub mod structure_merge;
 mod structured;
 mod types;
 mod workbook;
@@ -97,6 +98,9 @@ pub use workbook::{
 };
 
 pub use workbook::charts::{ChartInfo, ChartMutation};
+pub use workbook::coordinated::{
+    CoordinatedChange, CoordinationError, ObjectKeys, StructureBarrier, StructureCommit,
+};
 pub use xlsx_model::{ChartEdit, ChartSeriesName};
 pub use xlsx_parse::{
     ChartMetadata, ChartSeriesInfo, HeaderFooterPair, HeaderFooterText, SheetHeaderFooter,
