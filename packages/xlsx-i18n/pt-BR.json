@@ -32,6 +32,10 @@
   },
   "_lang": "pt-BR",
   "toolbar": {
+    "saveAs": "Salvar como…",
+    "saving": "Salvando…",
+    "saved": "Salvo",
+    "open": "Abrir",
     "actionsLabel": "Ações da planilha",
     "searchMenus": "Pesquisar menus",
     "print": "Imprimir",

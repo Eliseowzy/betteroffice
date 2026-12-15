@@ -102,8 +102,8 @@ const COMMAND_ICONS: Partial<Record<DocxCommandId, string>> = {
   reviewPrevious: 'keyboard_arrow_up',
   reviewNext: 'keyboard_arrow_down',
   commentsSidebar: 'comment',
-  open: 'file_upload',
-  save: 'file_download',
+  open: 'folder_open',
+  save: 'save',
   print: 'print',
 };
 

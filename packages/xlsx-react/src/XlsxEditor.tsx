@@ -1,3 +1,4 @@
+import { FileContext, useFileActions } from '../../../shared/react-toolbar/fileActions';
 import { useEffect, useMemo, useState } from 'react';
 import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
 import type {
@@ -50,8 +51,11 @@ export function XlsxEditor(props: WorkerSessionProps): React.JSX.Element;
 export function XlsxEditor(props: XlsxEditorProps): React.JSX.Element;
 export function XlsxEditor(props: XlsxEditorProps | XlsxLegacyEditorProps | XlsxWorkerViewerProps | XlsxWorkerEditorProps | WorkerSessionProps): React.JSX.Element {
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
-  const normalized = { ...props, file };
+  const files = useFileActions(file, props.fileName, props);
+  const normalized = { ...props, file, fileName: files.name, onSaveRequest: files.save };
   return <LocaleProvider i18n={props.i18n}>
-    {normalized[LEGACY_SYNC_API] === true ? <LegacyXlsxEditorLoader {...normalized} /> : <XlsxAsyncEditorSession {...normalized} />}
+    <FileContext.Provider value={files}>
+      {normalized[LEGACY_SYNC_API] === true ? <LegacyXlsxEditorLoader {...normalized} /> : <XlsxAsyncEditorSession {...normalized} />}
+    </FileContext.Provider>
   </LocaleProvider>;
 }

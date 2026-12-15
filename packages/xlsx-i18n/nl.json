@@ -32,6 +32,10 @@
   },
   "_lang": "nl",
   "toolbar": {
+    "saveAs": "Opslaan als…",
+    "saving": "Bezig met opslaan…",
+    "saved": "Opgeslagen",
+    "open": "Openen",
     "actionsLabel": "Spreadsheetacties",
     "searchMenus": "Menu's zoeken",
     "print": "Afdrukken",

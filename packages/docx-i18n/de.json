@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Speichern unter…",
+    "saving": "Speichern…",
+    "saved": "Gespeichert",
     "ariaLabel": "Formatierungssymbolleiste",
     "file": "Datei",
     "format": "Format",

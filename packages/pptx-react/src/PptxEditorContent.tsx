@@ -1,3 +1,5 @@
+import { useFiles } from '../../../shared/react-toolbar/fileActions';
+import { PptxFileMenu } from './components/FileMenu';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -2872,6 +2874,7 @@ export function PptxEditorContent({
   useCommandShortcuts({ commands, containerRef: rootRef, suspended: () => presentingRef.current,
     shortcuts, onShortcutIssue, unsupported: CLIPBOARD_IDS });
 
+  const files = useFiles();
   const showPresent = toolbar === undefined && !hiddenCommands.has('slideshow');
   const hasToolbarContent = toolbar !== undefined || !readOnly || remotePeers.length > 0 || showPresent;
   const toolbarRegion =
@@ -2936,7 +2939,8 @@ export function PptxEditorContent({
     ) : null;
 
   const editor = (
-    <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
+    <div dir="ltr" ref={rootRef} onKeyDownCapture={files?.keyDown} className={className} style={{ ...styles.root, ...style }}>
+      {toolbarRegion && !readOnly && toolbar === undefined && (files?.open || files?.saveAs) && <PptxFileMenu />}
       {toolbarRegion}
       <input
         ref={pictureInputRef}

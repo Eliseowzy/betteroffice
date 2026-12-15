@@ -32,6 +32,10 @@
   },
   "_lang": "ja",
   "toolbar": {
+    "saveAs": "名前を付けて保存…",
+    "saving": "保存中…",
+    "saved": "保存しました",
+    "open": "開く",
     "actionsLabel": "スプレッドシートの操作",
     "searchMenus": "メニューを検索",
     "print": "印刷",

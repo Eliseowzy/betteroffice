@@ -1,3 +1,5 @@
+import { useFiles } from '../../../../shared/react-toolbar/fileActions';
+import { XlsxFileMenu } from '../components/FileMenu';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import {
   anchorSelection, clearedCells, copiedRange, createSelectionDataNavigation, mergeAnchorCell, reachesSheetEdge,
@@ -2174,6 +2176,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     </div>
   </EditorToolbar>;
   const reviewToolbar = props.allowHostProposals && isProposalsAvailable() ? <ToolbarCommandButton id="proposalsPanel" /> : null;
+  const files = useFiles();
   const toolbar = props.showToolbar === false ? null : props.toolbar === undefined ? props.readOnly ? reviewToolbar : defaultToolbar : props.toolbar;
   const renderDock = (placement: DockPlacement) => pluginHost.managed ? <PluginDock host={pluginHost.host}
     placement={placement} activations={pluginHost.activations.filter((activation) => activation.plugin.panel?.placement === placement)}
@@ -2182,9 +2185,10 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
   return <XlsxCommandContext.Provider value={commands.store}>
     <EditorChromeContext.Provider value={true}>
       <FormulaBarContext.Provider value={formulaBar}>
-        <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}
+        <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')} onKeyDownCapture={files?.keyDown}
           style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%',
             minWidth: 0, color: '#202124', background: '#ffffff', fontFamily: 'ui-sans-serif, system-ui, sans-serif' }}>
+          {toolbar && props.toolbar === undefined && !props.readOnly && (files?.open || files?.saveAs) && <XlsxFileMenu />}
           {toolbar != null && <div data-testid="xlsx-toolbar" style={{ flex: '0 0 auto' }}>{toolbar}</div>}
           <div ref={dockAreaRef} data-testid="xlsx-workspace" style={{ position: 'relative', display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
             {renderDock('left')}

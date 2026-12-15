@@ -32,6 +32,10 @@
   },
   "_lang": "tr",
   "toolbar": {
+    "saveAs": "Farklı kaydet…",
+    "saving": "Kaydediliyor…",
+    "saved": "Kaydedildi",
+    "open": "Aç",
     "actionsLabel": "E-tablo eylemleri",
     "searchMenus": "Menülerde ara",
     "print": "Yazdır",

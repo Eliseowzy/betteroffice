@@ -9,6 +9,10 @@
     "image": "Préparation de l’image"
   },
   "toolbar": {
+    "saveAs": "Enregistrer sous…",
+    "saving": "Enregistrement…",
+    "saved": "Enregistré",
+    "open": "Ouvrir",
     "label": "Barre d’outils de mise en forme de la présentation",
     "save": "Enregistrer",
     "exportPng": "Exporter en PNG",

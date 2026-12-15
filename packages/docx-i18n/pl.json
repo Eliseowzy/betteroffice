@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Zapisz jako…",
+    "saving": "Zapisywanie…",
+    "saved": "Zapisano",
     "ariaLabel": "Pasek narzędzi formatowania",
     "file": "Plik",
     "format": "Formatowanie",

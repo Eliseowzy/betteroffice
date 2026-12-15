@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Enregistrer sous…",
+    "saving": "Enregistrement…",
+    "saved": "Enregistré",
     "ariaLabel": "Outils de mise en forme",
     "file": "Fichier",
     "format": "Format",

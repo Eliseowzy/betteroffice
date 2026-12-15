@@ -9,6 +9,10 @@
     "image": "Đang chuẩn bị hình ảnh"
   },
   "toolbar": {
+    "saveAs": "Lưu thành…",
+    "saving": "Đang lưu…",
+    "saved": "Đã lưu",
+    "open": "Mở",
     "label": "Thanh công cụ định dạng bản trình bày",
     "save": "Lưu",
     "exportPng": "Xuất PNG",

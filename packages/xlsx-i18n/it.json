@@ -32,6 +32,10 @@
   },
   "_lang": "it",
   "toolbar": {
+    "saveAs": "Salva con nome…",
+    "saving": "Salvataggio…",
+    "saved": "Salvato",
+    "open": "Apri",
     "actionsLabel": "Azioni del foglio di calcolo",
     "searchMenus": "Cerca nei menu",
     "print": "Stampa",

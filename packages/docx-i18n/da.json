@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Gem som…",
+    "saving": "Gemmer…",
+    "saved": "Gemt",
     "ariaLabel": "Formateringslinje",
     "file": "Filer",
     "format": "Format",

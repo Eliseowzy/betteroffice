@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Simpan sebagai…",
+    "saving": "Menyimpan…",
+    "saved": "Tersimpan",
     "ariaLabel": "Bilah alat pemformatan",
     "file": "File",
     "format": "Format",

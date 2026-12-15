@@ -32,6 +32,10 @@
   },
   "_lang": "id",
   "toolbar": {
+    "saveAs": "Simpan sebagai…",
+    "saving": "Menyimpan…",
+    "saved": "Tersimpan",
+    "open": "Buka",
     "actionsLabel": "Tindakan spreadsheet",
     "searchMenus": "Cari menu",
     "print": "Cetak",

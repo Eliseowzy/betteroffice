@@ -1,3 +1,4 @@
+import { FileContext, useFileActions, type FileRequests } from '../../../shared/react-toolbar/fileActions';
 import type {
   CollaborationReplica, DeckSnapshot, HitTestResult, PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult,
   PptxPresence, PptxReadRequest, PptxReadResult, PptxValidationResult, PresentationHandle,
@@ -197,8 +198,9 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onError?: (error: Error) => void;
   /** Receives the saved bytes; without it, saving downloads the file. */
   onSave?: (bytes: Uint8Array) => void;
-  /** Return true for built-in saving; false or void handles/cancels the request. */
-  onSaveRequest?: () => boolean | void | Promise<boolean | void>;
+  onSaveRequest?: FileRequests['onSaveRequest'];
+  onSaveAsRequest?: FileRequests['onSaveAsRequest'];
+  onOpen?: FileRequests['onOpen'];
   /** Blocks user edits; navigation and selection remain available. */
   readOnly?: boolean;
   /** Whether users can select text and shapes while `readOnly`; defaults to true. */
@@ -355,9 +357,12 @@ export function PptxEditor(props: PptxWorkerViewerProps): JSX.Element;
 export function PptxEditor(props: WorkerSessionProps): JSX.Element;
 export function PptxEditor(props: PptxEditorProps): JSX.Element;
 export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
+  const files = useFileActions(props.file, props.fileName, props);
   return (
     <LocaleProvider i18n={props.i18n}>
-      <PptxEditorInner editorProps={props} />
+      <FileContext.Provider value={files}>
+        <PptxEditorInner editorProps={{ ...props, fileName: files.name, onSaveRequest: files.save }} />
+      </FileContext.Provider>
     </LocaleProvider>
   );
 }

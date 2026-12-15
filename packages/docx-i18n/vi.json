@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Lưu thành…",
+    "saving": "Đang lưu…",
+    "saved": "Đã lưu",
     "ariaLabel": "Thanh công cụ định dạng",
     "file": "Tệp",
     "format": "Định dạng",

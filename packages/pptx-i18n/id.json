@@ -9,6 +9,10 @@
     "image": "Menyiapkan gambar"
   },
   "toolbar": {
+    "saveAs": "Simpan sebagai…",
+    "saving": "Menyimpan…",
+    "saved": "Tersimpan",
+    "open": "Buka",
     "label": "Bilah alat pemformatan presentasi",
     "save": "Simpan",
     "exportPng": "Ekspor PNG",

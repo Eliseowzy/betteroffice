@@ -1,3 +1,4 @@
+import { type FileRequests } from '../../../shared/react-toolbar/fileActions';
 import type {
   Selection, WorkbookHandle, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult,
   XlsxReadRequest, XlsxReadResult, XlsxValidationResult,
@@ -161,8 +162,9 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   fileName?: string;
   /** Receives saved workbook bytes. */
   onSave?: (bytes: Uint8Array) => void;
-  /** Return true for built-in saving; false or void handles/cancels the request. */
-  onSaveRequest?: () => boolean | void | Promise<boolean | void>;
+  onSaveRequest?: FileRequests['onSaveRequest'];
+  onSaveAsRequest?: FileRequests['onSaveAsRequest'];
+  onOpen?: FileRequests['onOpen'];
   /** Called after a user edit changes the workbook. */
   onChange?: () => void;
   /** Open a network-ready Yrs replica and repaint when peer updates arrive. */

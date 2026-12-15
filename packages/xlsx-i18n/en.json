@@ -32,6 +32,10 @@
   },
   "_lang": "en",
   "toolbar": {
+    "saveAs": "Save As…",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "open": "Open",
     "actionsLabel": "Spreadsheet actions",
     "searchMenus": "Search menus",
     "print": "Print",

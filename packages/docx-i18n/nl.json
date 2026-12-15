@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Opslaan als…",
+    "saving": "Bezig met opslaan…",
+    "saved": "Opgeslagen",
     "ariaLabel": "Werkbalk voor opmaak",
     "file": "Bestand",
     "format": "Opmaak",

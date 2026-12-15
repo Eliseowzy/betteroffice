@@ -9,6 +9,10 @@
     "image": "Afbeelding wordt voorbereid"
   },
   "toolbar": {
+    "saveAs": "Opslaan als…",
+    "saving": "Bezig met opslaan…",
+    "saved": "Opgeslagen",
+    "open": "Openen",
     "label": "Werkbalk voor presentatieopmaak",
     "save": "Opslaan",
     "exportPng": "PNG exporteren",

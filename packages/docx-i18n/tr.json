@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Farklı kaydet…",
+    "saving": "Kaydediliyor…",
+    "saved": "Kaydedildi",
     "ariaLabel": "Biçimlendirme araç çubuğu",
     "file": "Dosya",
     "format": "Biçim",

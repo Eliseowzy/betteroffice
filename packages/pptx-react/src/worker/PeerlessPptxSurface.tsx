@@ -1,3 +1,5 @@
+import { useFiles } from '../../../../shared/react-toolbar/fileActions';
+import { PptxFileMenu } from '../components/FileMenu';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import { initialPptxZoom } from '../initialPptxZoom';
@@ -256,6 +258,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     if (initialZoom.current !== undefined) setZoom(initialPptxZoom(initialZoom.current));
   }, [props.file]);
   const toolbarVisible = showToolbar !== false && toolbar !== null;
+  const files = useFiles();
   const editorToolbar = toolbar !== undefined || !props.readOnly;
   const showPresent = toolbar === undefined && chrome && !hiddenToolbarCommands.has('slideshow');
   const showToolbarShell = Boolean(toolbarVisible && (editorToolbar || showPresent));
@@ -413,7 +416,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     return () => { try { collaboration.onReplica?.(null); } finally { retirePeerlessReplica(replica); } };
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
-  return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
+  return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} onKeyDownCapture={files?.keyDown} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
+    {showToolbarShell && !props.readOnly && toolbar === undefined && (files?.open || files?.saveAs) && <PptxFileMenu />}
     {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
         {editorToolbar && <div style={styles.toolbar}>{toolbar ?? (chrome ? <EditorToolbar mode="commands" /> : null)}</div>}

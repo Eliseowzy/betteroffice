@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "另存新檔…",
+    "saving": "正在儲存…",
+    "saved": "已儲存",
     "ariaLabel": "格式化工具列",
     "file": "檔案",
     "format": "格式",

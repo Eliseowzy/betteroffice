@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "다른 이름으로 저장…",
+    "saving": "저장 중…",
+    "saved": "저장됨",
     "ariaLabel": "서식 도구 모음",
     "file": "파일",
     "format": "서식",

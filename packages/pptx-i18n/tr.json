@@ -9,6 +9,10 @@
     "image": "Resim hazırlanıyor"
   },
   "toolbar": {
+    "saveAs": "Farklı kaydet…",
+    "saving": "Kaydediliyor…",
+    "saved": "Kaydedildi",
+    "open": "Aç",
     "label": "Sunu biçimlendirme araç çubuğu",
     "save": "Kaydet",
     "exportPng": "PNG olarak dışarı aktar",

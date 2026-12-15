@@ -9,6 +9,10 @@
     "image": "Forbereder billede"
   },
   "toolbar": {
+    "saveAs": "Gem som…",
+    "saving": "Gemmer…",
+    "saved": "Gemt",
+    "open": "Åbn",
     "label": "Formateringslinje til præsentation",
     "save": "Gem",
     "exportPng": "Eksportér PNG",

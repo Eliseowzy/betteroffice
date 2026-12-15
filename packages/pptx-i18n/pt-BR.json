@@ -9,6 +9,10 @@
     "image": "Preparando imagem"
   },
   "toolbar": {
+    "saveAs": "Salvar como…",
+    "saving": "Salvando…",
+    "saved": "Salvo",
+    "open": "Abrir",
     "label": "Barra de formatação da apresentação",
     "save": "Salvar",
     "exportPng": "Exportar PNG",

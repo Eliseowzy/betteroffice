@@ -1,3 +1,4 @@
+import { useFiles } from '../../../../../shared/react-toolbar/fileActions';
 import { usePluginGestures } from '../../../../../shared/plugin-host/usePluginGestures';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
@@ -185,6 +186,7 @@ export function DocxEditorShell({
   fileInputs: ReactNode;
   scrollContainerProps?: Pick<React.HTMLAttributes<HTMLDivElement>, 'tabIndex' | 'onKeyDown'>;
 }) {
+  const files = useFiles();
   const gestureRoot = useRef<HTMLDivElement>(null);
   usePluginGestures(gestureRoot);
   const [dockAreaRef, dockArea] = useDockArea();
@@ -201,6 +203,7 @@ export function DocxEditorShell({
             }}
             className={cn('oox-root docx-editor', isDark && 'dark', className)}
             style={containerStyle}
+            onKeyDownCapture={files?.keyDown}
             data-testid="docx-editor"
           >
             <div style={mainContentStyle}>

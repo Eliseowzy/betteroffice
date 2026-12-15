@@ -32,6 +32,10 @@
     "skippedValues": "{count} matchende datoer, TRUE/FALSE- eller fejlværdier blev ikke ændret: {cells}"
   },
   "toolbar": {
+    "saveAs": "Gem som…",
+    "saving": "Gemmer…",
+    "saved": "Gemt",
+    "open": "Åbn",
     "actionsLabel": "Handlinger for regneark",
     "searchMenus": "Søg i menuer",
     "print": "Udskriv",

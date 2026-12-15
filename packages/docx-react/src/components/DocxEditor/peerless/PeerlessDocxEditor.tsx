@@ -229,34 +229,44 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
+    const frame = !popup && !preview ? document.createElement('iframe') : null;
+    if (frame) {
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;border:0';
+      frame.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(frame);
+    }
+    const target = popup ?? frame?.contentWindow;
     let capture: ReturnType<typeof createWorkerPrintCapture> | null = null;
     try {
-      if (!popup) throw new Error('Print window was blocked');
+      if (!target) throw new Error('Print window was blocked');
       const current = active.current;
       const client = worker.current;
       if (!current || !client) throw new Error('The document worker is not ready');
-      capture = createWorkerPrintCapture(current.binding, printBitmap, () => active.current === current && !popup.closed);
+      capture = createWorkerPrintCapture(current.binding, printBitmap, () => active.current === current && !target.closed);
       printCaptures.current.add(capture);
       const pages = await capture.collect(
         (indices, epoch) => client.buildPages(indices, epoch), (epoch) => client.completeLayout(epoch),
         async () => (await client.documentRead({ kind: 'fontOutlinesInstalled' })).value.lateInstalls);
-      const css = popup.document.createElement('style');
+      const css = target.document.createElement('style');
       css.textContent = 'body { margin: 0; } img { display: block; width: 100%; break-after: page; } img:last-child { break-after: auto; } @page { margin: 0; size: auto; } @media print { button { display: none; } }';
-      popup.document.head.appendChild(css);
-      const images = pages.map((src) => { const image = popup.document.createElement('img'); image.src = src;
-        popup.document.body.appendChild(image); return image; });
+      target.document.head.appendChild(css);
+      const images = pages.map((src) => { const image = target.document.createElement('img'); image.src = src;
+        target.document.body.appendChild(image); return image; });
       await Promise.all(images.map((image) => image.decode?.().catch(() => {}) ?? Promise.resolve()));
       capture.assertCurrent();
-      const perform = () => { popup.focus(); popup.print(); props.onPrint?.(); popup.close(); };
+      const perform = () => { popup?.focus(); target.print(); props.onPrint?.(); popup?.close(); };
       if (preview) {
-        const button = popup.document.createElement('button'); button.textContent = 'Print'; button.onclick = perform;
-        popup.document.body.prepend(button);
+        const button = target.document.createElement('button'); button.textContent = 'Print'; button.onclick = perform;
+        target.document.body.prepend(button);
       } else perform();
     } catch (error) {
       popup?.close();
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
       throw error;
-    } finally { if (capture) printCaptures.current.delete(capture); }
+    } finally {
+      frame?.remove();
+      if (capture) printCaptures.current.delete(capture);
+    }
   }, [props.onPrint, reportRecoverableError]);
   const prepareFontFamily = useRef<(family: string) => Promise<DocxFontEnvironment>>(async () => { throw new Error('Worker fonts are unavailable'); });
   const pickedFonts = useRef(new WeakMap<DocxFontEnvironment, { source: object; requirements: ResidentFontRequirement[];

@@ -1,3 +1,5 @@
+import { useFiles } from '../../../shared/react-toolbar/fileActions';
+import { XlsxFileMenu } from './components/FileMenu';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import {
@@ -3046,6 +3048,7 @@ export function XlsxEditorContent({
       </div>
     </EditorToolbar>
   );
+  const files = useFiles();
   const toolbarContent = !showToolbar
     ? null
     : toolbar === undefined
@@ -3073,7 +3076,11 @@ export function XlsxEditorContent({
       className={className}
       role="application"
       aria-label={t('editor.appLabel')}
-      onKeyDownCapture={(event) => { if (!fromPlugin(event) && event.key === 'Escape') cellClipboard.escape(); }}
+      onKeyDownCapture={(event) => {
+        if (fromPlugin(event)) return;
+        files?.keyDown(event);
+        if (event.key === 'Escape') cellClipboard.escape();
+      }}
       style={{
         position: 'relative',
         display: 'flex',
@@ -3087,6 +3094,7 @@ export function XlsxEditorContent({
         ...style,
       }}
     >
+      {toolbarContent && toolbar === undefined && !readOnly && (files?.open || files?.saveAs) && <XlsxFileMenu />}
       {toolbarContent != null && (
         <div
           data-testid="xlsx-toolbar"

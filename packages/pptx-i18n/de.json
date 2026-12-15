@@ -9,6 +9,10 @@
     "image": "Bild wird vorbereitet"
   },
   "toolbar": {
+    "saveAs": "Speichern unter…",
+    "saving": "Speichern…",
+    "saved": "Gespeichert",
+    "open": "Öffnen",
     "label": "Symbolleiste für Präsentationsformatierung",
     "save": "Speichern",
     "exportPng": "PNG exportieren",

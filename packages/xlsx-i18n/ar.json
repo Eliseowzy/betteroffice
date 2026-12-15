@@ -32,6 +32,10 @@
   },
   "_lang": "ar",
   "toolbar": {
+    "saveAs": "حفظ باسم…",
+    "saving": "جارٍ الحفظ…",
+    "saved": "تم الحفظ",
+    "open": "فتح",
     "actionsLabel": "إجراءات جدول البيانات",
     "searchMenus": "بحث في القوائم",
     "print": "طباعة",

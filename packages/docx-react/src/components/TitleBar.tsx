@@ -1,3 +1,4 @@
+import { useFileMenu, useFiles } from '../../../../shared/react-toolbar/fileActions';
 /**
  * TitleBar and sub-components for the Google Docs-style 2-level toolbar.
  *
@@ -15,6 +16,7 @@ import type { MenuEntry } from './ui/MenuDropdown';
 import { LayoutMenu } from './LayoutMenu';
 import { InsertMenu } from './InsertMenu';
 import { useCommandMenuItem, visible } from './commandMenuItem';
+import { formatChord } from '../../../../shared/keyboard/format';
 import { useTranslation } from '../i18n';
 
 // ============================================================================
@@ -111,8 +113,8 @@ export function TitleBarRight({ children }: TitleBarRightProps) {
 
 export function MenuBar() {
   const { t } = useTranslation();
-  const open = useCommandMenuItem('open', 'file_upload');
-  const save = useCommandMenuItem('save', 'file_download');
+  const open = useCommandMenuItem('open', 'folder_open');
+  const save = useCommandMenuItem('save', 'save');
   const print = useCommandMenuItem('print', 'print');
   const pageSetup = useCommandMenuItem('pageSetup', 'settings');
   const ltr = useCommandMenuItem('setLtr', 'format_textdirection_l_to_r');
@@ -120,7 +122,10 @@ export function MenuBar() {
   const reportIssue = useCommandMenuItem('reportIssue', undefined);
 
   const [activeMenu, setActiveMenu] = useState('file');
+  const files = useFileMenu(save.entry, open.entry);
   const fileItems = visible(open, save);
+  if (files?.saveAs && !save.hidden) fileItems.push({ label: t('toolbar.saveAs'), icon: 'save',
+    shortcut: formatChord('Mod+Shift+s'), disabled: save.entry.disabled || files.status === 'saving', onClick: files.saveAs });
   const printItems = visible(print, pageSetup);
   const file: MenuEntry[] = [
     ...fileItems,
@@ -196,6 +201,8 @@ export interface TitleBarProps {
  * stack vertically in the center column.
  */
 export function TitleBar({ children }: TitleBarProps) {
+  const files = useFiles();
+  const { t } = useTranslation();
   let logoItem: ReactNode = null;
   let rightItem: ReactNode = null;
   const middleTopItems: ReactNode[] = [];
@@ -241,7 +248,9 @@ export function TitleBar({ children }: TitleBarProps) {
       {/* Center: doc name on top, menus below */}
       <div className="flex flex-col justify-center flex-1 min-w-0 py-1">
         {middleTopItems.length > 0 && (
-          <div className="flex items-center gap-2 px-1">{middleTopItems}</div>
+          <div className="flex items-center gap-2 px-1">{middleTopItems}
+            {files?.status && <span role="status" style={{ fontSize: 12, color: 'var(--doc-text-muted)' }}>{t(`toolbar.${files.status}`)}</span>}
+          </div>
         )}
         {menuBarItems.length > 0 && <div className="flex items-center px-1">{menuBarItems}</div>}
       </div>

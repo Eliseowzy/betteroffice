@@ -32,6 +32,10 @@
   },
   "_lang": "ko",
   "toolbar": {
+    "saveAs": "다른 이름으로 저장…",
+    "saving": "저장 중…",
+    "saved": "저장됨",
+    "open": "열기",
     "actionsLabel": "스프레드시트 작업",
     "searchMenus": "메뉴 검색",
     "print": "인쇄",

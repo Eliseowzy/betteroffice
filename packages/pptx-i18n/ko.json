@@ -9,6 +9,10 @@
     "image": "이미지 준비 중"
   },
   "toolbar": {
+    "saveAs": "다른 이름으로 저장…",
+    "saving": "저장 중…",
+    "saved": "저장됨",
+    "open": "열기",
     "label": "프레젠테이션 서식 도구 모음",
     "save": "저장",
     "exportPng": "PNG로 내보내기",

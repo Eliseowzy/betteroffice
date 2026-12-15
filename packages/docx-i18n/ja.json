@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "名前を付けて保存…",
+    "saving": "保存中…",
+    "saved": "保存しました",
     "ariaLabel": "書式設定ツールバー",
     "file": "ファイル",
     "format": "書式",

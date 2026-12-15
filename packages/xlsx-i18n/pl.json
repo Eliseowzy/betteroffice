@@ -32,6 +32,10 @@
   },
   "_lang": "pl",
   "toolbar": {
+    "saveAs": "Zapisz jako…",
+    "saving": "Zapisywanie…",
+    "saved": "Zapisano",
+    "open": "Otwórz",
     "actionsLabel": "Akcje arkusza kalkulacyjnego",
     "searchMenus": "Szukaj w menu",
     "print": "Drukuj",

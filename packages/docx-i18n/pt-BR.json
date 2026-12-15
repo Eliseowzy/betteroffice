@@ -29,6 +29,9 @@
     }
   },
   "toolbar": {
+    "saveAs": "Salvar como…",
+    "saving": "Salvando…",
+    "saved": "Salvo",
     "ariaLabel": "Barra de formatação",
     "file": "Arquivo",
     "format": "Formatar",

@@ -32,6 +32,10 @@
   },
   "_lang": "zh-TW",
   "toolbar": {
+    "saveAs": "另存新檔…",
+    "saving": "正在儲存…",
+    "saved": "已儲存",
+    "open": "開啟",
     "actionsLabel": "試算表動作",
     "searchMenus": "搜尋功能表",
     "print": "列印",

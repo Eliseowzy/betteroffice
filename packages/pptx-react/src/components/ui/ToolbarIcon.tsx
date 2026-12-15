@@ -8,7 +8,7 @@ import {
   arrowSelectorTool,
   borderColor,
   check,
-  download,
+  save,
   flipToBack,
   flipToFront,
   formatAlignCenter,
@@ -34,7 +34,7 @@ import {
 } from '../../../../../shared/react-toolbar/symbols';
 
 const SYMBOLS = {
-  save: download,
+  save,
   image,
   insertImage: addPhotoAlternate,
   undo,

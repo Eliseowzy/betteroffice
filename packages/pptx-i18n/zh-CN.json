@@ -9,6 +9,10 @@
     "image": "正在准备图片"
   },
   "toolbar": {
+    "saveAs": "另存为…",
+    "saving": "正在保存…",
+    "saved": "已保存",
+    "open": "打开",
     "label": "演示文稿格式工具栏",
     "save": "保存",
     "exportPng": "导出 PNG",

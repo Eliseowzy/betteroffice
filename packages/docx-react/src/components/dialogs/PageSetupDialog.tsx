@@ -76,7 +76,9 @@ const dialogStyle: CSSProperties = {
   backgroundColor: 'var(--doc-surface)',
   borderRadius: 8,
   boxShadow: '0 4px 20px var(--doc-shadow)',
-  minWidth: 400,
+  color: 'var(--doc-text)',
+  maxHeight: 'calc(100% - 40px)',
+  overflowY: 'auto',
   maxWidth: 480,
   width: '100%',
   margin: 20,
@@ -118,6 +120,9 @@ const labelStyle: CSSProperties = {
 
 const inputStyle: CSSProperties = {
   flex: 1,
+  minWidth: 0,
+  color: 'var(--doc-text)',
+  backgroundColor: 'var(--doc-surface)',
   padding: '6px 8px',
   border: '1px solid var(--doc-border)',
   borderRadius: 4,
@@ -131,7 +136,7 @@ const selectStyle: CSSProperties = {
 const unitStyle: CSSProperties = {
   fontSize: 11,
   color: 'var(--doc-text-muted)',
-  width: 16,
+  whiteSpace: 'nowrap',
 };
 
 const footerStyle: CSSProperties = {
@@ -148,6 +153,8 @@ const btnStyle: CSSProperties = {
   border: '1px solid var(--doc-border)',
   borderRadius: 4,
   cursor: 'pointer',
+  color: 'var(--doc-text)',
+  backgroundColor: 'var(--doc-surface)',
 };
 
 // ============================================================================

@@ -9,7 +9,7 @@ import {
   check,
   decimalDecrease,
   decimalIncrease,
-  download,
+  save,
   formatAlignLeft,
   formatBold,
   formatColorFill,
@@ -53,7 +53,7 @@ const SYMBOLS = {
   remove,
   add,
   check,
-  save: download,
+  save,
   image,
   proposals: rateReview,
 };

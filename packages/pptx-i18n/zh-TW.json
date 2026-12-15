@@ -9,6 +9,10 @@
     "image": "正在準備圖片"
   },
   "toolbar": {
+    "saveAs": "另存新檔…",
+    "saving": "正在儲存…",
+    "saved": "已儲存",
+    "open": "開啟",
     "label": "簡報格式化工具列",
     "save": "儲存",
     "exportPng": "匯出 PNG",

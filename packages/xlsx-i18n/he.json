@@ -32,6 +32,10 @@
   },
   "_lang": "he",
   "toolbar": {
+    "saveAs": "שמירה בשם…",
+    "saving": "מתבצעת שמירה…",
+    "saved": "נשמר",
+    "open": "פתיחה",
     "actionsLabel": "פעולות בגיליון האלקטרוני",
     "searchMenus": "חיפוש בתפריטים",
     "print": "הדפס",

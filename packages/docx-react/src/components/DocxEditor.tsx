@@ -1,3 +1,4 @@
+import { FileContext, useFileActions, type FileRequests } from '../../../../shared/react-toolbar/fileActions';
 /**
  * DocxEditor Component
  *
@@ -257,8 +258,8 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * hyperlink, field or drawing; absent when none were.
    */
   onSave?: (buffer: ArrayBuffer, info?: DocxEditorSaveInfo) => void;
-  /** Owns File > Save and Cmd/Ctrl+S; return true to continue the built-in save. */
-  onSaveRequest?: () => boolean | void | Promise<boolean | void>;
+  onSaveRequest?: FileRequests['onSaveRequest'];
+  onSaveAsRequest?: FileRequests['onSaveAsRequest'];
   /** Whether Save also downloads a copy. Defaults to true. */
   downloadOnSave?: boolean;
   /** Configure the Yrs collaboration replica used by the editor. */
@@ -990,7 +991,9 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   aliasedProps,
   ref
 ) {
-  const props = useDocxFileAliases(aliasedProps);
+  const resolved = useDocxFileAliases(aliasedProps);
+  const files = useFileActions(resolved.documentBuffer ?? resolved.document, resolved.documentName, resolved);
+  const props = { ...resolved, documentName: files.name, onSaveRequest: files.save };
   const hostedFamilies = props.fonts?.map(font => font.family.trim().toLowerCase()).sort().join('\n') ?? '';
   const measurementFontProvider = useMemo(
     () => hostedFontProvider(props.measurementFontProvider, hostedFamilies ? props.fonts : undefined),
@@ -999,8 +1002,10 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
   );
   const choice = useDocxEditorRoute(props);
   if (choice.route === 'sync-api-error') return <DocxSyncApiRefusal key={choice.route} {...props} />;
-  if (choice.route === 'peerless') return <LazyPeerlessDocxEditor key={choice.route} {...props} measurementFontProvider={measurementFontProvider} ref={ref} />;
-  return <LegacyDocxEditor key={choice.route} {...props} measurementFontProvider={measurementFontProvider} ref={ref} />;
+  const Editor = choice.route === 'peerless' ? LazyPeerlessDocxEditor : LegacyDocxEditor;
+  return <FileContext.Provider value={files}>
+    <Editor key={choice.route} {...props} measurementFontProvider={measurementFontProvider} ref={ref} />
+  </FileContext.Provider>;
 });
 
 function DocxSyncApiRefusal(props: Pick<DocxEditorProps, 'onError' | 'className' | 'style'>) {

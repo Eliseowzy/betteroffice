@@ -32,6 +32,10 @@
   },
   "_lang": "vi",
   "toolbar": {
+    "saveAs": "Lưu thành…",
+    "saving": "Đang lưu…",
+    "saved": "Đã lưu",
+    "open": "Mở",
     "actionsLabel": "Hành động bảng tính",
     "searchMenus": "Tìm kiếm menu",
     "print": "In",

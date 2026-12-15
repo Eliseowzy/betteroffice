@@ -32,6 +32,10 @@
   },
   "_lang": "fr",
   "toolbar": {
+    "saveAs": "Enregistrer sous…",
+    "saving": "Enregistrement…",
+    "saved": "Enregistré",
+    "open": "Ouvrir",
     "actionsLabel": "Actions du classeur",
     "searchMenus": "Rechercher dans les menus",
     "print": "Imprimer",

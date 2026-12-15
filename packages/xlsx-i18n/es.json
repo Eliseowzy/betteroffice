@@ -32,6 +32,10 @@
   },
   "_lang": "es",
   "toolbar": {
+    "saveAs": "Guardar como…",
+    "saving": "Guardando…",
+    "saved": "Guardado",
+    "open": "Abrir",
     "actionsLabel": "Acciones de la hoja de cálculo",
     "searchMenus": "Buscar en los menús",
     "print": "Imprimir",
