@@ -253,7 +253,7 @@ describe('native package release wiring', () => {
   const pendingCall = 'pending ["--pending"]';
   const post = (name: string) =>
     `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-native.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${sha} -F inputs[dry_run]=false --jq .workflow_run_id`;
-  const watchRun = (id: number) => `run watch ${id} --exit-status`;
+  const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion] | @tsv --include`;
   const watchFinished = 'watch finished';
   const visibility = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`;
   const runCalls = (ids: number[]) => ids.flatMap((id) => [visibility(id), watchRun(id)]).sort();
@@ -281,27 +281,22 @@ describe('native package release wiring', () => {
           '#!/bin/sh',
           `echo "$@" >> "${log}"`,
           'case "$*" in',
-          '  "api repos/"*/actions/runs/*|"run watch "*)',
-          '    if [ "$1" = api ]; then id=${2##*/}; else id=$3; fi',
-          '    if [ "$1" = api ] && [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
-          `      if [ -f "${directory}/watch-failed-$id" ]; then printf "completed\\tfailure\\n"; exit 0; fi`,
-          '      echo "gh: Not Found (HTTP 404)" >&2; exit 1',
-          '    fi',
-          `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -Ec "^(api repos/.*/actions/runs/$id |run watch $id )" "${log}")" -le ${visibilityDelay} ]; then`,
+          '  "api repos/"*/actions/runs/*)',
+          '    id=${2##*/}',
+          `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -c "^api repos/.*/actions/runs/$id " "${log}")" -le ${visibilityDelay} ]; then`,
           `      echo "${visibilityError}" >&2; exit 1`,
           '    fi',
-          '    if [ "$1" = api ]; then echo "$id"; fi',
+          '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
           ...(watchCountBeforeCompletion ? [
-            '    if [ "$1" = run ]; then',
-            '      attempts=0',
-            `      until [ "$(grep -c '^run watch ' "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
-            '        attempts=$((attempts + 1))',
-            `        [ "$attempts" -le 40 ] || { : > "${directory}/watch-failed-$id"; exit 1; }`,
-            '        sleep 0.05',
-            '      done',
-            `      echo "${watchFinished} $id" >> "${log}"`,
-            '    fi'
+            '    attempts=0',
+            `    until [ "$(grep -c " --include$" "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
+            '      attempts=$((attempts + 1))',
+            '      [ "$attempts" -le 40 ] || { printf "completed\\tfailure\\n"; exit 0; }',
+            '      sleep 0.05',
+            '    done',
+            `    echo "${watchFinished} $id" >> "${log}"`
           ] : []),
+          '    printf "HTTP/2 200 OK\\r\\n\\r\\ncompleted\\tsuccess\\n"',
           '    ;;',
           ...NATIVE_FORMATS.map((name, index) => {
             const response = index === 1 && dispatchStatus !== undefined ? `exit ${dispatchStatus}` : `echo ${runIds[index]}`;
@@ -315,11 +310,8 @@ describe('native package release wiring', () => {
         '#!/bin/sh',
         '[ "$1:$2" = -k:5s ] || exit 2',
         'shift 2',
-        'case "$1:$3:$4" in',
-        '  125m:run:watch|*s:api:*) ;;',
-        '  *s:run:watch)',
-        '    case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac',
-        `    grep -q "^run watch $5 " "${log}" || exit 2 ;;`,
+        'case "$1:$3" in',
+        '  *s:api) case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac ;;',
         '  *) exit 2 ;;',
         'esac',
         'shift',
@@ -396,11 +388,11 @@ describe('native package release wiring', () => {
     expect(job['continue-on-error']).toBeUndefined();
   });
 
-  test('release retries the whole native build matrix once after failure or cancellation', () => {
+  test('release retries the whole native build matrix once when it did not succeed', () => {
     const job = release.jobs['native-build'];
     const retry = release.jobs['native-build-retry'];
     expect(retry.needs).toEqual(['plan', 'native-build']);
-    expect(retry.if).toBe("${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}");
+    expect(retry.if).toBe("${{ !cancelled() && needs.native-build.result != 'success' && needs.native-build.result != 'skipped' }}");
     for (const key of ['strategy', 'uses', 'with', 'permissions', 'secrets']) {
       expect(retry[key]).toEqual(job[key]);
     }
@@ -421,7 +413,7 @@ describe('native package release wiring', () => {
       "${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&",
       "needs.plan.outputs.skip_native != 'true' &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "(needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}"
     ].join(' '));
     expect(job['runs-on']).toBe('ubuntu-latest');
@@ -902,6 +894,44 @@ describe('native package release wiring', () => {
     }
   });
 
+  test('CI runs each native package check in exactly one shard after shared setup', () => {
+    const { strategy, steps } = ci.jobs['native-packages'];
+    expect(strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        include: [
+          { shard: 'docx', limit: 45 },
+          { shard: 'xlsx', limit: 30 },
+          { shard: 'pptx', limit: 30 },
+        ],
+      },
+    });
+    const shards: string[] = strategy.matrix.include.map((entry: any) => entry.shard);
+    const declarations = steps.findIndex((step: any) => step.name === 'Check native declarations');
+    expect(declarations).toBeGreaterThan(-1);
+    for (const step of steps.slice(0, declarations + 1)) {
+      if (step.id !== 'native' && step.id !== 'wasm') expect(step.if, step.name ?? step.uses).toBeUndefined();
+    }
+    const tested = new Set<string>();
+    const checks = steps.slice(declarations + 1).map((step: any) => {
+      const matches = shards.filter((shard) => step.if === `matrix.shard == '${shard}'`);
+      expect(matches, step.name).toHaveLength(1);
+      if (step.run.startsWith('bun test ')) tested.add(matches[0]);
+      return [step.name, matches[0]];
+    });
+    expect(tested).toEqual(new Set(shards));
+    expect(checks).toEqual([
+      ['Test the xlsx packages on the native engine', 'xlsx'],
+      ['Check engine surface', 'pptx'],
+      ['Test the pptx packages on the native engine', 'pptx'],
+      ['Test the docx packages on the native engine', 'docx'],
+      ['Test the agents package on the native engine', 'pptx'],
+      ['Test the command-line package on the native engine', 'pptx'],
+      ['Check native and wasm parity', 'pptx'],
+      ['Check runtimes', 'pptx'],
+    ]);
+  });
+
   test('CI builds every path and checks declarations and all three runtimes', () => {
     const api = ci.jobs.packages.steps.find((step: any) => step.name === 'Check API surface');
     expect(api.run).toContain('bun scripts/api-surface.ts --check pptx-native');
@@ -909,8 +939,9 @@ describe('native package release wiring', () => {
     const parityJob = ci.jobs['native-parity'];
     const packageJob = ci.jobs['native-packages'];
     expect(ci.jobs.native.strategy).toBeUndefined();
+    expect(buildJob.strategy).toBeUndefined();
+    expect(parityJob.strategy).toBeUndefined();
     for (const job of [buildJob, parityJob, packageJob]) {
-      expect(job.strategy).toBeUndefined();
       expect(job.steps[0].uses).toBe('actions/checkout@v7.0.1');
       const bun = job.steps.find((step: any) => step.uses === 'oven-sh/setup-bun@v2');
       expect(bun.with['bun-version']).toBe('1.4.3');

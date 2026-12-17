@@ -1125,6 +1125,19 @@ export function createPeerlessShellController(initial: Options) {
     }
     return result;
   };
+  const save = async (mode: 'manual' | 'autosave') => {
+    const current = await flushComments();
+    let info: DocxEditorSaveInfo | undefined;
+    const result = await options.save?.(report => { info = report; });
+    if (current !== binding) throw new Error('Document was replaced');
+    if (!result) return null;
+    if (!options.onSave) return mode === 'autosave' ? null : result;
+    options.onSave(result, {
+      keptUnchanged: info?.keptUnchanged,
+      structureDropped: info?.structureDropped,
+    });
+    return result;
+  };
   const implemented = {
     commands: commands.store,
     insertComment,
@@ -1192,17 +1205,7 @@ export function createPeerlessShellController(initial: Options) {
       }
       return options.saveDraft();
     },
-    save: async () => {
-      const current = await flushComments();
-      let info: DocxEditorSaveInfo | undefined;
-      const result = await options.save?.(report => { info = report; });
-      if (current !== binding) throw new Error('Document was replaced');
-      if (result) options.onSave?.(result, {
-        keptUnchanged: info?.keptUnchanged,
-        structureDropped: info?.structureDropped,
-      });
-      return result ?? null;
-    },
+    save: () => save('manual'),
     loadDocumentBuffer: (buffer) => {
       resetMissingPackReport();
       return options.loadBuffer?.(buffer) ?? Promise.reject(new Error('Worker loading is unavailable'));
@@ -1266,6 +1269,7 @@ export function createPeerlessShellController(initial: Options) {
   });
   return {
     commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget,
+    autosave: () => save('autosave'),
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,
     commentComposer(open: boolean) {

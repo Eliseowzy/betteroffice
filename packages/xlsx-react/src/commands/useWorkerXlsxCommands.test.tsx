@@ -7,6 +7,7 @@ import type {
 } from '@betteroffice/xlsx/worker';
 import { WorkbookEditPeerFailedError } from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
+import { selectionHidden } from '../selectionData';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
@@ -282,6 +283,28 @@ describe('peerless worker XLSX commands', () => {
     binding.dispose();
     expect(detach).toHaveBeenCalledTimes(2);
     expect(sent).toHaveLength(1);
+  });
+
+  test('deletes the whole selection when the worker filter lookup throws', async () => {
+    const { store, bridge, session, coordinator, errors, sent, ack } = peerlessCommands();
+    const error = new Error('Worker read failed');
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    Object.assign(bridge, { hidden: () => selectionHidden({
+      startRow: 0, startCol: 0, rowOffsets: [0, 24], colOffsets: [0, 96], hiddenRowSpans: [[1, 1]],
+    }) });
+    Object.assign(session, { call: { readCells: async () => { throw error; } } });
+    const posted = deferred<void>();
+    const off = coordinator.subscribe((event) => { if (event.type === 'dispatched') posted.resolve(); });
+    const deleting = store.execute('deleteRows', null);
+    await posted.promise;
+    off();
+    expect(sent[0]).toMatchObject({ kind: 'applyOps', payload: {
+      args: [[{ type: 'deleteRows', sheet: 0, at: 0, count: 3 }]],
+    } });
+    ack(1);
+    expect(await deleting).toEqual({ ok: true, status: 'executed' });
+    expect(coordinator.error).toBeNull();
+    expect(errors).toEqual([]);
   });
 
   test('moves to the next visible sheet and disables moves past visible edges', async () => {

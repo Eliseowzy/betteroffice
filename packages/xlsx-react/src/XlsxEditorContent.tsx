@@ -501,7 +501,7 @@ export function XlsxEditorContent({
   // testing reads this snapshot rather than the live scroll offset or the
   // current model, either would answer for pixels that are not on screen.
   const paintedRef = useRef<{ frame: DisplayList; zoom: number; sheet: number;
-    viewport: Viewport; handle: WorkbookHandle | null } | null>(null);
+    viewport: Viewport; version: string | null; handle: WorkbookHandle | null } | null>(null);
   const rafRef = useRef<number | null>(null);
   const [cellClipboard] = useState(() => new CellClipboard());
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1342,11 +1342,11 @@ export function XlsxEditorContent({
       return;
     }
     frameRef.current = dl;
-    paintedRef.current = { frame: dl, zoom, sheet: activeSheet, viewport, handle };
     let version: string | null = null;
     try {
       version = handle ? handle.version() : null;
     } catch {}
+    paintedRef.current = { frame: dl, zoom, sheet: activeSheet, viewport, handle, version };
     const painted: PaintMark = {
       generation: generationRef.current,
       mutation: mutationRef.current,
@@ -1952,6 +1952,12 @@ export function XlsxEditorContent({
     showRejected(activeSheetRef.current);
   }, [focusContainer, coordinator, showRejected]);
 
+  const rowsForSelection = useCallback((handle: WorkbookHandle, sheet: number, range: CellRange) => {
+    const painted = paintedRef.current;
+    if (painted?.sheet !== sheet || painted.handle !== handle) return undefined;
+    return selectionHidden(painted.frame.grid).workbookRows(handle, sheet, range, painted.version);
+  }, []);
+
   const captureTarget = useCallback(() => {
     const handle = handleRef.current;
     const selection = selectionRef.current;
@@ -1962,14 +1968,17 @@ export function XlsxEditorContent({
   /** The writes clearing `target` once plugins allowed them, or null when refused. */
   const gatedClear = useCallback(
     ({ handle, sheet, range }: CellTarget, source: 'clear-key' | 'cut'): CellInputEdit[] | null => {
-      const edits = clearedCells(range, () => handle.selectionData(sheet, 0, 0, 'usedRange').usedRange);
+      const runs = source === 'clear-key' ? rowsForSelection(handle, sheet, range) : undefined;
+      if (runs?.length === 0) return null;
+      const edits = clearedCells(range, () => handle.selectionData(sheet, 0, 0, 'usedRange').usedRange, runs);
       if (!edits) { setError(t('editor.clearExceedsLimit')); return null; }
+      if (runs && !edits.length) return null;
       const cleared = gateOutcome(gateClear(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
         t('commands.reasons.hostStarting'),
         source === 'cut' ? { tooMany: t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }) } : undefined));
       return Array.isArray(cleared) ? cleared : null;
     },
-    [t, gateOutcome, editGate]
+    [t, gateOutcome, editGate, rowsForSelection]
   );
 
   // an input write clearing `target`, while its workbook is still open and writable.
@@ -2952,7 +2961,7 @@ export function XlsxEditorContent({
     afterPaint,
     focusGrid: focusContainer,
   };
-  useXlsxCommandBinding(commandController, bridge);
+  useXlsxCommandBinding(commandController, bridge, rowsForSelection);
   useCommandShortcuts(commandController, rootRef, { shortcuts, onShortcutIssue });
 
   const startComposition = (source: InputDraft['source']) => {

@@ -1,3 +1,4 @@
+import { commentLiveness } from '../../../../shared/office-session/docxReview';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import { PeerMetadataError } from './peerMetadata';
 import { decodeEncodedSelection } from './encodedSelection';
@@ -984,6 +985,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     acceptChange: target => { ensureUndo(); return JSON.parse(session.accept_change(JSON.stringify(target))); },
     rejectChange: target => { ensureUndo(); return JSON.parse(session.reject_change(JSON.stringify(target))); },
+    ...commentLiveness(session),
     resolveComment: (commentId) =>
       JSON.parse(session.resolve_comment(commentId)) as YrsResolvedCommentAnchor[],
     paragraphSegments: (story, indices) =>
