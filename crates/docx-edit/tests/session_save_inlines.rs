@@ -220,7 +220,7 @@ fn saves_suggested_deletion_inside_a_hyperlink() {
     let doc = &parts["word/document.xml"];
     assert!(doc.contains(UNTOUCHED));
     assert!(doc.contains(
-        r#"<w:del w:id="1" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:hyperlink w:anchor="dest"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:del>"#
+        r#"<w:del w:id="1" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:hyperlink w:anchor="dest"><w:r><w:delText>link</w:delText></w:r></w:hyperlink></w:del>"#
     ));
 }
 
@@ -326,4 +326,54 @@ fn saves_edits_beside_inline_math() {
     assert!(doc.contains("See Eq: "), "{doc}");
     assert!(doc.contains("oMath"), "{doc}");
     assert!(doc.contains(UNTOUCHED));
+}
+
+#[test]
+fn text_in_a_break_only_paragraph_keeps_the_break_before_the_new_text() {
+    for kind in ["page", "column"] {
+        let run = format!(
+            r#"<w:r w:rsidR="00123456"><w:rPr><w:b/></w:rPr><w:br w:type="{kind}"/></w:r>"#
+        );
+        let body = format!(r#"<w:p w14:paraId="1A000014">{run}</w:p>"#);
+        let session = open(&package(&body, ""));
+        session
+            .insert_text("body", "1A000014", 0, "New", None, None)
+            .unwrap();
+        let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+        let parts = xml_parts(&saved.bytes);
+        let doc = &parts["word/document.xml"];
+        // Explicit column breaks are represented as story atoms. They retain their
+        // break type through the model writer. A zero-width page break keeps its run.
+        let expected = if kind == "page" {
+            run
+        } else {
+            r#"<w:br w:type="column"/>"#.to_owned()
+        };
+        assert!(
+            doc.find(&expected).unwrap() < doc.find("New").unwrap(),
+            "{doc}"
+        );
+        assert_eq!(doc.matches("<w:br ").count(), 1);
+        assert!(!doc.contains("lastRenderedPageBreak"));
+    }
+}
+
+#[test]
+fn leading_text_insert_keeps_bookmarks_and_source_paragraph_properties() {
+    let start = r#"<w:bookmarkStart w:id="1" w:name="title"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="1"/>"#;
+    for before in [true, false] {
+        let (head, tail) = if before { (end, "") } else { ("", end) };
+        let body = format!(
+            r#"<w:p w14:paraId="1A000015"><w:pPr><w:kinsoku/><w:wordWrap/></w:pPr>{start}{head}<w:r><w:t>abc</w:t></w:r>{tail}</w:p>"#
+        );
+        let session = open(&package(&body, ""));
+        session
+            .insert_text("body", "1A000015", 0, "X", None, None)
+            .unwrap();
+        let saved = session.save_docx(&SessionSaveOptions::default()).unwrap();
+        let parts = xml_parts(&saved.bytes);
+        let doc = &parts["word/document.xml"];
+        assert!(doc.contains(&body.replace("abc", "Xabc")), "{doc}");
+    }
 }

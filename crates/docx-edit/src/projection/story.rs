@@ -496,12 +496,9 @@ fn finish_paragraph(
         .state
         .markers
         .has_raw_marks_in_range(story.state.paragraph_start, story.state.offset)
-        || items.iter().any(|item| {
-            matches!(
-                &item.segment.content,
-                SegmentContent::OtherEmbed { kind, .. } if kind == "rawInline"
-            )
-        })
+        || items
+            .iter()
+            .any(|item| matches!(&item.segment.content, SegmentContent::OtherEmbed { .. }))
         || source.is_some_and(|source| breaks::holds_kept_word_inline(&source.content));
     if holds_kept_element {
         content = breaks::with_live_leading_page(content, live_breaks);

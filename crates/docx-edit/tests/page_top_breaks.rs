@@ -1,7 +1,5 @@
-//! Space before at the top of a page, measured against Word: at
-//! compatibilityMode 15 Word spends the space before of a paragraph that
-//! breaks its own page (pageBreakBefore or a leading page break run);
-//! below 15 it keeps it unless suppressSpBfAfterPgBrk spends the run's.
+//! In compatibility mode 15 a paragraph with pageBreakBefore spends space
+//! before. A leading page break run keeps it unless suppressSpBfAfterPgBrk is set.
 
 use docx_edit::{EngineSession, bridge::RenderEnv, seed_from_docx};
 use serde_json::{Value, json};
@@ -127,14 +125,14 @@ fn compat15_spends_space_before_after_page_break_before() {
 }
 
 #[test]
-fn compat15_spends_space_before_after_a_leading_break_run() {
+fn compat15_preserves_space_before_after_a_leading_break_run() {
     let body = format!(
         "<w:p><w:r><w:t>FILLER</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before=\"480\"/></w:pPr>{BREAK}<w:r><w:t>TARGET</w:t></w:r></w:p>"
     );
     let output = render(&document(&body, LETTER, Some(&compat(15, ""))));
     let (page, y) = target(&output);
     assert_eq!(page, 2);
-    assert!((y - TOP).abs() < 0.01, "{y}");
+    assert!((y - TOP - BEFORE).abs() < 0.01, "{y}");
 }
 
 #[test]

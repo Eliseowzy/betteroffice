@@ -296,9 +296,13 @@ pub struct DefaultsIn {
 #[serde(rename_all = "camelCase")]
 pub struct CompatIn {
     #[serde(default)]
+    pub compatibility_mode: Option<f64>,
+    #[serde(default)]
     pub no_leading: bool,
     #[serde(default)]
     pub do_not_expand_shift_return: bool,
+    #[serde(default)]
+    pub balance_single_byte_double_byte_width: bool,
     #[serde(default)]
     pub space_shrink_limit: Option<f32>,
     #[cfg(test)]
@@ -318,6 +322,8 @@ pub struct CompatIn {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunIn {
+    #[serde(default)]
+    pub display_code: bool,
     pub kind: String,
     #[serde(default)]
     pub text: Option<String>,
@@ -412,6 +418,9 @@ pub struct RunIn {
     /// grows the line above and below the baseline instead of sitting on it.
     #[serde(default)]
     pub baseline_depth: Option<f32>,
+    /// An inline drawing lowered by the surrounding run's w:position.
+    #[serde(default)]
+    pub position_px: Option<f32>,
     /// Anchor placement; only presence affects floating detection.
     #[serde(default)]
     pub position: Option<serde::de::IgnoredAny>,
@@ -504,6 +513,8 @@ pub struct AttrsIn {
     /// provide the resolved family's requested style chain.
     #[serde(default)]
     pub list_marker_font_family: Option<String>,
+    #[serde(default)]
+    pub list_marker_east_asia: Option<String>,
     /// Points.
     #[serde(default)]
     pub list_marker_font_size: Option<f32>,
@@ -522,10 +533,15 @@ pub struct AttrsIn {
     /// activating grid type. `None` (or non-positive) disables snapping.
     #[serde(default)]
     pub doc_grid_pitch_px: Option<f32>,
+    #[serde(default)]
+    pub doc_grid_char_space_px: Option<f32>,
     /// Paragraph-level `w:snapToGrid` opt-out. `None` is the OOXML default
     /// (on); `Some(false)` disables snapping for the whole paragraph.
     #[serde(default)]
     pub snap_to_grid: Option<bool>,
+    /// `w:overflowPunct` allows one eligible mark beyond the line edge.
+    #[serde(default)]
+    pub overflow_punct: Option<bool>,
     /// `w:autoSpaceDE` opt-out — the space between East Asian and Latin
     /// letters. `None` is the OOXML default (on).
     #[serde(default, rename = "autoSpaceDE")]

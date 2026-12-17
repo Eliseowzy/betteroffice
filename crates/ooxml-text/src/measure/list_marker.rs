@@ -249,6 +249,9 @@ fn marker_text_width(
         base,
         input.font_chains,
         (attrs.list_marker_bold, attrs.list_marker_italic, family),
+        attrs.list_marker_east_asia.as_deref(),
+        false,
+        crate::AutoSpace::from_options(attrs.auto_space_de, attrs.auto_space_dn),
         &[],
         shaped_run,
     )?;
@@ -293,4 +296,48 @@ fn marker_tab_stop(
         (Some(c), Some(g)) => Some(c.min(g)),
         (c, g) => c.or(g),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::measure::MeasureInput;
+
+    #[test]
+    fn mixed_marker_keeps_the_east_asian_slot_and_numeric_spacing() {
+        let mut store = FontStore::new();
+        let latin = store
+            .register_slice(include_bytes!(
+                "../../tests/fonts/LiberationSans-Regular.ttf"
+            ))
+            .unwrap();
+        let east = store
+            .register_slice(include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf"))
+            .unwrap();
+        let mut input: MeasureInput = serde_json::from_value(serde_json::json!({
+            "block":{"kind":"paragraph","runs":[],"attrs":{"listMarker":"가5가","listMarkerSuffix":"nothing",
+            "listMarkerFontFamily":"Western","listMarkerEastAsia":"Korean"}},
+            "fontChains":{"western|0|0":[latin.to_u32()],"korean|0|0":[east.to_u32()]},
+            "defaults":{"fontFamily":"Western","fontSize":12.0},"maxWidth":300.0
+        })).unwrap();
+        let measure = |input: &MeasureInput| {
+            measure_inline_list_marker(&store, &input.as_request(), 300.0, false)
+                .unwrap()
+                .unwrap()
+        };
+        let spaced = measure(&input);
+        let runs = &spaced.shape.as_ref().unwrap().runs;
+        assert_eq!(
+            runs.iter().map(|r| r.font_id).collect::<Vec<_>>(),
+            [east.to_u32(), latin.to_u32(), east.to_u32()]
+        );
+        assert!(
+            runs.iter()
+                .flat_map(|run| &run.glyphs)
+                .all(|g| g.glyph_id != 0)
+        );
+        input.block.attrs.as_mut().unwrap().auto_space_dn = Some(false);
+        let compact = measure(&input);
+        assert!((spaced.width - compact.width - 8.0).abs() < 0.001);
+    }
 }

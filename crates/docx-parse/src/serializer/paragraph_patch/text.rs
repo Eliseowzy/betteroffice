@@ -244,11 +244,36 @@ pub(super) fn write(
             return Err(conflict("text and run edits overlap"));
         }
         ranges.push((edit.from, edit.to));
+        let drawing_edge = patch.text_edits.len() == 1
+            && patch.run_edits.is_empty()
+            && !lowered.cells.is_empty()
+            && edit.donor == DonorV1::Pilcrow
+            && drawing_edge(lowered, edit);
+        let fixed_bookmarks = !lowered.markers.is_empty()
+            && patch.text_edits.len() == 1
+            && (drawing_edge
+                || (edit.from == 0
+                    && edit.to == 0
+                    && ((lowered.runs.is_empty() && edit.donor == DonorV1::Pilcrow)
+                        || matches!(edit.donor, DonorV1::At { at: 0 }))))
+            && lowered
+                .xml
+                .nodes
+                .iter()
+                .filter(|node| node.is_range_marker())
+                .all(|node| {
+                    node.parent == Some(0)
+                        && (node.word("bookmarkStart") || node.word("bookmarkEnd"))
+                });
         if lowered
-            .markers
+            .fences
             .iter()
-            .chain(&lowered.fences)
             .any(|&at| edit.from <= at && at <= edit.to)
+            && !standalone_breaks(lowered)
+            || lowered
+                .markers
+                .iter()
+                .any(|&at| edit.from <= at && at <= edit.to && !fixed_bookmarks)
         {
             return Err(Failure::structure(
                 "marker: text edit touches a marker or fence",
@@ -350,7 +375,7 @@ pub(super) fn write(
                 }
                 changed_runs.insert(donor.run);
             }
-            (None, DonorV1::Pilcrow) if lowered.cells.is_empty() => {
+            (None, DonorV1::Pilcrow) if lowered.cells.is_empty() || drawing_edge => {
                 if empty_insert.is_some() {
                     return Err(donor_error("multiple empty insertions"));
                 }
@@ -846,6 +871,51 @@ fn write_run(
     Ok(replacement)
 }
 
+// Page and column breaks have zero text width. When they are the paragraph's
+// only content, append the new run after them without rewriting the hard break.
+fn standalone_breaks(lowered: &Lowered) -> bool {
+    let nodes = &lowered.xml.nodes;
+    lowered.cells.is_empty()
+        && !lowered.fences.is_empty()
+        && nodes[0]
+            .children
+            .iter()
+            .all(|&n| nodes[n].word("r") || nodes[n].word("pPr"))
+        && lowered.runs.iter().all(|run| {
+            let children = &nodes[run.node].children;
+            children.iter().any(|&n| nodes[n].word("br"))
+                && children
+                    .iter()
+                    .all(|&n| Some(n) == run.properties || nodes[n].word("br"))
+        })
+}
+
+// Keep source runs intact. Only direct, nonempty drawing runs may donate an edge.
+// The caller checks edge bookmarks separately from comments and other fences.
+fn drawing_edge(lowered: &Lowered, edit: &TextEditV1) -> bool {
+    let nodes = &lowered.xml.nodes;
+    let edge = if edit.from == 0 {
+        lowered.runs.first()
+    } else {
+        lowered.runs.last()
+    };
+    edit.from == edit.to
+        && (edit.from == 0 || edit.from == lowered.len)
+        && nodes[0].children.iter().all(|&n| {
+            nodes[n].word("r")
+                || nodes[n].word("pPr")
+                || nodes[n].word("bookmarkStart")
+                || nodes[n].word("bookmarkEnd")
+        })
+        && lowered.runs.iter().all(|run| run.from < run.to)
+        && edge.is_some_and(|run| {
+            nodes[run.node]
+                .children
+                .iter()
+                .all(|&n| Some(n) == run.properties || super::lower::drawing(&nodes[n]))
+        })
+}
+
 fn write_empty(
     source: &str,
     lowered: &Lowered,
@@ -868,8 +938,11 @@ fn write_empty(
     if empty.len() > 1 {
         return Err(donor_error("multiple empty runs"));
     }
+    // At a drawing edge the pilcrow merely identifies the insertion position.
+    // Its direct formatting belongs to the paragraph end, not the new run.
     let ppr_rpr = lowered
         .ppr
+        .filter(|_| lowered.cells.is_empty())
         .map(|at| lowered.xml.child(at, "rPr"))
         .transpose()?
         .flatten();
@@ -881,9 +954,37 @@ fn write_empty(
     let defaults = direct_mark_attrs(original)?;
     let mut content = String::new();
     for insert in &edit.insert {
-        let mut effective = insert.inherit.clone();
+        // A new run beside a drawing or break only needs direct properties. An absent
+        // inherited value (for instance a font) is not an explicit reset.
+        let mut effective = if lowered.cells.is_empty() && lowered.fences.is_empty() {
+            insert.inherit.clone()
+        } else {
+            Attrs::new()
+        };
         for (key, direct) in &defaults {
+            // A direct typeface supersedes the inherited theme in the same slot.
+            // Keeping both invents a theme reset when saving an empty donor.
+            if key == "fontFamily"
+                && let Some(font) = effective.get_mut(key).and_then(Value::as_object_mut)
+            {
+                for slot in ["ascii", "hAnsi", "cs", "eastAsia"] {
+                    if direct.get(slot).is_some() {
+                        font.remove(&format!("{slot}Theme"));
+                    }
+                }
+            }
             overlay_default(effective.entry(key.clone()).or_insert(Value::Null), direct);
+        }
+        if let Some(font) = effective
+            .get_mut("fontFamily")
+            .and_then(Value::as_object_mut)
+            && insert
+                .attrs
+                .get("fontFamily")
+                .and_then(|value| value.get("hint"))
+                .is_none()
+        {
+            font.remove("hint");
         }
         let deltas = attr_deltas(&effective, &insert.attrs);
         let properties =
@@ -926,6 +1027,16 @@ fn write_empty(
             source,
             vec![(lowered.xml.nodes[run.node].span.clone(), content)],
         )
+    } else if !lowered.cells.is_empty() {
+        let at = if edit.from == 0 {
+            lowered.xml.nodes[lowered.runs[0].node].span.start
+        } else {
+            // Append outside any trailing bookmarks, never between the drawing
+            // and a closing marker that belongs to its original range.
+            let nodes = &lowered.xml.nodes;
+            nodes[*nodes[0].children.last().unwrap()].span.end
+        };
+        apply_bytes(source, vec![(at..at, content)])
     } else {
         insert_into_root(source, &lowered.xml.nodes[0], &content, false)
     }
@@ -1103,10 +1214,13 @@ fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document = crate::xml::parse_xml(source.as_bytes(), "", &mut budget)
         .map_err(|_| Failure::structure("invalid paragraph mark properties"))?;
-    let formatting = crate::formatting::parse_run_properties(document.root(), None);
+    let formatting = crate::inline::parse_inline_run_properties(document.root(), None);
     let formatting = serde_json::to_value(formatting)
         .map_err(|_| Failure::structure("invalid paragraph mark properties"))?;
     let mut attrs = Attrs::new();
+    if let Some(effects) = formatting.get("modernEffects") {
+        attrs.insert("modernTextEffects".into(), json!({"effects":effects}));
+    }
     for key in ["bold", "italic", "allCaps", "smallCaps", "hidden"] {
         if let Some(value) = formatting.get(key) {
             attrs.insert(key.to_owned(), value.clone());
@@ -1133,15 +1247,10 @@ fn direct_mark_attrs(source: &str) -> Result<Attrs, Failure> {
     }
     for (key, source) in [("fontFamily", "fontFamily"), ("underline", "underline")] {
         if let Some(value) = formatting.get(source) {
-            let mut value = value.clone();
-            if key == "fontFamily" {
-                if let Some(object) = value.as_object_mut() {
-                    object.remove("hint");
-                }
-            } else if value.get("style").and_then(Value::as_str) == Some("none") {
+            if key == "underline" && value.get("style").and_then(Value::as_str) == Some("none") {
                 continue;
             }
-            attrs.insert(key.to_owned(), value);
+            attrs.insert(key.to_owned(), value.clone());
         }
     }
     if let Some(color) = formatting.get("color")

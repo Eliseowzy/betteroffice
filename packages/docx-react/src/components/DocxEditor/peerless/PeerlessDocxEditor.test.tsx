@@ -2063,6 +2063,20 @@ test('worker shell save flushes pending edits and calls host callbacks without a
   expect(coreSession).not.toHaveBeenCalled();
 });
 
+test('an in-flight draft survives unmount without firing the explicit save callbacks', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const onSave = mock(() => {});
+  const onSaveRequest = mock(async () => true);
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} onSave={onSave} onSaveRequest={onSaveRequest} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const draft = ref.current!.saveDraft!();
+  view.unmount();
+  expect(await draft).toEqual(Uint8Array.of(4, 5).buffer);
+  expect(onSave).not.toHaveBeenCalled();
+  expect(onSaveRequest).not.toHaveBeenCalled();
+  expect(requests.filter(({ type }) => type === 'save')).toHaveLength(1);
+});
+
 test('worker onSave receives an info object with each save', async () => {
   const ref = createRef<DocxEditorRef>();
   const onSave = mock<NonNullable<DocxEditorProps['onSave']>>(() => {});

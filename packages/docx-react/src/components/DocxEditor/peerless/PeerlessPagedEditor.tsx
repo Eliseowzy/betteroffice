@@ -686,9 +686,10 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     let clickCount = 1;
     if (!drag) {
       const previous = click.current;
+      // Scrolling can place a different line under the same screen point.
       clickCount = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
-        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous.count % 3 + 1 : 1;
-      click.current = { time: event.timeStamp, x: event.clientX, y: event.clientY, pageId: page.page.pageId, count: clickCount, press: presses.current };
+        Math.hypot(x - previous.x, y - previous.y) * zoom < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous.count % 3 + 1 : 1;
+      click.current = { time: event.timeStamp, x, y, pageId: page.page.pageId, count: clickCount, press: presses.current };
     } else click.current = null;
     const capture = () => captureSelectionIntent({
       kind: drag ? 'drag' : 'point',
@@ -804,7 +805,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     <CanvasA11yLiveRegion active getSelectionContext={getSelectionContext} notifyRef={notify} />
     <div ref={column} data-docx-caret-host style={{ position: 'relative', width: width * zoom, height: height * zoom, marginLeft: 'auto', marginRight: 'auto' }}>
       <PeerlessInput admission={binding.admission} viewStore={binding.viewStore} textareaRef={input} autoFocus={autoFocus}
-        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} onPasteFragment={onPasteFragment}
+        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} onPasteImage={pictures?.paste} onPasteFragment={onPasteFragment}
         pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder}
         onPasteOptionsLiveChange={binding.setPasteOptionsLive}
         caretHostRef={column} zoom={zoom} onNavigateCell={onNavigateCell} />
@@ -1010,6 +1011,7 @@ export interface PeerlessTableResize {
 
 /** @internal */
 export interface PeerlessPictureMoves {
+  paste?(file: File): boolean;
   canMove(): boolean;
   canMoveInline(): boolean;
   move(intent: PeerlessPropertyIntent): void;

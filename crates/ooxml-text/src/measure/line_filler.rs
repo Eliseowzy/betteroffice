@@ -7,8 +7,8 @@
 //!
 //! - Trailing spaces retain their advance but do not force a word to wrap.
 //!   [`WRAP_SLACK_PX`] absorbs floating-point rounding at the line edge.
-//! - A word too wide for a whole line is chopped: the current line takes what
-//!   fits, then each following line takes the longest cluster prefix that
+//! - A word too wide for a whole line starts afresh after a word space.
+//!   Each line then takes the longest cluster prefix that
 //!   fits, with a forced minimum of one cluster so filling always terminates.
 //!   Cuts land on cluster boundaries, so no ligature, combining sequence or
 //!   surrogate pair is ever split.
@@ -120,6 +120,8 @@ struct LineState {
     tail_char: u32,
     width: f32,
     space_width: f32,
+    ea_space_width: f32,
+    ea_space_em: f32,
     /// The room R measured where a word continuing into the next run began.
     word_room: Option<f32>,
     max_font_size_pt: f32,
@@ -127,8 +129,10 @@ struct LineState {
     font_extents: FontExtents,
     max_plain_space_start_size_pt: f32,
     max_visible_size_pt: f32,
-    /// Tallest inline-image footprint on the line.
+    /// Inline drawing extents on either side of the shared text baseline.
     max_image_height_px: f32,
+    image_depth_px: f32,
+    multiple_lowered_drawings: bool,
     math_ascent_px: f32,
     math_depth_px: f32,
     available: f32,
@@ -141,6 +145,22 @@ struct LineState {
     contributions: Vec<LineContribution>,
     shrink_budget: f32,
     shrink_marks: u32,
+}
+
+/// The last mark can use the white space at the line edge independently.
+fn line_shrink(sum: f32, marks: u32, end: f32, paragraph_end: bool, dense_cell: bool) -> f32 {
+    if end > 0.0 && paragraph_end {
+        // Allow up to one more em inside the last line, in addition to the half-em edge.
+        sum.min(3.0 * end)
+    } else if end > 0.0 {
+        end + usable_shrink(sum - end, marks - 1)
+    } else if dense_cell && marks > 0 {
+        // With no word spacing to absorb an overrun, a dense cell
+        // allows one average mark of interior compression.
+        sum / marks as f32
+    } else {
+        usable_shrink(sum, marks)
+    }
 }
 
 fn usable_shrink(sum: f32, marks: u32) -> f32 {
@@ -190,9 +210,10 @@ struct LineContribution {
     level: u8,
     logical_order: u32,
     shaped_cluster: bool,
-    is_space: bool,
+    compressible_space: bool,
     is_fit_space: bool,
     ea_space: bool,
+    may_overflow: bool,
     shrink: f32,
 }
 
@@ -353,6 +374,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             tail_char: 0,
             width: 0.0,
             space_width: 0.0,
+            ea_space_width: 0.0,
+            ea_space_em: 0.0,
             word_room: None,
             max_font_size_pt: p.default_font_size_pt,
             max_font: None,
@@ -360,6 +383,8 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             max_plain_space_start_size_pt: 0.0,
             max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
+            image_depth_px: 0.0,
+            multiple_lowered_drawings: false,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
             available: first_available,
@@ -475,8 +500,18 @@ pub(super) fn empty_paragraph_extent(
         .and_then(|value| value.before)
         .unwrap_or(0.0)
         .max(0.0);
-    let skip = floats::clear_full_width_band_y(paragraph_y_offset, before + line_height, zones)
-        - paragraph_y_offset;
+    // Extra leading below an empty mark is available to a wrapped object.
+    let collision_height = if compat.compatibility_mode.is_some_and(|mode| mode >= 15.0)
+        && snap_pitch_px.is_none()
+        && floor_applies(&rule)
+    {
+        line_height.min(content.height())
+    } else {
+        line_height
+    };
+    let skip =
+        floats::clear_full_width_band_y(paragraph_y_offset, before + collision_height, zones)
+            - paragraph_y_offset;
     let float_skip_before = (skip > 0.0).then_some(skip);
 
     let mut total = line_height + float_skip_before.unwrap_or(0.0);
@@ -560,15 +595,19 @@ impl Filler<'_> {
         if let Some(depth) = img.depth {
             self.cur.math_ascent_px = self.cur.math_ascent_px.max(img.height - depth);
             self.cur.math_depth_px = self.cur.math_depth_px.max(depth);
-        } else if img.height > self.cur.max_image_height_px
-            && (!matches!(self.rule, wm::LineSpacingRule::Exact { .. })
-                || self
-                    .p
-                    .runs
-                    .get(ri as usize)
-                    .is_some_and(|run| run.position.is_some()))
-        {
-            self.cur.max_image_height_px = img.height;
+        } else {
+            let run = self.p.runs.get(ri as usize);
+            if !matches!(self.rule, wm::LineSpacingRule::Exact { .. })
+                || run.is_some_and(|r| r.position.is_some())
+            {
+                let drop = run
+                    .and_then(|r| r.position_px)
+                    .filter(|v| v.is_finite() && *v < 0.0 && -*v <= img.height)
+                    .map_or(0.0, |v| -v);
+                self.cur.max_image_height_px = self.cur.max_image_height_px.max(img.height - drop);
+                self.cur.multiple_lowered_drawings |= drop > 0.0 && self.cur.image_depth_px > 0.0;
+                self.cur.image_depth_px = self.cur.image_depth_px.max(drop);
+            }
         }
         self.record_atomic(ri, 0, 1, img.width, img.bidi_level);
         self.cur.width += img.width;
@@ -616,7 +655,7 @@ impl Filler<'_> {
     /// whole line cannot be stranded, so the tab keeps its line for that.
     fn fill_tab_run(&mut self, run_index: usize, t: PreparedTab) -> Result<(), MeasureError> {
         let ri = run_index as u32;
-        let following = self.following_width_after(run_index);
+        let following = &self.p.prepared[run_index + 1..];
         let mut tab = self.tab_width(following);
         let word = if tab.reserves_following {
             0.0
@@ -634,6 +673,10 @@ impl Filler<'_> {
         }
 
         self.update_max_font(t.font_size_pt, t.metrics_font, 0.0);
+        if self.cur.max_visible_size_pt > 0.0 {
+            self.cur.max_plain_space_start_size_pt =
+                self.cur.max_plain_space_start_size_pt.max(t.font_size_pt);
+        }
         self.record_atomic(ri, 0, 1, tab.width, t.bidi_level);
         self.cur.width += tab.width;
         self.cur.tail_run = ri;
@@ -643,12 +686,11 @@ impl Filler<'_> {
 
     /// Width of what the tab has to fit beside it on this line: the span up to
     /// the first break opportunity, which can run past the end of one text run.
-    /// Unlike [`Self::following_width_after`], which sums declared width for an
-    /// `end` stop to anchor on, this counts only content that shares the line —
-    /// an own-line image never does, and a floating one carries no line width.
+    /// Unlike the declared width for an `end` stop to anchor on, this counts
+    /// only content that shares the line. An own-line image never does, and
+    /// a floating image carries no line width.
     fn first_word_after(&self, tab_index: usize) -> f32 {
-        let mut width = 0.0f32;
-        for prun in &self.p.prepared[tab_index + 1..] {
+        for (index, prun) in self.p.prepared.iter().enumerate().skip(tab_index + 1) {
             match prun {
                 PreparedRun::Tab(_) | PreparedRun::LineBreak | PreparedRun::OwnLineImage(_) => {
                     break;
@@ -658,26 +700,24 @@ impl Filler<'_> {
                         continue;
                     }
                     let end = t.breaks.first().copied().unwrap_or(t.chars.len());
-                    width += visible_span_width(&t.chars[..end], t.letter_spacing);
-                    if !t.breaks.is_empty() {
-                        break;
-                    }
+                    let lead = wrapping_width(&t.chars[..end], t.letter_spacing);
+                    // At a run boundary, use the same break decision as the
+                    // text filler. A formatting change need not join two words.
+                    return if end == t.chars.len() {
+                        lead + self.continuations[index]
+                    } else {
+                        lead
+                    };
                 }
-                PreparedRun::Field(f) => {
-                    width += f.width;
-                    break;
-                }
-                PreparedRun::InlineImage(img) => {
-                    width += img.width;
-                    break;
-                }
+                PreparedRun::Field(f) => return f.width,
+                PreparedRun::InlineImage(img) => return img.width,
                 PreparedRun::SkippedImage { .. } | PreparedRun::Hidden { .. } => {}
             }
         }
-        width
+        0.0
     }
 
-    fn tab_width(&self, following: f32) -> tabs::TabAdvance {
+    fn tab_width(&mut self, following: &[PreparedRun]) -> tabs::TabAdvance {
         let line_x = self.cur.width + self.cur.left_offset;
         let is_first_line = self.lines.is_empty();
         let content_x = self.p.indent_left_px
@@ -698,6 +738,25 @@ impl Filler<'_> {
             && self.cur.segment_zones.as_deref().is_none_or(
                 |segments| matches!(segments, [segment] if segment.available_width == full_width),
             );
+        // Word 2010 and earlier allow a final right tab past the margin.
+        // Never extend a cell, a float exclusion or another line's width.
+        if line_edge_is_paragraph_edge
+            && !self.p.in_table_cell
+            && self
+                .p
+                .compat
+                .compatibility_mode
+                .is_some_and(|mode| (1.0..=14.0).contains(&mode))
+            && let Some(edge) = tabs::terminal_right_edge(
+                content_x,
+                self.p.tabs,
+                tabs::px_to_twips(self.p.indent_left_px),
+                following,
+                self.p.default_tab_twips,
+            )
+        {
+            self.cur.available = self.cur.available.max(self.cur.width + edge - content_x);
+        }
         tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
@@ -707,27 +766,6 @@ impl Filler<'_> {
             line_edge_is_paragraph_edge,
             self.p.default_tab_twips,
         )
-    }
-
-    /// Sums inline widths until the next tab or line break — what `end` and
-    /// `center` stops anchor on. Every image kind contributes its declared
-    /// width here, floating and own-line images included, even though neither
-    /// adds width to the line advance itself.
-    fn following_width_after(&self, tab_index: usize) -> f32 {
-        let mut width = 0.0f32;
-        for prun in &self.p.prepared[tab_index + 1..] {
-            match prun {
-                PreparedRun::Tab(_) | PreparedRun::LineBreak => break,
-                PreparedRun::Text(t) => width += span_width(&t.chars, t.letter_spacing),
-                PreparedRun::Field(f) => width += f.width,
-                // Every image kind contributes declared width after a tab.
-                PreparedRun::InlineImage(img) => width += img.width,
-                PreparedRun::OwnLineImage(img) => width += img.width,
-                PreparedRun::SkippedImage { width: w, .. } => width += w,
-                PreparedRun::Hidden { .. } => {}
-            }
-        }
-        width
     }
 
     /// Fills a text run word by word, a word being the span up to the next
@@ -754,13 +792,32 @@ impl Filler<'_> {
             // the line it ends (TypesetRow.width keeps trailing spaces).
             let word = &t.chars[char_idx..next_break];
             let word_width = span_width(word, t.letter_spacing);
-            let fitting_width = visible_span_width(word, t.letter_spacing);
+            let fitting_width = wrapping_width(word, t.letter_spacing);
             let joined_width = if next_break == t.chars.len() {
-                fitting_width + self.continuations.get(ri as usize).copied().unwrap_or(0.0)
+                let next = self.continuations[ri as usize];
+                if next > 0.0
+                    && self
+                        .p
+                        .runs
+                        .get(ri as usize)
+                        .is_some_and(|run| run.display_code)
+                {
+                    word_width + next
+                } else {
+                    fitting_width + next
+                }
             } else {
                 fitting_width
             };
-            let wrap_width = if joined_width <= self.p.body_width + WRAP_SLACK_PX {
+            // A nonbreaking continuation may exceed a full line. Move its
+            // leading word at the last legal break before resorting to a
+            // cluster split inside the continuation on the next line.
+            let wrap_width = if joined_width <= self.p.body_width + WRAP_SLACK_PX
+                || (char_idx > 0
+                    && joined_width > fitting_width
+                    && matches!(self.p.prepared.get(ri as usize + 1),
+                        Some(PreparedRun::Text(next)) if next.chars.first().is_some_and(|c| c.content.has_nbsp)))
+            {
                 joined_width
             } else {
                 fitting_width
@@ -768,14 +825,57 @@ impl Filler<'_> {
             let carried_room = self.cur.word_room.take();
             let word_shrink: f32 = word.iter().map(|c| c.shrink).sum();
             let word_marks = word.iter().filter(|c| c.shrink > 0.0).count() as u32;
-            let shrink_room = usable_shrink(
-                self.cur.shrink_budget + word_shrink,
+            let last = word.iter().rev().find(|c| !c.is_fit_space);
+            let end = last.map_or(0.0, |c| c.shrink);
+            let budget = self.cur.shrink_budget + word_shrink;
+            let at_end = next_break == t.chars.len() && ri as usize + 1 == self.p.prepared.len();
+            let shrink_room = line_shrink(
+                budget,
                 self.cur.shrink_marks + word_marks,
+                end,
+                at_end,
+                self.p.in_table_cell
+                    && self.cur.space_width == 0.0
+                    && self.cur.ea_space_width == 0.0,
             );
 
-            if fitting_width - word_shrink > self.cur.available + WRAP_SLACK_PX {
-                // Overlong unbreakable word: fill the remaining space on the
-                // current line, then hard-break with at least one character.
+            // Exhaust interior bearings before hanging the ink at the edge.
+            // The last unbreakable group can recover up to half its own
+            // width beyond its marks, including the remaining half-mark.
+            let shrink_room = if end > 0.0
+                && budget > end
+                && joined_width == fitting_width
+                && last.is_some_and(|c| c.may_overflow)
+            {
+                shrink_room.max((budget + end).min(word_shrink + fitting_width * 0.5))
+            } else {
+                shrink_room
+            };
+            // An indivisible word can exceed the line while each style run
+            // fits alone. Do not treat the seam before NBSP as a legal break.
+            let splits_glued_word = char_idx == 0
+                && word[0].content.has_nbsp
+                && ri > 0
+                && self.continuations[ri as usize - 1] > 0.0
+                && self.cur.width + fitting_width - word_shrink
+                    > self.cur.available + WRAP_SLACK_PX;
+            if splits_glued_word || fitting_width - word_shrink > self.cur.available + WRAP_SLACK_PX
+            {
+                // Use the preceding word space before splitting the word.
+                // A formatting boundary or indentation alone is not a word space.
+                if self
+                    .cur
+                    .contributions
+                    .last()
+                    .is_some_and(|c| c.is_fit_space)
+                    && self
+                        .cur
+                        .contributions
+                        .iter()
+                        .any(|c| c.shaped_cluster && !c.is_fit_space)
+                {
+                    self.start_new_line(ri, utf16_at(t, char_idx))?;
+                }
                 let mut chunk_start = 0usize;
                 while chunk_start < word.len() {
                     let space_left = self.cur.available - self.cur.width + WRAP_SLACK_PX;
@@ -812,7 +912,11 @@ impl Filler<'_> {
 
             let moves_down = self.cur.width > 0.0
                 && ((t.letter_spacing < 0.0
-                    && self.cur.width > self.cur.available + WRAP_SLACK_PX)
+                    && self.cur.width > self.cur.available + WRAP_SLACK_PX
+                    // A run boundary inside trailing spaces does not end the
+                    // overhang, even when the next run uses tighter tracking.
+                    && !(self.cur.contributions.last().is_some_and(|c| c.is_fit_space)
+                        && word.iter().all(|c| c.is_fit_space)))
                     || (fitting_width > 0.0
                         && !self.keeps_word(wrap_width, shrink_room, carried_room)));
             if moves_down {
@@ -859,7 +963,8 @@ impl Filler<'_> {
         if !self.p.justify
             || self.cur.width + wrap_width
                 - shrink_room
-                - self.cur.space_width * self.p.space_shrink_limit
+                - (self.cur.space_width + self.cur.ea_space_width.min(self.cur.ea_space_em))
+                    * self.p.space_shrink_limit
                 > self.cur.available + WRAP_SLACK_PX
         {
             return false;
@@ -907,9 +1012,10 @@ impl Filler<'_> {
             level,
             logical_order: run_index.saturating_mul(1_000_000),
             shaped_cluster: false,
-            is_space: false,
+            compressible_space: false,
             is_fit_space: false,
             ea_space: false,
+            may_overflow: false,
             shrink: 0.0,
         });
     }
@@ -935,8 +1041,26 @@ impl Filler<'_> {
             {
                 self.cur.max_visible_size_pt = cluster.font_size_pt;
             }
-            if cluster.is_space && !cluster.ea_space {
-                self.cur.space_width += cluster.advance_with_spacing(spacing).max(0.0);
+            let mut compressible_space = false;
+            if cluster.is_space {
+                let width = cluster.advance_with_spacing(spacing).max(0.0);
+                if cluster.ea_space {
+                    if self
+                        .p
+                        .compat
+                        .compatibility_mode
+                        .is_some_and(|mode| mode >= 15.0)
+                        && width >= pt_to_px(cluster.font_size_pt) * 0.5
+                    {
+                        compressible_space = true;
+                        self.cur.ea_space_width += width;
+                        self.cur.ea_space_em =
+                            self.cur.ea_space_em.max(pt_to_px(cluster.font_size_pt));
+                    }
+                } else {
+                    compressible_space = true;
+                    self.cur.space_width += width;
+                }
             }
             self.update_max_font(
                 cluster.font_size_pt,
@@ -957,9 +1081,10 @@ impl Filler<'_> {
                     .saturating_mul(1_000_000)
                     .saturating_add(cluster.logical_order),
                 shaped_cluster: true,
-                is_space: cluster.is_space,
+                compressible_space,
                 is_fit_space: cluster.is_fit_space,
                 ea_space: cluster.ea_space,
+                may_overflow: cluster.may_overflow,
                 shrink: cluster.shrink,
             });
         }
@@ -992,6 +1117,7 @@ impl Filler<'_> {
     fn visible_size_for_space_filter(&self) -> Option<f32> {
         let mut visible_height = 0.0_f32;
         let mut whitespace_height = 0.0_f32;
+        let mut trailing_tabs = false;
         let mut observe = |content: TextContent, size_pt, font| {
             if content.has_nbsp {
                 return false;
@@ -1013,11 +1139,27 @@ impl Filler<'_> {
             match run {
                 PreparedRun::Text(text) => {
                     for c in self.line_clusters(index, text) {
-                        if !observe(c.content, c.font_size_pt, c.metrics_font) {
+                        if (trailing_tabs && !c.content.only_plain_spaces)
+                            || !observe(c.content, c.font_size_pt, c.metrics_font)
+                        {
                             return None;
                         }
                     }
                 }
+                // A trailing tab and the formatting spaces after it affect
+                // the advance only. A later visible glyph cancels this rule.
+                PreparedRun::Tab(_) if index > self.cur.head_run as usize => trailing_tabs = true,
+                // A leading tab followed by oversized plain spaces forms a
+                // single indentation. Preserve both advances without letting
+                // the indentation's font raise the visible text's line box.
+                PreparedRun::Tab(tab)
+                    if index == self.cur.head_run as usize
+                        && tab.font_size_pt > self.cur.max_visible_size_pt
+                        && matches!(self.p.prepared.get(index + 1),
+                            Some(PreparedRun::Text(text))
+                                if text.font_size_pt == tab.font_size_pt
+                                    && !text.chars.is_empty()
+                                    && text.chars.iter().all(|c| c.content.only_plain_spaces)) => {}
                 PreparedRun::Hidden { .. } => {}
                 PreparedRun::LineBreak
                 | PreparedRun::Field(_)
@@ -1141,21 +1283,36 @@ impl Filler<'_> {
                 .map_or(0, |i| i + 1);
             let parts = &mut self.cur.contributions[..end];
             let visible_width = parts.iter().map(|part| part.advance).sum::<f32>();
-            let space_width = parts
-                .iter()
-                .filter(|part| part.is_space && !part.ea_space)
-                .map(|part| part.advance.max(0.0))
-                .sum::<f32>();
-            if visible_width > self.cur.available && space_width > 0.0 {
-                let compression = (visible_width - self.cur.available)
-                    .min(space_width * self.p.space_shrink_limit);
-                for part in parts
-                    .iter_mut()
-                    .filter(|part| part.is_space && !part.ea_space)
-                {
-                    part.advance -= part.advance.max(0.0) / space_width * compression;
+            if visible_width > self.cur.available && self.p.space_shrink_limit > 0.0 {
+                let mut remaining = visible_width - self.cur.available;
+                for east in [false, true] {
+                    if remaining <= 0.0 || (east && self.cur.ea_space_em == 0.0) {
+                        break;
+                    }
+                    let width: f32 = parts
+                        .iter()
+                        .filter(|p| p.compressible_space && p.ea_space == east)
+                        .map(|p| p.advance.max(0.0))
+                        .sum();
+                    if width <= 0.0 {
+                        continue;
+                    }
+                    // Adjacent East Asian spaces share one em of shrinkable width per line.
+                    let limit = if east {
+                        width.min(self.cur.ea_space_em)
+                    } else {
+                        width
+                    };
+                    let reduction = remaining.min(limit * self.p.space_shrink_limit);
+                    for part in parts
+                        .iter_mut()
+                        .filter(|p| p.compressible_space && p.ea_space == east)
+                    {
+                        part.advance -= part.advance.max(0.0) / width * reduction;
+                    }
+                    self.cur.width -= reduction;
+                    remaining -= reduction;
                 }
-                self.cur.width -= compression;
             }
         }
         if self.cur.shrink_budget > 0.0 {
@@ -1169,14 +1326,27 @@ impl Filler<'_> {
             let visible_width = parts.iter().map(|part| part.advance).sum::<f32>();
             let over = visible_width - self.cur.available;
             let budget: f32 = parts.iter().map(|part| part.shrink).sum();
-            let room = usable_shrink(
-                budget,
-                parts.iter().filter(|part| part.shrink > 0.0).count() as u32,
-            );
             if over > WRAP_SLACK_PX && budget > 0.0 {
-                let compression = over.min(room);
-                for part in parts.iter_mut().filter(|part| part.shrink > 0.0) {
-                    part.advance -= part.shrink / budget * compression;
+                let (last, rest) = parts.split_last_mut().expect("positive shrink budget");
+                // A hanging glyph still needs its advance for the caret,
+                // selection and any trailing spaces.
+                let hangs = last.may_overflow && last.shrink > 0.0 && over > budget + WRAP_SLACK_PX;
+                let compression = if hangs {
+                    (over - last.advance).clamp(0.0, (budget - last.shrink).max(0.0))
+                } else {
+                    over.min(budget)
+                };
+                let edge = if hangs {
+                    0.0
+                } else {
+                    last.shrink.min(compression)
+                };
+                last.advance -= edge;
+                if compression > edge && budget > last.shrink {
+                    let ratio = (compression - edge) / (budget - last.shrink);
+                    for part in rest.iter_mut().filter(|part| part.shrink > 0.0) {
+                        part.advance -= part.shrink * ratio;
+                    }
                 }
                 self.cur.width -= compression;
             }
@@ -1193,19 +1363,38 @@ impl Filler<'_> {
                 .unwrap_or_else(|| self.cur.font_extents.line_box()),
             None => self.markless_box(size_px),
         };
+        let text_box = content;
         if self.cur.math_ascent_px > content.ascent {
             content.ascent = self.cur.math_ascent_px;
         }
         if self.cur.math_depth_px > content.descent {
             content.descent = self.cur.math_depth_px;
         }
-        let ruled = self.ruled_box(content);
+        let mut ruled = self.ruled_box(content);
+        if self.cur.math_ascent_px > 0.0
+            && !self.line_may_snap()
+            && matches!(self.rule, wm::LineSpacingRule::Auto { line_240ths } if line_240ths > 240)
+        {
+            ruled.leading = self.ruled_box(text_box).leading;
+        }
         let mut text_line_height = ruled.height();
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
         let mut line_height = text_line_height;
 
-        if self.cur.max_image_height_px > line_height {
+        let image_depth = self.cur.image_depth_px;
+        if self.cur.multiple_lowered_drawings
+            && self.cur.max_font.is_some()
+            && matches!(self.rule, wm::LineSpacingRule::Auto { line_240ths } if line_240ths >= 240)
+            && !self.line_may_snap()
+        {
+            // With multiple lowered drawings the highest top and lowest bottom
+            // can belong to different objects. Union their extents with the
+            // text at the shared baseline, then add text leading just once.
+            ascent = self.cur.max_image_height_px.max(content.ascent);
+            descent = image_depth.max(content.descent);
+            line_height = ascent + descent + ruled.leading;
+        } else if self.cur.max_image_height_px + image_depth > line_height {
             let image_h = self.cur.max_image_height_px;
             let buffer = content.descent;
             descent = buffer;
@@ -1238,12 +1427,15 @@ impl Filler<'_> {
                 } else {
                     0.0
                 };
-                descent = self.cur.math_depth_px;
+                descent = self.cur.math_depth_px.max(image_depth);
                 line_height = image_h + descent + added;
                 ascent = image_h;
             } else {
-                line_height = image_h + buffer;
-                ascent = image_h;
+                // Lowering a picture moves its adjacent text baseline up
+                // without resizing the picture or scaling it by line spacing.
+                descent += image_depth;
+                ascent = image_h.max(content.ascent);
+                line_height = ascent + descent;
             }
             content.ascent = content.ascent.max(ascent);
             content.descent = descent;
@@ -1445,6 +1637,8 @@ impl Filler<'_> {
             tail_char: char_utf16,
             width: 0.0,
             space_width: 0.0,
+            ea_space_width: 0.0,
+            ea_space_em: 0.0,
             word_room: None,
             max_font_size_pt: self.p.default_font_size_pt,
             max_font: None,
@@ -1452,6 +1646,8 @@ impl Filler<'_> {
             max_plain_space_start_size_pt: 0.0,
             max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
+            image_depth_px: 0.0,
+            multiple_lowered_drawings: false,
             math_ascent_px: 0.0,
             math_depth_px: 0.0,
             available,
@@ -1731,11 +1927,16 @@ fn word_continuations(prepared: &[PreparedRun], runs: &[RunIn]) -> Vec<f32> {
                     continuations[index] = width;
                 }
                 let end = t.breaks.first().copied().unwrap_or(t.chars.len());
-                let lead = visible_span_width(&t.chars[..end], t.letter_spacing);
+                let lead = wrapping_width(&t.chars[..end], t.letter_spacing);
                 let carried = if end == t.chars.len() {
                     continuations[index]
                 } else {
                     0.0
+                };
+                let lead = if carried > 0.0 && runs.get(index).is_some_and(|run| run.display_code) {
+                    span_width(&t.chars, t.letter_spacing)
+                } else {
+                    lead
                 };
                 next = Some((index, lead + carried));
             }
@@ -1750,19 +1951,32 @@ fn word_continuations(prepared: &[PreparedRun], runs: &[RunIn]) -> Vec<f32> {
 
 /// Whether text run `after` continues the word text run `before` ends in.
 fn runs_join(runs: &[RunIn], before: usize, after: usize) -> bool {
-    let last = runs
-        .get(before)
-        .and_then(|run| run.text.as_deref())
-        .and_then(|text| text.chars().next_back());
+    let previous = runs.get(before).and_then(|run| run.text.as_deref());
+    let last = previous.and_then(|text| text.chars().next_back());
     let next = runs
         .get(after)
         .and_then(|run| run.text.as_deref())
         .and_then(|text| text.chars().next());
+    if next.is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && previous.is_some_and(|text| text.ends_with("//") && !text.ends_with("://"))
+    {
+        return false;
+    }
     matches!((last, next), (Some(last), Some(next)) if !crate::line_break::break_allowed_between(last, next))
 }
 
 fn utf16_at(t: &PreparedText, i: usize) -> u32 {
     t.chars.get(i).map_or(t.utf16_len, |c| c.utf16_offset)
+}
+
+fn wrapping_width(chars: &[CharAdv], letter_spacing: f32) -> f32 {
+    let end = chars
+        .iter()
+        .rposition(|cluster| !cluster.is_fit_space)
+        .map_or(0, |i| {
+            i + usize::from(!chars[i].may_overflow || chars[i].shrink > 0.0)
+        });
+    span_width(&chars[..end], letter_spacing)
 }
 
 pub(super) fn visible_span_width(chars: &[CharAdv], letter_spacing: f32) -> f32 {
@@ -1859,7 +2073,10 @@ fn rule_from_spacing(spacing: Option<&SpacingIn>) -> wm::LineSpacingRule {
 /// *resolved* rule, not the raw `lineRule` string, so `lineUnit: "px"` — which
 /// resolves to `exact` — is not floored above the box it asked for.
 fn floor_applies(rule: &wm::LineSpacingRule) -> bool {
-    !matches!(rule, wm::LineSpacingRule::Exact { .. })
+    !matches!(
+        rule,
+        wm::LineSpacingRule::Exact { .. } | wm::LineSpacingRule::Auto { line_240ths: 0 }
+    )
 }
 
 #[cfg(test)]
@@ -1874,6 +2091,23 @@ mod tests {
 
     use super::*;
     use crate::font_store::FontStore;
+
+    #[test]
+    fn trailing_mark_retains_its_own_compression_room() {
+        assert_eq!(line_shrink(18.0, 3, 6.0, false, false), 14.0);
+        assert_eq!(line_shrink(18.0, 3, 6.0, true, false), 18.0);
+        assert_eq!(line_shrink(30.0, 5, 6.0, true, false), 18.0);
+        assert_eq!(line_shrink(18.0, 3, 0.0, true, false), 9.0);
+        assert_eq!(line_shrink(6.0, 1, 6.0, true, false), 6.0);
+    }
+
+    #[test]
+    fn a_cell_limits_interior_shrink_but_keeps_the_edge_mark() {
+        assert_eq!(line_shrink(0.0, 0, 0.0, false, true), 0.0);
+        assert_eq!(line_shrink(18.0, 3, 0.0, false, true), 6.0);
+        assert_eq!(line_shrink(18.0, 3, 6.0, false, true), 14.0);
+        assert_eq!(line_shrink(18.0, 3, 6.0, true, true), 18.0);
+    }
 
     #[test]
     fn usable_shrink_thins_out_as_marks_are_added() {
@@ -1897,6 +2131,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    may_overflow: false,
                     ea_space: false,
                     content: TextContent::from_chars("a".chars()),
                     level: 0,
@@ -1905,6 +2140,7 @@ mod tests {
                     metrics_font: id,
                     baseline_shift_px: 0.0,
                     shrink: 0.0,
+                    auto_space_after: 0.0,
                 },
                 CharAdv {
                     utf16_offset: 1,
@@ -1913,6 +2149,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    may_overflow: false,
                     ea_space: false,
                     content: TextContent::from_chars("😀".chars()),
                     level: 0,
@@ -1921,6 +2158,7 @@ mod tests {
                     metrics_font: id,
                     baseline_shift_px: 0.0,
                     shrink: 0.0,
+                    auto_space_after: 0.0,
                 },
                 CharAdv {
                     utf16_offset: 3,
@@ -1929,6 +2167,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    may_overflow: false,
                     ea_space: false,
                     content: TextContent::from_chars("b".chars()),
                     level: 0,
@@ -1937,6 +2176,7 @@ mod tests {
                     metrics_font: id,
                     baseline_shift_px: 0.0,
                     shrink: 0.0,
+                    auto_space_after: 0.0,
                 },
             ],
             shaped: Default::default(),
@@ -2001,6 +2241,7 @@ mod tests {
                     advance,
                     is_space: text == " ",
                     is_fit_space: text == " ",
+                    may_overflow: false,
                     ea_space: false,
                     content: TextContent::from_chars(text.chars()),
                     level: 0,
@@ -2009,6 +2250,7 @@ mod tests {
                     metrics_font: font,
                     baseline_shift_px: 0.0,
                     shrink: 0.0,
+                    auto_space_after: 0.0,
                 };
                 offset += utf16_len;
                 cluster

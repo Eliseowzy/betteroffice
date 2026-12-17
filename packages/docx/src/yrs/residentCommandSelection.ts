@@ -520,7 +520,23 @@ export function resolveDocxSelectionIntent(
       }
     } else {
       anchor = focus;
-      if (point.clickCount >= 2) {
+      if (point.clickCount === 1 && hitRoot && projection && hit?.pos != null && hit.target === 'text') {
+        for (const start of [hit.pos, hit.pos - 1]) {
+          const node = projection.nodeAt(start);
+          if (node?.kind !== 'field' || node.attrs.fieldType !== 'MACROBUTTON' || node.attrs.fldLock ||
+            node.attrs.hasCachedResult || node.attrs.hyperlink || !node.attrs.displayText) continue;
+          const inside = queries.rangeRects(start, start + 1).some(rect => rect.pageIndex === page.pageIndex &&
+            x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height);
+          if (!inside) continue;
+          const from = atDisplay(hitRoot, start);
+          const to = atDisplay(hitRoot, start + 1);
+          if (from && to && from.story === to.story && from.paraId === to.paraId && to.offset === from.offset + 1) {
+            anchor = from;
+            focus = to;
+            break;
+          }
+        }
+      } else if (point.clickCount >= 2) {
         const text = paragraphText(reads, engine, focus);
         const [start, end] = point.clickCount >= 3 ? [0, text.length] : findWordBoundaries(text, focus.offset);
         anchor = { story: focus.story, paraId: focus.paraId, offset: start };

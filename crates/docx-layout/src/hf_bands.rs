@@ -66,7 +66,7 @@ use crate::display_list::{
     emit_hf_shape, emit_paragraph_fragment, emit_table_fragment, px, rotation_degrees,
     sanitized_href, table_total_width,
 };
-use crate::display_list::{Crop, ImagePrimitive, PageHeaderFooterRefsIn, ParagraphBlockIn};
+use crate::display_list::{Crop, ImagePrimitive, PageHeaderFooterRefsIn, PageRefs, StyleRefs};
 use crate::header_footer::{HeaderFooterKind, HeaderFooterType};
 use crate::mark_style::MarkStyles;
 
@@ -310,6 +310,29 @@ fn resolve_variant<'a>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn floating_header_table_aligns_with_its_anchor_before_rebasing() {
+        let mut page = PageIn::default();
+        page.size.w = 612.0;
+        page.margins.left = 72.0;
+        page.margins.right = 36.0;
+        page.margins.top = 72.0;
+        for (anchor, spec, expected) in [
+            ("margin", "right", 354.0),
+            ("page", "center", 159.0),
+            ("margin", "left", 0.0),
+        ] {
+            let position = serde_json::from_value(serde_json::json!({
+                "horzAnchor": anchor, "tblpXSpec": spec, "vertAnchor": "margin"
+            }))
+            .unwrap();
+            assert_eq!(
+                resolve_hf_floating_table_position(&position, &page, 36.0, 72.0, 150.0),
+                (expected, 36.0)
+            );
+        }
+    }
+
     fn variant(kind: HfKind, hf_type: HfType, r_id: &str) -> HfVariantIn {
         HfVariantIn {
             r_id: r_id.to_owned(),
@@ -549,7 +572,8 @@ pub(crate) fn compose_page_regions<'a>(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&'a ShapeFonts<'a>>,
-    style_refs: Option<&[Vec<&ParagraphBlockIn>]>,
+    style_refs: Option<&StyleRefs>,
+    page_refs: Option<&PageRefs>,
     change_bar_x: Option<f64>,
     mark_styles: &'static MarkStyles,
 ) -> (Option<HfRegion>, Option<HfRegion>) {
@@ -567,6 +591,7 @@ pub(crate) fn compose_page_regions<'a>(
             cached_page_totals,
             shape,
             style_refs,
+            page_refs,
             change_bar_x,
             mark_styles,
         )
@@ -583,6 +608,7 @@ pub(crate) fn compose_page_regions<'a>(
             cached_page_totals,
             shape,
             style_refs,
+            page_refs,
             change_bar_x,
             mark_styles,
         )
@@ -591,7 +617,7 @@ pub(crate) fn compose_page_regions<'a>(
 }
 
 /// Returns per-page PAGE/NUMPAGES widths when supplied.
-fn field_width_map(v: &HfVariantIn) -> Option<FieldWidthMap> {
+fn field_width_map(v: &HfVariantIn, page_index: usize) -> Option<FieldWidthMap> {
     if v.field_widths.is_empty() {
         return None;
     }
@@ -603,7 +629,7 @@ fn field_width_map(v: &HfVariantIn) -> Option<FieldWidthMap> {
                     fw.pm_start,
                     FieldWidthEntry {
                         fallback: fw.fallback_width,
-                        per_page: fw.per_page.clone(),
+                        resolved: fw.per_page.get(page_index).copied(),
                     },
                 )
             })
@@ -616,11 +642,12 @@ fn field_width_map(v: &HfVariantIn) -> Option<FieldWidthMap> {
 /// `page` and `margin` anchors are expressed against the page or the body
 /// margin box, so both are rebased onto the band; any other anchor is already
 /// band-relative. The caller adds the returned offsets to the region origin.
-fn resolve_hf_floating_table_position(
+pub(crate) fn resolve_hf_floating_table_position(
     floating: &FloatingTablePositionIn,
     page: &PageIn,
     flow_top: f64,
     flow_left: f64,
+    table_width: f64,
 ) -> (f64, f64) {
     let mut top = floating.tblp_y.unwrap_or(0.0);
     match floating.vert_anchor.as_deref() {
@@ -629,14 +656,19 @@ fn resolve_hf_floating_table_position(
         _ => {}
     }
 
-    let mut left = floating.tblp_x.unwrap_or(0.0);
-    match floating.horz_anchor.as_deref() {
-        Some("page") => left -= flow_left,
-        Some("margin") => left += page.margins.left - flow_left,
-        _ => {}
-    }
-
-    (left, top)
+    let content_width = page.size.w - page.margins.left - page.margins.right;
+    let (origin, width) = match floating.horz_anchor.as_deref() {
+        Some("page") => (-flow_left, page.size.w),
+        Some("margin") => (page.margins.left - flow_left, content_width),
+        _ => (0.0, content_width),
+    };
+    let offset = match floating.tblp_x_spec.as_deref() {
+        Some("left") => 0.0,
+        Some("center") => (width - table_width) / 2.0,
+        Some("right") => width - table_width,
+        _ => floating.tblp_x.unwrap_or(0.0),
+    };
+    (origin + offset, top)
 }
 
 /// Builds one band: geometry first, then the block stack, per the module rules.
@@ -651,13 +683,15 @@ fn compose_region(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&ShapeFonts<'_>>,
-    style_refs: Option<&[Vec<&ParagraphBlockIn>]>,
+    style_refs: Option<&StyleRefs>,
+    page_refs: Option<&PageRefs>,
     change_bar_x: Option<f64>,
     mark_styles: &'static MarkStyles,
 ) -> HfRegion {
     // Field widths are scoped to one header/footer variant.
-    let field_widths = field_width_map(v);
+    let field_widths = field_width_map(v, page_index);
     let ctx = RenderCtx {
+        body_frame: None,
         leader_fonts: None,
         page_number,
         page_label: page.page_label.clone(),
@@ -666,9 +700,12 @@ fn compose_region(
         cached_page_totals,
         shape,
         field_widths: field_widths.as_ref(),
+        #[cfg(feature = "pdf")]
+        bookmark_points: None,
         reservations: None,
         gridlines: None,
         style_refs,
+        page_refs,
         style_ref_last: kind == HfKind::Footer,
         change_bar_x,
         mark_styles,
@@ -715,6 +752,7 @@ fn compose_region(
                     .and_then(|s| s.before)
                     .unwrap_or(0.0);
                 let frag = ParagraphFragmentIn {
+                    line_numbers: None,
                     horizontal_frame: None,
                     block_id: block.id.clone(),
                     x: origin_x,
@@ -736,9 +774,11 @@ fn compose_region(
                 cursor += measure.total_height;
             }
             (BlockIn::Table(block), MeasureIn::Table(measure)) => {
+                let width = table_total_width(measure);
                 let (x, y, advance_cursor) = if let Some(floating) = block.floating.as_ref() {
-                    let (left, top) =
-                        resolve_hf_floating_table_position(floating, page, flow_top, origin_x);
+                    let (left, top) = resolve_hf_floating_table_position(
+                        floating, page, flow_top, origin_x, width,
+                    );
                     (origin_x + left, origin_y + top, false)
                 } else {
                     (origin_x, origin_y + cursor, true)
@@ -747,7 +787,7 @@ fn compose_region(
                     block_id: block.id.clone(),
                     x,
                     y,
-                    width: table_total_width(measure),
+                    width,
                     height: measure.total_height,
                     row_start: 0,
                     row_end: block.rows.len(),

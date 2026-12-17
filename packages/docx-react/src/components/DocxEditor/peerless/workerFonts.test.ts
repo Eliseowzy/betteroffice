@@ -1,12 +1,39 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { configureDefaultFonts } from '@betteroffice/docx/layout';
-import { customWorkerFontFaces, fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncoveredFontRequirements } from './workerFonts';
+import { customWorkerFontFaces, fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, shareFontData, uncoveredFontRequirements } from './workerFonts';
 
 const fontManager = await import('@betteroffice/fonts');
 
 afterEach(() => { mockFetch?.mockRestore(); configureDefaultFonts({}); });
 let mockFetch: ReturnType<typeof spyOn> | undefined;
+
+test('identical font bytes share a worker copy without changing slots or style descriptors', () => {
+  const data = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8);
+  const alias = { substituteOf: 0, family: 'Other' };
+  const different = Uint8Array.of(1, 2, 3, 4, 5, 6, 0, 8);
+  const fonts = [data, data.slice(), alias, different];
+  shareFontData(fonts);
+  const chains = { 'original|0|0': [0], 'original|1|0': [1], 'other|0|0': [2, 3] };
+  const env = structuredClone(fontEnvironmentForRegistrations(fonts, chains, [], []));
+  expect(env.chains).toEqual(chains);
+  expect(env.faces[0]).toMatchObject({ weight: 'normal' });
+  expect(env.faces[1]).toMatchObject({ weight: 'bold' });
+  expect(env.faces[2]).toEqual(alias);
+  const bytes = env.faces.map(face => 'data' in face ? face.data : undefined);
+  expect(bytes[0]).toBe(bytes[1]);
+  expect(bytes[3]).not.toBe(bytes[0]);
+  expect(bytes[3]).toEqual(different);
+});
+
+test('sharing respects unaligned view offsets and trailing bytes', () => {
+  const data = Uint8Array.of(8, 1, 2, 3, 4, 5, 6);
+  const fonts = [data.subarray(1, 6), data.slice(1, 6), data.subarray(2, 7), data.slice(2, 7)];
+  shareFontData(fonts);
+  expect(fonts[0]).toBe(fonts[1]);
+  expect(fonts[2]).toBe(fonts[3]);
+  expect(fonts[0]).not.toBe(fonts[2]);
+});
 
 test('registered base-face descriptors survive worker font environments', () => {
   const face = { family: 'BetterOffice Base Latin', bold: false, italic: false };

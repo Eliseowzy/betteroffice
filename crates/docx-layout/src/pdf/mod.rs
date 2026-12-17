@@ -193,6 +193,11 @@ impl<'a> PdfPainter<'a> {
         }
     }
 
+    #[doc(hidden)]
+    pub fn register_destination(&mut self, name: &str) -> bool {
+        self.resources.destinations.insert(name.to_owned())
+    }
+
     pub fn paint_page(
         &mut self,
         page: &DisplayPage,

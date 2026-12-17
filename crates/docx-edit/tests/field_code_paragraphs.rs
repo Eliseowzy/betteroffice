@@ -1,10 +1,4 @@
-//! A paragraph mark inside a complex field's code is part of the code, so
-//! Word hides it and joins the paragraph with the next one. Headers and
-//! footers show that join; the body keeps each paragraph. Each fixture holds
-//! IF fields whose code spans paragraph marks, followed by their results, on
-//! A4 at an exact 12pt pitch (`generate.py` rebuilds them). The page breaks
-//! and lines of `header-field-code-paragraphs` and the body fixtures were
-//! exported from Word 16.113.
+//! Fields whose instructions span multiple paragraphs in Word 16.113.
 
 use docx_edit::bridge::{RenderEnv, RevisionPreview};
 use docx_edit::structured::{
@@ -138,20 +132,17 @@ fn a_header_field_code_over_paragraph_marks_takes_one_line() {
 }
 
 #[test]
-fn body_field_codes_over_paragraph_marks_keep_their_paragraphs() {
-    for name in [
-        "body-field-code-paragraphs",
-        "body-field-code-adjacent",
-        "body-field-code-chained",
-        "body-field-code-nested",
+fn body_and_cell_field_instructions_do_not_add_paragraph_breaks() {
+    for (name, joined) in [
+        ("body-field-code-paragraphs", "Line 041 yes"),
+        ("body-field-code-adjacent", "Line 041 yes"),
+        ("body-field-code-chained", "Line 041 yes and again"),
+        ("body-field-code-nested", "Line 041 yes"),
     ] {
         let lines: Vec<_> = pages(&fixture(name)).concat();
-        let owner = |line: &String| line.starts_with("Line 041") || line.starts_with("Cell");
-        assert!(
-            !lines.iter().any(|line| owner(line) && line.contains("yes")),
-            "{name}"
-        );
-        assert!(lines.iter().any(|line| line.starts_with("yes")), "{name}");
+        assert_eq!(lines.len(), 280, "{name}");
+        assert_eq!(lines[40], joined, "{name}");
+        assert_eq!(lines[41], "Line 042", "{name}");
     }
     let engine = seeded(&fixture("cell-field-code-paragraphs"));
     let blocks: Value = serde_json::from_str(
@@ -172,7 +163,7 @@ fn body_field_codes_over_paragraph_marks_keep_their_paragraphs() {
         .iter()
         .map(|block| block_text(block).trim_end().to_owned())
         .collect();
-    assert_eq!(texts, ["Cell", "", "", "yes", "Cell end"]);
+    assert_eq!(texts, ["Cell yes", "Cell end"]);
 }
 
 #[test]
@@ -596,77 +587,96 @@ fn retained_display_refreshes_joined_run_positions() {
     assert_eq!(display(&engine), display(&fresh));
 }
 
-/// The editor maps a click's display position to a paragraph by counting each paragraph of the
-/// story as its length plus two; a joined header line keeps every part at its own positions, so a
-/// click in either part edits that part's paragraph.
 #[test]
-fn a_click_in_either_part_of_a_joined_header_line_edits_that_part() {
-    let engine = seeded(&fixture("header-field-code-paragraphs"));
-    let [owner, _, _, target] = field_paragraph_ids(&engine);
-    // (paragraph, offset, story index) of a display position
-    let display_loc = |position: u64| {
-        let (mut display_start, mut story_start, mut units) = (0_u64, 0_u64, 0_u64);
-        let mut located = None;
-        for segment in engine.doc().story_segments(HEADER).unwrap() {
-            match segment.content {
-                docx_edit::SegmentContent::Text(text) => {
-                    units += text.encode_utf16().count() as u64;
-                }
-                docx_edit::SegmentContent::OtherEmbed { .. } => units += 1,
-                docx_edit::SegmentContent::Pilcrow(properties) => {
-                    if display_start <= position {
-                        let offset = position - display_start - 1;
-                        located =
-                            Some((properties.para_id.to_string(), offset, story_start + offset));
+fn clicking_either_half_of_a_joined_line_edits_the_correct_paragraph() {
+    for (story, fixture_name, prefix) in [
+        (HEADER, "header-field-code-paragraphs", "Header 7 "),
+        ("body", "body-field-code-paragraphs", "Line 041 "),
+    ] {
+        let engine = seeded(&fixture(fixture_name));
+        let paragraphs = engine.doc().paragraphs(story).unwrap();
+        let i = paragraphs
+            .iter()
+            .position(|paragraph| paragraph.text.starts_with(prefix))
+            .unwrap();
+        let owner = paragraphs[i].para_id.clone();
+        let target = paragraphs[i + 3].para_id.clone();
+        let display_loc = |position: u64| {
+            let (mut display_start, mut story_start, mut units) = (0_u64, 0_u64, 0_u64);
+            let mut located = None;
+            for segment in engine.doc().story_segments(story).unwrap() {
+                match segment.content {
+                    docx_edit::SegmentContent::Text(text) => {
+                        units += text.encode_utf16().count() as u64;
                     }
-                    display_start += units + 2;
-                    story_start += units + 1;
-                    units = 0;
+                    docx_edit::SegmentContent::OtherEmbed { .. } => units += 1,
+                    docx_edit::SegmentContent::Pilcrow(properties) => {
+                        if display_start <= position {
+                            let offset = position - display_start - 1;
+                            located = Some((
+                                properties.para_id.to_string(),
+                                offset,
+                                story_start + offset,
+                            ));
+                        }
+                        display_start += units + 2;
+                        story_start += units + 1;
+                        units = 0;
+                    }
                 }
             }
-        }
-        located.unwrap()
-    };
-    let text_of = |para_id: &str| {
-        engine
-            .doc()
-            .paragraphs(HEADER)
-            .unwrap()
-            .into_iter()
-            .find(|paragraph| *paragraph.para_id == *para_id)
-            .unwrap()
-            .text
-    };
-    for (text, expected) in [("Header 7 ", &owner), ("yes", &target)] {
-        let blocks = lower(&engine, &RenderEnv::default());
-        let joined = blocks
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|block| block_text(block).trim_end().ends_with("Header 7 yes"))
-            .unwrap();
-        let run = joined["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|run| run["text"] == text)
-            .unwrap();
-        let (para_id, offset, index) = display_loc(run["pmStart"].as_f64().unwrap() as u64);
-        assert_eq!(&para_id, expected, "{text}");
-        assert_eq!(offset, 0, "{text}");
-        let other = if expected == &owner { &target } else { &owner };
-        let before = text_of(other);
-        engine
-            .doc()
-            .insert_text(
-                &EditCtx::local("", ""),
-                docx_edit::Position::new(HEADER, index as u32),
-                "Z",
-                FormatPolicy::Plain,
+            located.unwrap()
+        };
+        let text_of = |para_id: &str| {
+            engine
+                .doc()
+                .paragraphs(story)
+                .unwrap()
+                .into_iter()
+                .find(|paragraph| *paragraph.para_id == *para_id)
+                .unwrap()
+                .text
+        };
+        for (text, expected) in [(prefix, &owner), ("yes", &target)] {
+            let blocks: Value = serde_json::from_str(
+                &engine
+                    .lower_story_json(story, &RenderEnv::default())
+                    .unwrap(),
             )
             .unwrap();
-        assert!(text_of(expected).starts_with('Z'), "{text}");
-        assert_eq!(text_of(other), before, "{text}");
+            let joined = blocks
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|block| {
+                    block_text(block)
+                        .trim_end()
+                        .ends_with(&format!("{prefix}yes"))
+                })
+                .unwrap();
+            let run = joined["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|run| run["text"] == text)
+                .unwrap();
+            let (para_id, offset, index) = display_loc(run["pmStart"].as_f64().unwrap() as u64);
+            assert_eq!(&para_id, expected, "{text}");
+            assert_eq!(offset, 0, "{text}");
+            let other = if expected == &owner { &target } else { &owner };
+            let before = text_of(other);
+            engine
+                .doc()
+                .insert_text(
+                    &EditCtx::local("", ""),
+                    docx_edit::Position::new(story, index as u32),
+                    "Z",
+                    FormatPolicy::Plain,
+                )
+                .unwrap();
+            assert!(text_of(expected).starts_with('Z'), "{text}");
+            assert_eq!(text_of(other), before, "{text}");
+        }
     }
 }
 

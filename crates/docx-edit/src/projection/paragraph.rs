@@ -25,6 +25,7 @@ const TRUTHY_PROPERTIES: &[&str] = &[
 const PRESENT_PROPERTIES: &[&str] = &[
     "adjustRightInd",
     "afterAutospacing",
+    "overflowPunct",
     "autoSpaceDE",
     "autoSpaceDN",
     "beforeAutospacing",
@@ -38,6 +39,7 @@ const PRESENT_PROPERTIES: &[&str] = &[
 const AUTHORED_OVERRIDES: &[&str] = &[
     "adjustRightInd",
     "alignment",
+    "overflowPunct",
     "autoSpaceDE",
     "autoSpaceDN",
     "bidi",
@@ -118,7 +120,13 @@ pub(super) fn written(
             inherited = None;
         } else if numbering.is_some() || nested {
             resolved.retain(|key, _| {
-                ["autoSpaceDE", "autoSpaceDN", "adjustRightInd"].contains(&key.as_str())
+                [
+                    "overflowPunct",
+                    "autoSpaceDE",
+                    "autoSpaceDN",
+                    "adjustRightInd",
+                ]
+                .contains(&key.as_str())
             });
         } else {
             resolved.remove("indentLeft");

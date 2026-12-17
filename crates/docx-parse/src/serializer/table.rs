@@ -289,6 +289,15 @@ fn write_row(
     for (name, value) in &attributes {
         writer.dynamic_attribute(name, value);
     }
+    if let Some(margins) = row
+        .formatting
+        .as_ref()
+        .and_then(|f| f.cell_margin_exceptions.as_ref())
+    {
+        writer.start_element("w:tblPrEx");
+        write_margins(&mut writer, Some(margins), "w:tblCellMar");
+        writer.end_element();
+    }
     append_generated(&mut writer, &content);
     writer.end_element();
     Ok(writer.finish())

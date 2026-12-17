@@ -17,6 +17,8 @@ pub(crate) struct ResidentLoc {
 #[derive(Default, Deserialize)]
 pub(crate) struct ResidentRequest {
     pub ranges: Vec<[u64; 2]>,
+    #[serde(default, rename = "imageStarts")]
+    pub image_starts: Vec<f64>,
     pub selection: Option<[ResidentLoc; 2]>,
 }
 
@@ -34,6 +36,14 @@ pub(crate) struct ResidentParagraph {
     pub story_order: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<ResidentInlineControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<ResidentImage>>,
+}
+
+#[derive(Clone, Serialize)]
+struct ResidentImage {
+    offset: u64,
+    payload: BTreeMap<String, Any>,
 }
 
 /// An inline control node: its story offset in the paragraph and its display range.
@@ -252,6 +262,7 @@ impl ResidentGeometryIndex {
                             length: paragraph.length - expanded + paragraph.leading,
                             story_order: 0,
                             controls: Vec::new(),
+                            images: None,
                         }),
                         inline,
                     ));
@@ -680,6 +691,57 @@ impl EditingDoc {
         root: &str,
         request: &ResidentRequest,
     ) -> Result<ResidentGeometry, String> {
+        let mut geometry = self.indexed_geometry(root, request)?;
+        if request.image_starts.is_empty() {
+            return Ok(geometry);
+        }
+        // Placement is mutable even when the paragraph index is unchanged. Read it from
+        // the live story, keeping the picture data and unrelated embeds out of every frame.
+        for paragraph in &mut geometry.paragraphs {
+            if !request
+                .image_starts
+                .iter()
+                .any(|&start| start >= paragraph.from as f64 && start <= paragraph.to as f64)
+            {
+                continue;
+            }
+            let units = self.story_segment_units_at(&paragraph.story, &[paragraph.index])?;
+            let mut offset = 0;
+            let mut images = Vec::new();
+            for segment in units.into_iter().flatten() {
+                match segment.content {
+                    SegmentContent::Text(text) => {
+                        offset += text.encode_utf16().count() as u64;
+                        continue;
+                    }
+                    SegmentContent::OtherEmbed { kind, mut payload } if kind == "image" => {
+                        payload.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "displayMode"
+                                    | "wrapType"
+                                    | "wrap"
+                                    | "position"
+                                    | "transform"
+                                    | "noChangeAspect"
+                            )
+                        });
+                        images.push(ResidentImage { offset, payload });
+                    }
+                    _ => {}
+                }
+                offset += 1;
+            }
+            paragraph.images = Some(images);
+        }
+        Ok(geometry)
+    }
+
+    fn indexed_geometry(
+        &self,
+        root: &str,
+        request: &ResidentRequest,
+    ) -> Result<ResidentGeometry, String> {
         let epoch = self.committed_epoch();
         let revision = self.story_revisions.lock().unwrap().geometry;
         {
@@ -772,6 +834,42 @@ mod tests {
     }
 
     #[test]
+    fn image_placement_reads_use_story_offsets_without_media_payloads() {
+        let doc = EditingDoc::new(88012);
+        story(
+            &doc,
+            "body",
+            json!([
+                {"text":"A🎻"},
+                {"kind":"image", "src":"data:image/png;base64,AAA", "wrapType":"behind",
+                    "position":{"behindDoc":true}, "noChangeAspect":true, "transform":"rotate(30deg)"},
+                {"text":"甲"},
+                {"kind":"image", "src":"hidden", "displayMode":"float", "wrap":"square"},
+                {"kind":"pilcrow", "paraId":"first"},
+                {"text":"After"}, {"kind":"pilcrow", "paraId":"second"}
+            ]),
+        );
+        let plain = doc.resident_geometry("body", &whole(None)).unwrap();
+        let paragraph = &plain.paragraphs[0];
+        assert!(paragraph.images.is_none());
+        let request: ResidentRequest = serde_json::from_value(json!({
+            "ranges": [[0, 100]], "imageStarts": [paragraph.from + 3, paragraph.from + 5]
+        }))
+        .unwrap();
+        let geometry = doc.resident_geometry("body", &request).unwrap();
+        assert_eq!(
+            serde_json::to_value(&geometry.paragraphs[0].images).unwrap(),
+            json!([
+                {"offset":3, "payload":{"wrapType":"behind", "position":{"behindDoc":true},
+                    "noChangeAspect":true, "transform":"rotate(30deg)"}},
+                {"offset":5, "payload":{"displayMode":"float", "wrap":"square"}}
+            ])
+        );
+        assert!(geometry.paragraphs[1].images.is_none());
+        assert!(!serde_json::to_string(&geometry).unwrap().contains("base64"));
+    }
+
+    #[test]
     fn resident_queries_match_rebuilds_after_insertions_and_deletions() {
         let doc = EditingDoc::new(88001);
         story(
@@ -825,6 +923,7 @@ mod tests {
             ] {
                 let request = ResidentRequest {
                     ranges,
+                    image_starts: Vec::new(),
                     selection: Some([
                         ResidentLoc {
                             story: story.into(),
@@ -1053,6 +1152,7 @@ mod tests {
     fn whole(selection: Option<[ResidentLoc; 2]>) -> ResidentRequest {
         ResidentRequest {
             ranges: vec![[0, 10_000]],
+            image_starts: Vec::new(),
             selection,
         }
     }

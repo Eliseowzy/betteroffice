@@ -55,6 +55,8 @@ pub(super) fn touch_hidden_fields() {
 #[derive(Default)]
 pub(super) struct LoweringOutput {
     pub(super) map: LoweringMap,
+    /// Page positions encountered while lowering a table's cell paragraphs.
+    pub(super) cell_frames: Vec<(f64, f64)>,
     story_base: u32,
     paragraph_base: u32,
 }

@@ -8,7 +8,7 @@ pub(super) const PAGE: &str = r#"<w:pgSz w:w="5760" w:h="5760"/>"#;
 const LEAD: &str = "00002600";
 const KEPT: &str = "00002700";
 const RELEASED_PAGES: usize = 4;
-const RELEASED_DIGEST: u64 = 0x6302_e410_5b28_5ae3;
+const COLUMN_DIGEST: u64 = 0x2355_2420_506e_0cd5;
 const MARGIN_CHANGE_PAGES: usize = 4;
 const MARGIN_CHANGE_DIGEST: u64 = 0x1ac3_1774_7ad7_87fa;
 
@@ -264,13 +264,21 @@ fn picture_over_second_equal_column_lays_out_through_growing_inserts() {
 }
 
 #[test]
-fn picture_over_second_equal_column_lays_out_as_the_release_did() {
+fn picture_over_second_equal_column_matches_explicit_column_widths() {
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();
     let bytes = equal_columns(3, 60);
     let engine = seeded_engine(10032, &bytes);
     opened(&engine, &bytes);
-    assert_eq!(layout_digest(&engine), (RELEASED_PAGES, RELEASED_DIGEST));
+    let section = format!(
+        r#"<w:sectPr><w:type w:val="continuous"/>{PAGE}{}<w:cols w:num="3" w:space="360" w:equalWidth="0"><w:col w:w="1440" w:space="360"/><w:col w:w="1440" w:space="360"/><w:col w:w="1440"/></w:cols></w:sectPr>"#,
+        margins(360, 360)
+    );
+    let explicit = package(152, 60, &section);
+    let reference = seeded_engine(10033, &explicit);
+    opened(&reference, &explicit);
+    assert_eq!(layout_digest(&reference), (RELEASED_PAGES, COLUMN_DIGEST));
+    assert_eq!(layout_digest(&engine), layout_digest(&reference));
 }
 
 #[test]

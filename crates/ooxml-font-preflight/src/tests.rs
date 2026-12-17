@@ -609,7 +609,7 @@ fn text_boxes_use_paragraph_styles_and_direct_fonts() {
 }
 
 #[test]
-fn text_box_style_cascade_matches_body_except_own_languages_including_headers() {
+fn text_box_style_cascade_matches_body_and_run_languages_including_headers() {
     let styles = styles(
         r#"<w:style w:type="paragraph" w:styleId="Parent"><w:rPr><w:rFonts w:ascii="Paragraph" w:hAnsi="Paragraph" w:eastAsia="Paragraph CJK"/><w:b/><w:lang w:eastAsia="ja-JP"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Parent"/><w:rPr><w:i/></w:rPr></w:style><w:style w:type="character" w:styleId="AccentBase"><w:rPr><w:rFonts w:ascii="Character" w:hAnsi="Character" w:eastAsia="Character CJK"/><w:lang w:eastAsia="zh-TW"/></w:rPr></w:style><w:style w:type="character" w:styleId="Accent"><w:basedOn w:val="AccentBase"/><w:rPr><w:b/></w:rPr></w:style>"#,
     )
@@ -619,14 +619,13 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
         1,
     );
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="header" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#;
-    for (paragraph_properties, run_properties, family, bold, italic, body_script, box_script) in [
+    for (paragraph_properties, run_properties, family, bold, italic, script) in [
         (
             r#"<w:pStyle w:val="Child"/>"#,
             "",
             "Paragraph CJK",
             true,
             true,
-            "cjk-jp",
             "cjk-jp",
         ),
         (
@@ -635,7 +634,6 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
             "Character CJK",
             false,
             true,
-            "cjk-jp",
             "cjk-tc",
         ),
         (
@@ -644,17 +642,15 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
             "Direct CJK",
             true,
             false,
-            "cjk-jp",
             "cjk-sc",
         ),
-        ("", "", "Base", false, false, "cjk-kr", "cjk-kr"),
+        ("", "", "Base", false, false, "cjk-kr"),
         (
             r#"<w:pStyle w:val="Child"/><w:rPr><w:lang w:eastAsia="zh-TW"/></w:rPr>"#,
             r#"<w:lang w:eastAsia="ko-KR"/>"#,
             "Paragraph CJK",
             true,
             true,
-            "cjk-tc",
             "cjk-kr",
         ),
         (
@@ -664,7 +660,6 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
             true,
             true,
             "cjk-tc",
-            "cjk-tc",
         ),
         (
             r#"<w:pStyle w:val="Missing"/>"#,
@@ -672,7 +667,6 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
             "Base",
             false,
             false,
-            "cjk-kr",
             "cjk-kr",
         ),
     ] {
@@ -692,16 +686,8 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
             face.family == family
                 && face.bold == bold
                 && face.italic == italic
-                && face.scripts == [body_script]
+                && face.scripts == [script]
         }));
-        let mut expected_box_faces = expected.faces.clone();
-        for face in &mut expected_box_faces {
-            for script in &mut face.scripts {
-                if script.as_str() == body_script {
-                    *script = box_script.to_owned();
-                }
-            }
-        }
         for vml in [false, true] {
             let boxed = if vml {
                 format!(
@@ -733,7 +719,7 @@ fn text_box_style_cascade_matches_body_except_own_languages_including_headers() 
                 }
                 let result = docx_font_preflight(&zip(&parts, false)).unwrap();
                 assert_eq!(
-                    result.faces, expected_box_faces,
+                    result.faces, expected.faces,
                     "{paragraph}, vml={vml}, header={in_header}"
                 );
             }

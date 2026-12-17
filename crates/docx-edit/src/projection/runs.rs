@@ -778,7 +778,7 @@ fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
                 return;
             }
             InlineNode::ComplexField(field)
-                if !crate::seed::numeric_field_instruction(&field.instruction) =>
+                if !crate::seed::suppressed_field_instruction(&field.instruction) =>
             {
                 1 + [&field.structured_code, &field.structured_result]
                     .into_iter()

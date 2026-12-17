@@ -178,6 +178,8 @@ pub struct RunLanguageSlots {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFormatting {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub display_code: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -255,6 +257,8 @@ pub struct RunFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endnote_ref_id: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_mark_follows: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_ids: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_insertion: Option<bool>,
@@ -309,6 +313,9 @@ pub struct TabRun {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisPosition {
+    /// Drawing effects extending beyond the nominal shape, in layout pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_extent: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,6 +424,9 @@ pub struct ImageRun {
     pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_depth: Option<f64>,
+    /// Baseline shift of an inline drawing, from the host run's w:position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_px: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_rule: Option<bool>,
@@ -457,12 +467,10 @@ pub struct FieldRun {
     pub fmt: RunFormatting,
     pub field_type: String,
     /// Raw Word field type token, kept when `field_type` collapsed it to a
-    /// coarse category. Carried for announcement, and read to number SEQ
-    /// fields (see [`crate::sequence_fields`]); never evaluated otherwise.
+    /// coarse category. Used for announcements and SEQ numbering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_type: Option<String>,
-    /// Raw field instruction text, carried for a11y announcement. Only a SEQ
-    /// field's is read, to number it.
+    /// Word instruction for announcements, SEQ numbering and layout references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
     /// The result the field shows: Word's cached result, or a SEQ field's
@@ -648,6 +656,8 @@ pub struct ListNumPr {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphAttrs {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_starts: Vec<(String, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading_inline_box: Option<LeadingInlineBox>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -668,6 +678,8 @@ pub struct ParagraphAttrs {
     pub keep_next: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppress_line_numbers: Option<bool>,
     /// Authored false for default-on `w:widowControl`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widow_control: Option<bool>,
@@ -692,6 +704,10 @@ pub struct ParagraphAttrs {
     pub bidi: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<ParagraphBorders>,
+    #[serde(skip)]
+    pub grouped_border_before: bool,
+    #[serde(skip)]
+    pub grouped_border_after: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -706,6 +722,8 @@ pub struct ParagraphAttrs {
     pub list_marker_hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_marker_east_asia: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_font_size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -734,6 +752,9 @@ pub struct ParagraphAttrs {
     /// document-grid snapping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap_to_grid: Option<bool>,
+    /// Effective `w:overflowPunct` (§17.3.1.21).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overflow_punct: Option<bool>,
     /// Effective `w:autoSpaceDE` (§17.3.1.11) — the space Word inserts
     /// between East Asian and Latin text. Absent is the OOXML default (on);
     /// `Some(false)` opts the paragraph out.
@@ -750,6 +771,11 @@ pub struct ParagraphAttrs {
     /// gated to an activating grid type. `None` disables snapping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_grid_pitch_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_grid_char_space_px: Option<f64>,
+    /// Normal-style advance in pt when `w:adjustRightInd` is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_base_pt: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1212,6 +1238,10 @@ pub struct ShapeBlock {
     pub effects: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_body_properties: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_box: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_in_cell: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_distances: Option<BoxEdges>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1594,6 +1624,7 @@ impl PartialEq for ImageRun {
             inline_chart: _,
             inline_math: _,
             baseline_depth: _,
+            position_px: _,
             horizontal_rule: _,
             is_insertion: _,
             is_deletion: _,
@@ -1642,6 +1673,7 @@ impl PartialEq for ImageRun {
             && self.inline_chart == other.inline_chart
             && self.inline_math == other.inline_math
             && self.baseline_depth == other.baseline_depth
+            && self.position_px == other.position_px
             && self.horizontal_rule == other.horizontal_rule
             && self.is_insertion == other.is_insertion
             && self.is_deletion == other.is_deletion
@@ -1866,6 +1898,8 @@ impl PartialEq for ShapeBlock {
             scene: _,
             effects: _,
             text_body_properties: _,
+            text_box: _,
+            layout_in_cell: _,
             wrap_distances: _,
             position: _,
             wrap_type: _,
@@ -1898,6 +1932,8 @@ impl PartialEq for ShapeBlock {
             && self.scene == other.scene
             && self.effects == other.effects
             && self.text_body_properties == other.text_body_properties
+            && self.text_box == other.text_box
+            && self.layout_in_cell == other.layout_in_cell
             && self.wrap_distances == other.wrap_distances
             && self.position == other.position
             && self.wrap_type == other.wrap_type
@@ -2420,12 +2456,27 @@ pub struct HorizontalFrame {
     pub column_width: f64,
 }
 
+/// Margin labels for a body fragment. Resolved after pagination so a page
+/// can be displayed independently even in continuous numbering mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineNumbers {
+    pub first: u64,
+    pub count_by: u64,
+    pub distance: f64,
+}
+
 /// One page's slice of a paragraph: the measured line window
 /// `[from_line, to_line)`, its own document range, and the run slices those
 /// lines resolve to. `carried_from_prev` / `carried_to_next` mark a split.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphFragment {
+    /// A continuous section break can change numbering inside a page.
+    #[serde(skip)]
+    pub(crate) line_number_section: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_numbers: Option<Box<LineNumbers>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub horizontal_frame: Option<HorizontalFrame>,
     pub block_id: BlockId,
@@ -2726,6 +2777,8 @@ pub struct Page {
     pub(crate) float_bands: Vec<PageFloatBand>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
+    #[serde(skip)]
+    pub(crate) vertical_offset: f64,
     pub margins: PageMargins,
     /// Body flow margins when they differ from the anchor frame.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3447,6 +3500,15 @@ impl From<Option<u8>> for WordLayoutEra {
             Some(mode) if mode >= 15 => Self::Word2013,
             _ => Self::Legacy,
         }
+    }
+}
+
+impl FloatingTablePosition {
+    pub fn has_margin_offset(&self) -> bool {
+        self.vert_anchor.as_deref() == Some("margin")
+            && self
+                .tblp_y
+                .is_some_and(|offset| offset.is_finite() && offset > 0.)
     }
 }
 

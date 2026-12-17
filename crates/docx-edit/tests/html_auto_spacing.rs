@@ -140,6 +140,17 @@ fn body_gap(output: &Value, index: usize, twips: f64) {
 }
 
 #[test]
+fn explicit_adjacent_spacing_adds_only_with_html_spacing_disabled() {
+    let body = format!(
+        "{}{}",
+        paragraph(r#"w:after="200""#, ""),
+        paragraph(r#"w:before="220""#, "")
+    );
+    body_gap(&render(&body, false), 0, 220.0);
+    body_gap(&render(&body, true), 0, 420.0);
+}
+
+#[test]
 fn auto_sides_collapse_to_280_twips() {
     body_gap(&render(&paragraph(AUTO, "").repeat(2), false), 0, 280.0);
 }

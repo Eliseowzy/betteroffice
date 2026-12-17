@@ -1338,12 +1338,15 @@ function inlineContentForItem(
     case 'noteRef': {
       const footnote = item.payload.footnoteRefId;
       const endnote = item.payload.endnoteRefId;
+      const custom = typeof item.payload.customMarkFollows === 'boolean'
+        ? { customMarkFollows: item.payload.customMarkFollows }
+        : {};
       return {
         type: 'run',
         content: [
           footnote !== undefined
-            ? { type: 'footnoteRef', id: revisionId(footnote) }
-            : { type: 'endnoteRef', id: revisionId(endnote) },
+            ? { type: 'footnoteRef', id: revisionId(footnote), ...custom }
+            : { type: 'endnoteRef', id: revisionId(endnote), ...custom },
         ],
       };
     }

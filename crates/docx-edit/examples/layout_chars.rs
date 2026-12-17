@@ -39,71 +39,14 @@ fn main() {
     let embedded = embedded_faces(&parts);
     drop(parts);
     let package = envelope.document.package;
-    let mut sections: Vec<Value> = package
-        .document
-        .sections
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|section| json!({"sectionId": section.id, "properties": section.properties}))
-        .collect();
-    let last = sections
-        .last()
-        .map(|section| section["properties"].clone())
-        .unwrap_or_else(|| json!(package.document.final_section_properties));
-    sections.push(json!({"properties": last}));
-    let mut notes = Vec::new();
-    for (list, kind) in [
-        (&package.footnotes, "footnote"),
-        (&package.endnotes, "endnote"),
-    ] {
-        for note in list.iter().flatten() {
-            if note.note_type.is_empty() || note.note_type == "normal" {
-                notes.push(json!({"id": note.id as i64, "noteKind": kind, "height": 0}));
-            }
-        }
-    }
-
-    // Word falls back to its own defaults (11pt, the UI language's family) when docDefaults carry no run properties and there is no theme.
-    let word_default_family =
-        std::env::var("WORD_PARITY_DEFAULT_FAMILY").unwrap_or("DengXian".into());
-    let (mut render_env, default_family) = if package
-        .styles
-        .as_ref()
-        .and_then(|styles| styles.doc_defaults.as_ref())
-        .is_none_or(|defaults| defaults.r_pr.is_none())
-        && package.theme == Default::default()
-    {
-        (
-            json!({"docDefaultFontSize": 11}),
-            word_default_family.as_str(),
-        )
-    } else {
-        let styles = serde_json::to_value(&package.styles).unwrap_or_default();
-        let names = docx_edit::layout_request::paragraph_style_names(
-            styles["styles"].as_array().map_or(&[][..], Vec::as_slice),
-        );
-        (json!({"paragraphStyleNames": names}), "Calibri")
-    };
-    if package
-        .settings
-        .character_spacing_control
-        .as_deref()
-        .is_some_and(|value| value.starts_with("compressPunctuation"))
-    {
-        render_env["compressPunctuation"] = json!(true);
-    }
+    let model = serde_json::to_value(&package).expect("package");
     let engine = EngineSession::new(7);
     seed_from_docx(engine.doc(), &bytes).expect("seed docx");
-    let mut request = json!({
-        "bodyStory": "body",
-        "renderEnv": render_env,
-        "regions": {"sections": sections, "settings": package.settings},
-        "notes": {"contents": notes},
-    });
-    // The app's host is JavaScript, whose JSON writes whole floats as integers; match it.
-    request["measurement"] = json!({"defaults": {"fontSize": 11, "fontFamily": default_family}});
-    integral_floats_to_ints(&mut request);
+    let mut request = docx_edit::layout_request::region_layout_request(&model, 24.0);
+    request["measurement"] = docx_edit::layout_request::measurement(&model);
+    if let Ok(family) = std::env::var("WORD_PARITY_DEFAULT_FAMILY") {
+        request["measurement"]["defaults"]["fontFamily"] = json!(family);
+    }
     let request_text = request.to_string();
     let requirements: Vec<Value> = match engine.layout_font_requirements_json(&request_text) {
         Ok(text) => serde_json::from_str(&text).expect("requirements json"),
@@ -148,11 +91,18 @@ fn main() {
             .to_owned();
         let family = key.split('|').next().unwrap_or_default();
         let regular = format!("{family}|0|0");
-        let substitute = word_substitute(family).map(|name| format!("{name}|0|0"));
+        let info = package
+            .font_table
+            .fonts
+            .iter()
+            .find(|entry| entry.name.to_lowercase() == family);
+        let substitute = docx_edit::layout_request::missing_face(family, info);
+        let alternate = substitute.map(|name| format!("{}|0|0", name.to_lowercase()));
         let mut chain = Vec::new();
         for candidate in [key.as_str(), regular.as_str()]
             .into_iter()
-            .chain(substitute.as_deref())
+            .chain(alternate.as_deref())
+            .chain((family == "noto sans").then_some("arial|0|0"))
             .chain([FALLBACK_KEY])
         {
             let face = embedded.get(candidate);
@@ -166,18 +116,32 @@ fn main() {
                 chain.push(id);
             }
             if let Some(path) = file {
-                chain.push(register(path));
+                let id = register(path);
+                let id = if (candidate != key && candidate != regular) || family == "helvetica" {
+                    let metrics = substitute.unwrap_or(family);
+                    docx_layout::register_substitute_measure_font(id, metrics)
+                        .expect("substitute font")
+                } else {
+                    id
+                };
+                chain.push(id);
                 break;
+            }
+        }
+        if matches!(family, "noto sans cjk jp" | "noto serif cjk jp")
+            && fallbacks.contains_key(&key)
+        {
+            for candidate in ["simsun|0|0", "microsoft yahei|0|0"] {
+                if let Some(path) = font_files.get(candidate) {
+                    chain.push(register(path));
+                }
             }
         }
         assert!(!chain.is_empty(), "fallback font missing from FONTS.json");
         chains.insert(key, json!(chain));
     }
-    request["measurement"] = json!({
-        "fontChains": chains,
-        "defaults": {"fontSize": 11, "fontFamily": default_family},
-        "authoritativeShaping": true,
-    });
+    request["measurement"]["fontChains"] = json!(chains);
+    request["measurement"]["authoritativeShaping"] = json!(true);
 
     let layout = engine
         .layout_document_with_regions_json(&request.to_string())
@@ -206,6 +170,10 @@ fn main() {
         let mut regions = vec![&page["primitives"]];
         for hf in ["header", "footer"] {
             regions.push(&page[hf]["primitives"]);
+        }
+        for area in page["noteAreas"].as_array().into_iter().flatten() {
+            regions.push(&area["separatorPrimitives"]);
+            regions.push(&area["primitives"]);
         }
         for primitives in regions {
             for primitive in primitives.as_array().into_iter().flatten() {
@@ -246,14 +214,6 @@ fn embedded_faces(parts: &[(String, Vec<u8>)]) -> HashMap<String, u32> {
         Some((key, id))
     })
     .collect()
-}
-
-/// The face Word for Mac substitutes for an uninstalled Chinese font, as seen in its PDFs.
-fn word_substitute(family: &str) -> Option<&str> {
-    if let Some(base) = family.strip_suffix("_gb2312") {
-        return Some(base);
-    }
-    family.ends_with("_gbk").then_some("microsoft yahei")
 }
 
 /// Appends the characters a text or glyph-run primitive paints; containers recurse.
@@ -324,24 +284,6 @@ fn css_size_px(font: &str) -> f64 {
     font.split_whitespace()
         .find_map(|part| part.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()))
         .unwrap_or(16.0)
-}
-
-/// Rewrites every whole-valued float (1.0) as an integer (1), as JavaScript's JSON does.
-fn integral_floats_to_ints(value: &mut Value) {
-    match value {
-        Value::Number(n) => {
-            if let Some(f) = n.as_f64()
-                && n.is_f64()
-                && f.fract() == 0.0
-                && f.abs() < 9.0e15
-            {
-                *value = json!(f as i64);
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(integral_floats_to_ints),
-        Value::Object(map) => map.values_mut().for_each(integral_floats_to_ints),
-        _ => {}
-    }
 }
 
 #[test]

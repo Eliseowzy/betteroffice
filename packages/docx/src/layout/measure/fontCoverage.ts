@@ -2,14 +2,14 @@ export type FontCoverage = (character: string) => boolean;
 
 const BASE_LATIN_RANGES = [[0x20, 0x24f], [0x370, 0x4ff], [0x2000, 0x206f],
   [0x20a0, 0x20cf], [0x2190, 0x22ff], [0x25a0, 0x27bf], [0xfb00, 0xfb06]] as const;
-const BASE_LATIN_ALIASES = '\uf06f\uf076\uf0a7\uf0a8\uf0b7\uf0d8\uf0fc';
+const BASE_LATIN_EXTRAS = [...'\uf06f\uf076\uf0a7\uf0a8\uf0b7\uf0d8\uf0fc\uf03d😀'];
 
-function baseLatinCharacter(index: number): string | undefined {
+export function baseLatinCharacter(index: number): string | undefined {
   for (const [start, end] of BASE_LATIN_RANGES) {
     if (index <= end - start) return String.fromCodePoint(start + index);
     index -= end - start + 1;
   }
-  return BASE_LATIN_ALIASES[index];
+  return BASE_LATIN_EXTRAS[index];
 }
 
 export function charactersFromBits(bits = ''): string[] {
@@ -30,7 +30,7 @@ function baseLatinIndex(point: number): number | undefined {
     if (point >= start && point <= end) return offset + point - start;
     offset += end - start + 1;
   }
-  const alias = point >= 0 && point <= 0xffff ? BASE_LATIN_ALIASES.indexOf(String.fromCharCode(point)) : -1;
+  const alias = point >= 0 && point <= 0x10ffff ? BASE_LATIN_EXTRAS.indexOf(String.fromCodePoint(point)) : -1;
   return alias < 0 ? undefined : offset + alias;
 }
 
@@ -52,11 +52,11 @@ export function coverageFromBits(bits: string): FontCoverage {
 }
 
 export function baseLatinAlias(character: string): boolean {
-  return /^[\uf0b7\uf0a7\uf06f\uf0d8\uf0fc\uf076\uf0a8]$/u.test(character);
+  return /^[\uf0b7\uf0a7\uf06f\uf0d8\uf0fc\uf076\uf0a8\uf03d]$/u.test(character);
 }
 
 export function symbolFamily(family: string): boolean {
-  return /^(symbol|wingdings(?: [23])?)$/i.test(family.trim());
+  return /^(symbol|webdings|wingdings(?: [23])?)$/i.test(family.trim());
 }
 
 export function baseLatinCandidate(character: string, styled: boolean): boolean {
@@ -65,5 +65,5 @@ export function baseLatinCandidate(character: string, styled: boolean): boolean 
     (point >= 0x2000 && point <= 0x206f) || (point >= 0x20a0 && point <= 0x20cf) ||
     (!styled && ((point >= 0x370 && point <= 0x4ff) ||
       (point >= 0x2190 && point <= 0x22ff) || (point >= 0x25a0 && point <= 0x27bf) ||
-      (point >= 0xfb00 && point <= 0xfb06) || baseLatinAlias(character)));
+      (point >= 0xfb00 && point <= 0xfb06) || point === 0x1f600 || baseLatinAlias(character)));
 }

@@ -1,3 +1,5 @@
+import { readInlinePicture } from '../internals/inlinePicture';
+import { pictureWidth } from './pictureWidth';
 import { DocxSourceWorkerClient as ResidentEngineWorkerClient, takePreloadedDocxSourceWorker as takePreloadedResidentEngineWorker } from '@betteroffice/docx/worker';
 import { useWorkerHeaderFooterEditing } from '../hooks/useHeaderFooterEditing';
 import { InlineHeaderFooterEditor } from '../../InlineHeaderFooterEditor';
@@ -83,7 +85,7 @@ import type { TrackedChangeEntry } from '../../sidebar/cardUtils';
 import { reviewRevisionIds, type ReviewSidebarItem } from '../../sidebar/trackedChanges';
 import type { PeerlessDocumentSource, PeerlessEditSessionBinding, UsePeerlessEditSessionOptions } from '../hooks/usePeerlessEditSession';
 import { peerlessPreviewPaint, releaseWorkerPreview, WorkerDocumentPreview, workerPreviewPages, type WorkerPreviewJob } from './WorkerDocumentPreview';
-import { fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncoveredFontRequirements } from './workerFonts';
+import { fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, shareFontData, uncoveredFontRequirements } from './workerFonts';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DocxFontEnvironment } from '@betteroffice/docx/yrs';
 import { PeerlessPagedEditor } from './PeerlessPagedEditor';
@@ -226,6 +228,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const request = { ...documentProjection(), onSaveReport };
     return (await worker.current.save(request)).bytes;
   }, [documentProjection]);
+  const saveDraft = useCallback(async () => {
+    if (!worker.current) throw new Error('The document worker is not ready');
+    return worker.current.saveDraft(documentProjection());
+  }, [documentProjection]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
@@ -248,7 +254,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         (indices, epoch) => client.buildPages(indices, epoch), (epoch) => client.completeLayout(epoch),
         async () => (await client.documentRead({ kind: 'fontOutlinesInstalled' })).value.lateInstalls);
       const css = target.document.createElement('style');
-      css.textContent = 'body { margin: 0; } img { display: block; width: 100%; break-after: page; } img:last-child { break-after: auto; } @page { margin: 0; size: auto; } @media print { button { display: none; } }';
+      css.textContent = 'body { margin: 0; } img { display: block; width: 100%; break-after: page; } img:last-child { break-after: auto; } @page { margin: 0; size: auto; } @media print { button { display: none; } img { height: 100vh; object-fit: contain; break-inside: avoid; } }';
       target.document.head.appendChild(css);
       const images = pages.map((src) => { const image = target.document.createElement('img'); image.src = src;
         target.document.body.appendChild(image); return image; });
@@ -274,7 +280,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
-  const controllerOptions = { ...recoverableProps, zoom, focus, blur, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
+  const controllerOptions = { ...recoverableProps, zoom, focus, blur, read, readAt, save, saveDraft, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
     comments: () => sourceComments.current, hostComments: props.comments,
     commentsSidebar: { open: commentsOpen, control: props.commentsSidebarOpen === undefined ? 'internal' as const : props.onCommentsSidebarOpenChange ? 'host' as const : 'fixed' as const,
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
@@ -351,7 +357,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const [owned, renewOwned] = useState(createOwned);
   const { controller, search, pluginGeometry, pluginHost } = owned;
   const searchState = useSyncExternalStore(search.subscribe, search.getSnapshot, search.getSnapshot);
-  const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null);
+  const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null, () => controller.getSnapshot().view);
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
   const { paragraphFlash } = navigation;
@@ -745,6 +751,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         measurement.setEmbeddedFaces(embeddedFaces);
         await measurement.prepareFontRequirements(requirements);
         signal.throwIfAborted();
+        shareFontData(fonts);
         const config = measurement.measurementConfigForRequirements(requirements, cut ? [] : requirements);
         if (!config) throw new Error('DOCX command fonts are not ready');
         layout.measurement = {
@@ -1279,6 +1286,17 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
   useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
   const pictureMoves = useMemo(() => ({
+    paste: (file: File) => {
+      if (!controller.commands.store.getState('insertImage').enabled) return false;
+      const paste = controller.commands.defer('insertImage', null, 'selection');
+      void readInlinePicture(file, pictureWidth(controller.getSnapshot().view))
+        .then(image => paste.complete(() => controller.submit({ kind: 'insertImage', payload: { image } })))
+        .then(result => {
+          if (result.ok && result.status === 'executed') props.onPaste?.();
+          else notifyPasteRefused();
+        }).catch(error => reportRecoverableError(error instanceof Error ? error : new Error(String(error))));
+      return true;
+    },
     canMove: () => { const environment = controller.environment(); return !environment.readOnly && environment.mode === 'editing'; },
     canMoveInline: () => { const environment = controller.environment(); return !props.collaboration && !environment.readOnly && environment.mode === 'editing'; },
     move: (intent: PeerlessPropertyIntent) => {
@@ -1293,7 +1311,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       void controller.submit(intent).then(result => { if (!result.ok) reportRecoverableError(new Error(result.failure.message)); },
         error => reportRecoverableError(error instanceof Error ? error : new Error(String(error))));
     },
-  }), [controller, reportRecoverableError, props.collaboration]);
+  }), [controller, reportRecoverableError, props.collaboration, props.onPaste, notifyPasteRefused]);
   const tableResize = useMemo(() => ({ canResize: pictureMoves.canMove, resize: pictureMoves.resize }), [pictureMoves]);
   const contextMenu = useWorkerContextMenu({ binding: () => active.current?.binding ?? null,
     environment: controller.environment, commands: controller.commands.store, clipboard: onClipboard,

@@ -1264,6 +1264,30 @@ test('repeated clicks on a presented page reuse its queries until unmount', asyn
   expect(editor.dispose).toHaveBeenCalledTimes(1);
 });
 
+test('clicking a different line at the same screen point after scrolling starts a new click', async () => {
+  const editor = await provisionalEditor();
+  let timeStamp = 100;
+  const press = () => {
+    const down = new PointerEvent('pointerdown', { ...editor.point, detail: 0, bubbles: true, cancelable: true });
+    Object.defineProperty(down, 'timeStamp', { value: timeStamp });
+    timeStamp += 100;
+    fireEvent(editor.host, down);
+    fireEvent.pointerUp(editor.host, { ...editor.point, detail: 0 });
+  };
+  press();
+  expect(editor.binding.viewStore.getSnapshot().provisionalCaret).not.toBeNull();
+  await waitFor(() => expect(editor.commands).toHaveLength(1));
+  await editor.acknowledge(0, 'applied');
+  editor.present(frame(2, editor.commands[0]!.seq));
+  await waitFor(() => expect(editor.binding.viewStore.getSnapshot().geometry?.frameEpoch).toBe(2));
+  const bounds = editor.host.getBoundingClientRect();
+  Object.defineProperty(editor.host, 'getBoundingClientRect', { value: () => ({ ...bounds, top: bounds.top - 32 }) });
+  press();
+  await waitFor(() => expect(editor.commands).toHaveLength(2));
+  expect(editor.commands[0]).toMatchObject({ payload: { clickCount: 1 } });
+  expect(editor.commands[1]).toMatchObject({ payload: { clickCount: 1 } });
+});
+
 test('consecutive detail-zero presses exclude double and triple clicks from the provisional caret', async () => {
   const editor = await provisionalEditor();
   let timeStamp = 100;

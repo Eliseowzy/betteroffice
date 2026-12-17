@@ -552,6 +552,37 @@ test('save posts comments and optional host metadata and returns the saved buffe
   client.destroy();
 });
 
+test('keeps committed drafts alive across close and disposes after the last reply', async () => {
+  const { worker, client } = setup();
+  const first = client.saveDraft({ comments: [] });
+  const second = client.saveDraft({ comments: [] });
+  client.destroy();
+  client.destroy();
+  expect(worker.terminated).toBe(false);
+  await expect(client.saveDraft({ comments: [] })).rejects.toThrow(/destroyed/);
+  await expect(client.save({ comments: [] })).rejects.toThrow(/destroyed/);
+  const saved = new ArrayBuffer(4);
+  worker.reply({ id: worker.requestAt(0).id, ok: true, saved, updates: [], version: '1' });
+  expect(await first).toBe(saved);
+  expect(worker.terminated).toBe(false);
+  worker.reply({ id: worker.requestAt(1).id, ok: true, updates: [], version: '2' });
+  await expect(second).rejects.toThrow(/omitted/);
+  expect(worker.terminated).toBe(true);
+  expect(worker.requestAt(2).type).toBe('destroy');
+  expect(worker.posted).toHaveLength(3);
+});
+
+test('does not hold disposal after a completed draft', async () => {
+  const { worker, client } = setup();
+  const draft = client.saveDraft({ comments: [] });
+  const saved = new ArrayBuffer(8);
+  worker.reply({ id: worker.lastId(), ok: true, saved, updates: [], version: '1' });
+  expect(await draft).toBe(saved);
+  expect(worker.terminated).toBe(false);
+  client.destroy();
+  expect(worker.terminated).toBe(true);
+});
+
 test('save copies peer stories and state vector and omits them when absent', async () => {
   const { worker, client } = setup();
   const stateVector = new Uint8Array([1, 2, 3]);

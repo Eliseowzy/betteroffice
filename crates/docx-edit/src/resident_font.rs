@@ -215,24 +215,27 @@ fn preflight_web_font(bytes: &[u8], woff2: bool) -> Result<(), ResidentFontError
 }
 
 pub fn decode_resident_font(bytes: &[u8]) -> Result<Vec<u8>, ResidentFontError> {
+    decode(bytes.into())
+}
+
+pub(crate) fn decode(bytes: std::borrow::Cow<'_, [u8]>) -> Result<Vec<u8>, ResidentFontError> {
     bounded(bytes.len())?;
     if bytes.len() < 12 {
         return Err(ResidentFontError::InvalidHeader);
     }
     let signature = &bytes[..4];
     if signature == b"wOFF" || signature == b"wOF2" {
-        preflight_web_font(bytes, signature == b"wOF2")?;
+        preflight_web_font(&bytes, signature == b"wOF2")?;
     }
     let decoded = match signature {
-        b"wOFF" => wuff::decompress_woff1(bytes)
+        b"wOFF" => wuff::decompress_woff1(&bytes)
             .map_err(|error| ResidentFontError::Decode(error.to_string()))?,
-        b"wOF2" => wuff::decompress_woff2(bytes)
+        b"wOF2" => wuff::decompress_woff2(&bytes)
             .map_err(|error| ResidentFontError::Decode(error.to_string()))?,
-        _ => bytes.to_vec(),
+        _ => bytes.into_owned(),
     };
     bounded(decoded.len())?;
-    ooxml_text::FontStore::new()
-        .register(decoded.clone())
+    ooxml_text::FontStore::read_metrics(&decoded)
         .map_err(|error| ResidentFontError::InvalidFont(error.to_string()))?;
     Ok(decoded)
 }

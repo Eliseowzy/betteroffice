@@ -20,6 +20,18 @@ use crate::types::{
     TypesetClusterAdvance, TypesetRow, TypesetRowSegment, TypesetRunAdvance,
 };
 
+/// `w:adjustRightInd` leaves room for whole Normal-style character cells.
+/// Page geometry is authored to a twip, while `w:charSpace` uses 1/4096 pt.
+pub(crate) fn grid_width(width: f64, base_pt: Option<f64>, extra_px: Option<f64>) -> f64 {
+    if let (Some(base), Some(extra)) = (base_pt, extra_px) {
+        let pitch = base * (96.0 / 72.0) + extra;
+        if pitch > 0.0 && pitch < width {
+            return (((width + 1.0 / 15.0) / pitch).floor() * pitch).min(width);
+        }
+    }
+    width
+}
+
 /// Measure one paragraph through the typed path; `None` mirrors the old
 /// fallbacks (unparseable envelope, `UNSUPPORTED`, or a measurement error).
 pub(crate) fn measure_paragraph(
@@ -40,9 +52,16 @@ pub(crate) fn measure_paragraph(
                 .collect::<Option<Vec<FloatZoneIn>>>()?,
         ),
     };
+    let width = paragraph.attrs.as_ref().map_or(content_width, |attrs| {
+        grid_width(
+            content_width,
+            attrs.grid_base_pt,
+            attrs.doc_grid_char_space_px,
+        )
+    });
     let request = MeasureRequest {
         block: &block,
-        max_width: content_width as f32,
+        max_width: width as f32,
         font_chains: FontChains::BTree(&config.font_chains),
         defaults: &defaults,
         compat,
@@ -233,13 +252,16 @@ pub(crate) fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
         list_marker: attrs.list_marker.clone(),
         list_marker_hidden: attrs.list_marker_hidden.unwrap_or(false),
         list_marker_font_family: attrs.list_marker_font_family.clone(),
+        list_marker_east_asia: attrs.list_marker_east_asia.clone(),
         list_marker_font_size: attrs.list_marker_font_size.and_then(finite),
         list_marker_bold: attrs.list_marker_bold.unwrap_or(false),
         list_marker_italic: attrs.list_marker_italic.unwrap_or(false),
         list_marker_suffix: attrs.list_marker_suffix.clone(),
         default_tab_stop_twips: attrs.default_tab_stop_twips.and_then(finite),
         doc_grid_pitch_px: attrs.doc_grid_pitch_px.and_then(finite),
+        doc_grid_char_space_px: attrs.doc_grid_char_space_px.and_then(finite),
         snap_to_grid: attrs.snap_to_grid,
+        overflow_punct: attrs.overflow_punct,
         auto_space_de: attrs.auto_space_de,
         auto_space_dn: attrs.auto_space_dn,
         compress_punctuation: attrs.compress_punctuation,
@@ -289,6 +311,7 @@ pub(crate) fn measured_text_run(fmt: &RunFormatting) -> RunIn {
 
 fn formatted_run(kind: &str, fmt: &RunFormatting) -> RunIn {
     let mut out = bare_run(kind);
+    out.display_code = fmt.display_code;
     out.bold = fmt.bold.unwrap_or(false);
     out.italic = fmt.italic.unwrap_or(false);
     out.bold_cs = fmt.bold_cs;
@@ -327,6 +350,7 @@ fn formatted_run(kind: &str, fmt: &RunFormatting) -> RunIn {
 fn bare_run(kind: &str) -> RunIn {
     RunIn {
         kind: kind.to_owned(),
+        display_code: false,
         text: None,
         bold: false,
         italic: false,
@@ -359,6 +383,7 @@ fn bare_run(kind: &str) -> RunIn {
         display_mode: None,
         position: None,
         baseline_depth: None,
+        position_px: None,
     }
 }
 
@@ -390,6 +415,7 @@ fn image_run(image: &ImageRun) -> Option<RunIn> {
     out.display_mode = image.display_mode.clone();
     out.position = image.position.as_ref().map(|_| serde::de::IgnoredAny);
     out.baseline_depth = image.baseline_depth.and_then(finite);
+    out.position_px = image.position_px.and_then(finite);
     Some(out)
 }
 
@@ -517,6 +543,13 @@ fn row_from_out(row: ooxml_text::TypesetRowOut) -> TypesetRow {
 
 #[cfg(test)]
 mod parity_tests {
+    #[test]
+    fn grid_width_uses_complete_normal_style_cells_and_tolerates_twips_rounding() {
+        assert_eq!(super::grid_width(104.0, Some(12.0), Some(-1.0)), 90.0);
+        assert_eq!(super::grid_width(104.98, Some(12.0), Some(-1.0)), 104.98);
+        assert_eq!(super::grid_width(104.0, None, Some(-1.0)), 104.0);
+        assert_eq!(super::grid_width(104.0, Some(12.0), None), 104.0);
+    }
     use super::*;
     use crate::measure_blocks::measure_paragraph as measure_paragraph_entry;
     use crate::types::{BlockId, FieldRun, LayoutBlock, ParagraphExtent, TabRun, TextRun};

@@ -571,6 +571,35 @@ fn paragraph_patch_run_start_attributes_survive_next_to_note_atoms() {
 }
 
 #[test]
+fn paragraph_patch_preserves_custom_note_references_and_signs() {
+    for kind in ["footnote", "endnote"] {
+        for (flag, custom) in [("1", true), ("true", true), ("on", true), ("OFF", false)] {
+            let source = format!(
+                r#"<w:p><w:r><w:t>abc</w:t></w:r><w:r><w:{kind}Reference w:id="2" w:customMarkFollows="{flag}"/><w:t>*</w:t></w:r></w:p>"#
+            );
+            let mut payload = attrs(json!({format!("{kind}RefId"): 2}));
+            if custom {
+                payload.insert("customMarkFollows".into(), json!(true));
+            }
+            let units = |prefix| {
+                vec![
+                    text(prefix, json!({})),
+                    UnitV1::Atom {
+                        atom_kind: "noteRef".into(),
+                        payload: payload.clone(),
+                        attrs: Attrs::new(),
+                    },
+                    text("*", json!({})),
+                ]
+            };
+            let mut plan = patch(units("abc"), units("a!c"));
+            replace(&mut plan, 1, 2, "!", json!({}));
+            assert_eq!(write(&source, &plan).unwrap(), source.replace("abc", "a!c"));
+        }
+    }
+}
+
+#[test]
 fn paragraph_patch_keeps_note_hyperlink_and_div_id() {
     let source = r#"<w:p><w:pPr><w:divId w:val="12"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/><w:bCs/></w:rPr><w:footnoteReference w:id="2"/></w:r><w:hyperlink r:id="rId5" w:history="1"><w:r><w:t>old</w:t></w:r></w:hyperlink></w:p>"#;
     let note = UnitV1::Atom {
@@ -2029,6 +2058,34 @@ fn paragraph_patch_refuses_inserted_breaks_and_symbol_scalars() {
 }
 
 #[test]
+fn drawing_edge_accepts_only_matching_direct_bookmarks() {
+    let atom = UnitV1::Atom {
+        atom_kind: "chart".to_owned(),
+        payload: Attrs::new(),
+        attrs: Attrs::new(),
+    };
+    let result = vec![atom.clone(), text("new", json!({}))];
+    let mut plan = patch(vec![atom], result.clone());
+    replace(&mut plan, 1, 1, "new", json!({}));
+    plan.text_edits[0].donor = DonorV1::Pilcrow;
+    let run = "<w:r><w:rPr><w:noProof/></w:rPr><w:drawing/></w:r>";
+    let end = r#"<w:bookmarkEnd w:id="8"/>"#;
+    let original = format!("<w:p>{run}{end}</w:p>");
+    plan.seed.properties = attrs(json!({"bookmarks":[{"offset":1,"id":8,"kind":"end"}]}));
+    plan.result_sha256 = result_sha256(&result, &plan.seed.properties);
+    assert_eq!(
+        write(&original, &plan).unwrap(),
+        format!("<w:p>{run}{end}<w:r><w:t>new</w:t></w:r></w:p>")
+    );
+    assert!(write(&original.replace(end, ""), &plan).is_err());
+    assert!(write(&format!("<w:p>{end}{run}</w:p>"), &plan).is_err());
+    plan.seed.properties = attrs(json!({"markers":[[1,"8",true]]}));
+    plan.result_sha256 = result_sha256(&result, &plan.seed.properties);
+    let comments = original.replace("bookmarkEnd", "commentRangeEnd");
+    assert!(write(&comments, &plan).is_err());
+}
+
+#[test]
 fn smart_art_text_patch_keeps_the_drawing_run_and_checks_its_source() {
     for container in ["inline", "anchor"] {
         let drawing = format!(
@@ -2226,4 +2283,76 @@ fn namespace_scopes_hold_each_declaration_once() {
     let namespaces = scopes.context("word/document.xml", at).namespaces;
     assert_eq!(namespaces.get("big").map(String::len), Some(uri.len()));
     assert_eq!(namespaces.get("w").map(String::as_str), Some("urn:w"));
+}
+
+#[test]
+fn direct_typefaces_survive_typing_over_a_theme_in_an_empty_run() {
+    let properties = r#"<w:rPr><w:rFonts w:ascii="Arial" w:eastAsia="SimSun"/></w:rPr>"#;
+    let source = format!("<w:p><w:r>{properties}</w:r></w:p>");
+    let fonts = json!({"fontFamily":{"ascii":"Arial","eastAsia":"SimSun"}});
+    let mut plan = patch(Vec::new(), vec![text("a", fonts.clone())]);
+    replace(&mut plan, 0, 0, "a", fonts);
+    plan.text_edits[0].donor = DonorV1::Pilcrow;
+    plan.text_edits[0].insert[0].inherit =
+        attrs(json!({"fontFamily":{"asciiTheme":"minorHAnsi","eastAsiaTheme":"majorEastAsia"}}));
+    plan.seed.inherit.paragraph_mark = plan.text_edits[0].insert[0].inherit.clone();
+    plan.mark_inherit = plan.seed.inherit.paragraph_mark.clone();
+    assert_eq!(
+        write(&source, &plan).unwrap(),
+        source.replace("</w:r>", "<w:t>a</w:t></w:r>")
+    );
+}
+
+#[test]
+fn an_extension_with_word_content_or_a_fallback_is_not_a_metadata_marker() {
+    let mut plan = patch(Vec::new(), vec![text("a", json!({}))]);
+    replace(&mut plan, 0, 0, "a", json!({}));
+    plan.text_edits[0].donor = DonorV1::Pilcrow;
+    for wrapped in [
+        r#"<mc:Choice Requires="x"><w:tab/></mc:Choice>"#,
+        r#"<mc:Choice Requires="x"><x:hold><w:t>word</w:t></x:hold></mc:Choice>"#,
+        r#"<mc:Choice Requires="x"><x:mark/></mc:Choice><mc:Fallback><w:r><w:tab/></w:r></mc:Fallback>"#,
+    ] {
+        let source = format!(
+            r#"<w:p xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:mark"><mc:AlternateContent>{wrapped}</mc:AlternateContent></w:p>"#
+        );
+        assert_eq!(
+            write(&source, &plan).unwrap_err().code,
+            PatchErrorCode::UnsupportedStructure
+        );
+    }
+}
+
+#[test]
+fn a_bookmark_inside_a_retained_field_is_verified_against_its_result() {
+    let source = concat!(
+        r#"<w:p><w:r><w:t>Ch</w:t></w:r><w:r w:rsidR="12345678"><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText> SEQ item </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        r#"<w:r><w:rPr><w:noProof/></w:rPr><w:t>1</w:t></w:r><w:bookmarkEnd w:id="7"/><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+    );
+    let field = UnitV1::Atom {
+        atom_kind: "field".into(),
+        payload: attrs(json!({
+            "modelKind":"field","fieldKind":"complex","fieldData":json!({"structuredResult":{"inline":[{"type":"bookmarkEnd","id":7}]}}).to_string()
+        })),
+        attrs: Attrs::new(),
+    };
+    let mut plan = patch(
+        vec![text("Ch", json!({})), field.clone()],
+        vec![text("XCh", json!({})), field],
+    );
+    replace(&mut plan, 0, 0, "X", json!({}));
+    assert_eq!(write(source, &plan).unwrap(), source.replace(">Ch", ">XCh"));
+    assert_eq!(
+        write(&source.replace(r#"<w:bookmarkEnd w:id="7"/>"#, ""), &plan)
+            .unwrap_err()
+            .code,
+        PatchErrorCode::SeedMismatch
+    );
+    assert_eq!(
+        write(&source.replace(r#"w:id="7""#, r#"w:id="8""#), &plan)
+            .unwrap_err()
+            .code,
+        PatchErrorCode::SeedMismatch
+    );
 }

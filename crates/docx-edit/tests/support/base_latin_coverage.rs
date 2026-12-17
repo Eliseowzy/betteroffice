@@ -83,16 +83,19 @@ pub fn check(
         })
         .to_string()
     };
+    // The backstop covers U+1F600. Its neighbour still needs a separate face.
+    assert!(measure(&input(upper, "\u{1F600}", false, false, "en-US")));
+    assert_eq!(take(), !has_backstop);
     let covered = "A".repeat(300);
-    assert!(!measure(&coverage_only(upper, &["\u{1F600}", &covered])));
+    assert!(!measure(&coverage_only(upper, &["\u{1F601}", &covered])));
     assert!(!take());
     assert!(!measure(&coverage_only(
         upper,
-        &["\u{1F600}", &covered, "\u{3A9}"]
+        &["\u{1F601}", &covered, "\u{3A9}"]
     )));
     assert_eq!(take(), !has_backstop);
     let later_runs = register(&subset('B'));
-    let mut runs = vec!["\u{1F600}"];
+    let mut runs = vec!["\u{1F601}"];
     runs.extend(std::iter::repeat_n("B", 300));
     assert!(!measure(&coverage_only(later_runs, &runs)));
     assert!(!take());

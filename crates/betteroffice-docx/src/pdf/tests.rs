@@ -38,6 +38,10 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     } else {
         ""
     };
+    document_with_body(&body, header, second)
+}
+
+fn document_with_body(body: &str, header: &str, second: &str) -> Document {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
@@ -649,4 +653,177 @@ fn agreement_text_keeps_note_reference_attached() {
         agreement_text(vec![note, mark, aside]),
         "note1 and an aside"
     );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn internal_links_resolve_to_bookmarks_in_field_codes_only_on_exported_pages() {
+    let doc = document_with_body(
+        r#"<w:p><w:hyperlink w:anchor="chapter"><w:r><w:t>Go to chapter</w:t></w:r></w:hyperlink></w:p>"#,
+        "",
+        r#"<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> MACROBUTTON NoMacro [Title] </w:instrText></w:r><w:bookmarkStart w:id="7" w:name="chapter"/><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkEnd w:id="7"/></w:p>"#,
+    );
+    let all = model(&doc, &PdfOptions::default());
+    assert!(all.pages[0].ops.iter().any(
+        |op| matches!(op, Op::Link { target: LinkTarget::Dest(name), .. } if name == "chapter")
+    ));
+    assert_eq!(
+        all.pages[1]
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::Dest {name, ..} if name=="chapter"))
+            .count(),
+        1
+    );
+    assert!(all.pages[1].ops.iter().any(
+        |op| matches!(op,Op::Dest{name,point} if name=="chapter" && (point.y-54.0).abs()<0.01)
+    ));
+    let first = doc.export_pdf(&PdfOptions::default().pages([0])).unwrap();
+    assert!(first.warnings.iter().any(|warning| matches!(&warning.kind, super::PdfWarningKind::DestinationMissing {name} if name=="chapter")));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn adjacent_link_fragments_merge_only_on_the_same_line_and_target() {
+    let a = "https://example.com/a";
+    let b = "https://example.com/b";
+    let link = |x, y, href: &str| Op::Link {
+        rects: vec![ooxml_pdf::Rect {
+            x,
+            y,
+            width: 10.0,
+            height: 10.0,
+        }],
+        target: LinkTarget::Uri(href.into()),
+    };
+    let mut ops = [
+        link(10.0, 10.0, a),
+        Op::PushState,
+        Op::PopState,
+        link(20.0, 10.0, a),
+        link(30.0, 10.0, b),
+        link(40.0, 24.0, b),
+        link(60.0, 24.0, b),
+    ];
+    super::merge_link_rects(&mut ops);
+    let widths: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Link { rects, .. } => rects.first().map(|rect| rect.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths, [20.0, 10.0, 10.0, 10.0]);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn internal_links_resolve_from_headers_footers_and_notes() {
+    let mut text = glyph_word("go", 0, 1.0);
+    text["href"] = json!("#chapter");
+    for band in [
+        json!({"header":{"rId":"h","kind":"header","y":0,"height":16,"primitives":[text]}}),
+        json!({"footer":{"rId":"f","kind":"footer","y":0,"height":16,"primitives":[text]}}),
+        json!({"noteAreas":[{"primitives":[text]}]}),
+    ] {
+        let mut page = json!({"pageIndex":0,"width":96,"height":96,"primitives":[]});
+        page.as_object_mut()
+            .unwrap()
+            .extend(band.as_object().unwrap().clone());
+        let mut list: DisplayList = serde_json::from_value(json!({"pages":[page]})).unwrap();
+        list.pages[0]
+            .bookmark_points
+            .push(("chapter".into(), 10.0, 20.0));
+        let document = document(false, false);
+        let (model, ..) = document
+            .pdf_model(
+                &list,
+                &PdfOptions::default(),
+                Default::default(),
+                Vec::new(),
+                false,
+            )
+            .unwrap();
+        assert!(
+            model.pages[0].ops.iter().any(
+                |op| matches!(op, Op::Link{target:LinkTarget::Dest(name),..} if name=="chapter")
+            )
+        );
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn vertical_links_join_in_both_directions_with_no_gap_or_target_change() {
+    let piece = |x, y, height, href: &str| Op::Link {
+        rects: vec![ooxml_pdf::Rect {
+            x,
+            y,
+            width: 12.0,
+            height,
+        }],
+        target: LinkTarget::Uri(href.into()),
+    };
+    let mut ops = [
+        piece(10.0, 10.0, 5.0, LINK),
+        piece(10.0, 15.0, 5.0, LINK),
+        piece(10.0, 5.0, 5.0, LINK),
+        piece(23.0, 5.0, 15.0, LINK),
+        piece(23.0, 21.0, 5.0, LINK),
+        piece(28.0, 26.0, 5.0, LINK),
+        piece(28.0, 31.0, 5.0, "https://example.com/b"),
+    ];
+    super::merge_link_rects(&mut ops);
+    let links: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Link { rects, .. } => rects.first().map(|r| (r.x, r.y, r.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            (10.0, 5.0, 15.0),
+            (23.0, 5.0, 15.0),
+            (23.0, 21.0, 5.0),
+            (28.0, 26.0, 5.0),
+            (28.0, 31.0, 5.0)
+        ]
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn internal_links_find_block_bookmarks_before_and_after_a_table() {
+    let links = ["heading", "table", "tail"].map(|name| {
+        format!(r#"<w:p><w:hyperlink w:anchor="{name}"><w:r><w:t>Go to {name}</w:t></w:r></w:hyperlink></w:p>"#)
+    }).concat();
+    let body = concat!(
+        r#"<w:bookmarkStart w:id="1" w:name="heading"/><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p><w:bookmarkEnd w:id="1"/>"#,
+        r#"<w:bookmarkStart w:id="2" w:name="table"/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:bookmarkEnd w:id="2"/>"#,
+        r#"<w:bookmarkStart w:id="3" w:name="tail"/><w:p><w:r><w:t>Tail</w:t></w:r></w:p><w:bookmarkEnd w:id="3"/>"#
+    );
+    let doc = document_with_body(&links, "", body);
+    let pdf = model(&doc, &PdfOptions::default());
+    let mut y = 0.0;
+    for target in ["heading", "table", "tail"] {
+        assert!(
+            pdf.pages[0].ops.iter().any(
+                |op| matches!(op, Op::Link { target: LinkTarget::Dest(name), .. } if name == target)
+            ),
+            "{target}"
+        );
+        let points = pdf.pages[1]
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Dest { name, point } if name == target => Some(point.y),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(points.len(), 1, "{target}");
+        assert!(points[0] > y);
+        y = points[0];
+    }
 }

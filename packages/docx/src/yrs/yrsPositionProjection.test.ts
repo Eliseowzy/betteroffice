@@ -40,6 +40,65 @@ const session = {
 } as unknown as YrsSession;
 
 describe('YrsPositionProjection', () => {
+  test('indexes a bookmark inside a field without copying it into paragraph properties', () => {
+    const field = (fieldData: string): YrsStorySegment => ({
+      kind: 'embed', embedKind: 'field', payload: { fieldData }, attributes: {},
+    });
+    const story = [
+      ...segments.body!.slice(0, 2),
+      field('{"bookmarkStart":'),
+      field(JSON.stringify({ structuredCode: { inline: [{ type: 'bookmarkStart', name: '_Toc42' }] } })),
+      ...segments.body!.slice(-1),
+    ];
+    const projection = new YrsPositionProjection(session, 'body', { segments: () => story });
+    expect(projection.bookmarkPosition('_Toc42')).toBe(8);
+    expect(projection.bookmarkPosition('other')).toBeNull();
+    expect(projection.nodeAt(8)?.attrs.bookmarks).toBeUndefined();
+  });
+
+  test('places bookmark carets after leading floating drawings and preserves story offsets', () => {
+    const floating: YrsStorySegment = {
+      kind: 'embed', embedKind: 'shape', payload: { docPr: { placement: 'anchor' } }, attributes: {},
+    };
+    const inline: YrsStorySegment = {
+      kind: 'embed', embedKind: 'image', payload: { docPr: { placement: 'inline' } }, attributes: {},
+    };
+    const project = (...content: YrsStorySegment[]) => new YrsPositionProjection(session, 'body', {
+      segments: () => [
+        { kind: 'embed', embedKind: 'pageBreak', payload: {}, attributes: {} },
+        ...content,
+        { kind: 'pilcrow', paraId: 'p', properties: { bookmarks: [{ name: 'heading' }] }, attributes: {} },
+      ],
+    });
+    const title: YrsStorySegment = { kind: 'text', text: 'Title', attributes: {} };
+    const projected = project(floating, floating, title);
+    const caret = projected.bookmarkPosition('heading')! + 1;
+    expect(caret).toBe(4);
+    expect(projected.positionForLoc({ story: 'body', paraId: 'p', offset: 3 })).toBe(caret);
+    expect(project(inline, title).bookmarkPosition('heading')).toBe(1);
+    expect(project(floating, inline, title).bookmarkPosition('heading')).toBe(2);
+    expect(project(title, floating).bookmarkPosition('heading')).toBe(1);
+    expect(project(floating, floating).bookmarkPosition('heading')).toBe(1);
+    expect(project().bookmarkPosition('heading')).toBe(1);
+  });
+
+  test('indexes duplicate bookmark names in document order across table and body', () => {
+    const projection = new YrsPositionProjection(session, 'body', {
+      segments: (story) => segments[story]!.map((segment) => {
+        if (segment.kind !== 'pilcrow') return segment;
+        const bookmarks = segment.paraId === 'cell:p0'
+          ? [{ name: 'Mark' }]
+          : segment.paraId === 'body:p1'
+            ? [{ name: 'Mark' }, { name: 'mark' }]
+            : [{ name: 'Mark', kind: 'end' }];
+        return { ...segment, properties: { bookmarks } };
+      }),
+    });
+    expect(projection.bookmarkPosition('Mark')).toBe(11);
+    expect(projection.bookmarkPosition('mark')).toBe(20);
+    expect(projection.bookmarkPosition('MARK')).toBeNull();
+  });
+
   test('maps point hits into table cells in their own body, header, footer or note', () => {
     const cases: Array<[PointPosition, string]> = [
       [{ position: 12, pageIndex: 1, region: 'body' }, 'body'],

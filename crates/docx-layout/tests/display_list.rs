@@ -1136,6 +1136,77 @@ fn vmerge_continuation_slice_is_flagged_and_unselectable() {
 }
 
 #[test]
+fn merged_cell_alignment_uses_the_page_containing_its_restart() {
+    let mut input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 1, "rows": [
+                { "cells": [{ "rowSpan": 2, "blocks": [{
+                    "kind": "paragraph", "id": 2, "pmStart": 1, "pmEnd": 5,
+                    "runs": [{ "kind": "text", "text": "span", "pmStart": 1 }]
+                }] }] },
+                { "cells": [] }
+            ] },
+            "measure": { "kind": "table", "columnWidths": [100], "totalHeight": 96, "rows": [
+                { "height": 48, "cells": [{ "height": 24, "blocks": [{
+                    "kind": "paragraph", "totalHeight": 24,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 4,
+                                "width": 40, "ascent": 12, "descent": 4, "lineHeight": 24 }]
+                }] }] },
+                { "height": 48, "cells": [] }
+            ] }
+        }],
+        "options": {},
+        "layout": { "pages": [
+            { "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [
+                { "kind": "table", "blockId": 1, "x": 50, "y": 50, "width": 100,
+                  "height": 48, "rowStart": 0, "rowEnd": 1, "carriedToNext": true } ] },
+            { "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [
+                { "kind": "table", "blockId": 1, "x": 50, "y": 50, "width": 100,
+                  "height": 48, "rowStart": 1, "rowEnd": 2, "carriedFromPrev": true } ] }
+        ] }
+    });
+    let mut baseline = None;
+    for (align, offset) in [("top", 0.0), ("center", 12.0), ("bottom", 24.0)] {
+        input["measured"][0]["block"]["rows"][0]["cells"][0]["verticalAlign"] =
+            serde_json::json!(align);
+        let dl = build_dl(&input.to_string());
+        let first = text_prims(&dl.pages[0].primitives);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, "span");
+        assert_eq!(first[0].3, *baseline.get_or_insert(first[0].3) + offset);
+        assert!(text_prims(&dl.pages[1].primitives).is_empty());
+    }
+
+    // The first page has room for exactly one of three complete lines.
+    let merged = &mut input["measured"][0];
+    merged["block"]["rows"][0]["cells"][0]["verticalAlign"] = serde_json::json!("center");
+    merged["block"]["rows"][0]["cells"][0]["blocks"][0]["runs"][0]["text"] =
+        serde_json::json!("spanxy");
+    let rows = &mut merged["measure"]["rows"];
+    rows[0]["height"] = serde_json::json!(24);
+    rows[1]["height"] = serde_json::json!(72);
+    rows[0]["cells"][0]["height"] = serde_json::json!(72);
+    rows[0]["cells"][0]["blocks"][0] = serde_json::json!({
+        "kind": "paragraph", "totalHeight": 72,
+        "lines": (0..3).map(|i| serde_json::json!({
+            "headRun": 0, "headChar": 2*i, "tailRun": 0, "tailChar": 2*i+2,
+            "width": 20, "ascent": 12, "descent": 4, "lineHeight": 24
+        })).collect::<Vec<_>>()
+    });
+    input["layout"]["pages"][0]["fragments"][0]["height"] = serde_json::json!(24);
+    input["layout"]["pages"][1]["fragments"][0]["height"] = serde_json::json!(72);
+    let dl = build_dl(&input.to_string());
+    let page = |i: usize| {
+        text_prims(&dl.pages[i].primitives)
+            .into_iter()
+            .map(|t| t.0)
+            .collect::<String>()
+    };
+    assert_eq!(page(0), "sp");
+    assert_eq!(page(1), "anxy");
+}
+
+#[test]
 fn continued_cells_paint_below_repeated_headers() {
     let paragraph = |id: u64, texts: &[&str]| {
         serde_json::json!({
@@ -3096,6 +3167,29 @@ fn page_fields_paint_roman_section_labels() {
     }
 }
 
+#[test]
+fn collapsed_text_lines_do_not_paint_on_the_previous_baseline() {
+    let emitted = |height: f64| {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "paragraph", "id": 1,
+                    "runs": [{ "kind": "text", "text": "abc", "pmStart": 1, "pmEnd": 4 }] },
+                "measure": { "kind": "paragraph", "totalHeight": height, "lines": [
+                    { "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 3,
+                      "width": 30, "ascent": height, "descent": 0, "lineHeight": height }] }
+            }],
+            "options": {},
+            "layout": { "pages": [{ "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [
+                { "kind": "paragraph", "blockId": 1, "x": 10, "y": 50, "width": 200,
+                  "height": height, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 4 }
+            ] }] }
+        });
+        text_prims(&build_dl(&input.to_string()).pages[0].primitives).len()
+    };
+    assert_eq!(emitted(0.0), 0);
+    assert_eq!(emitted(0.1), 1);
+}
+
 /// a paragraph's stable `paraId` is stamped on every primitive it emits (the
 /// a11y mirror reads it to expose `data-para-id`); a paragraph without one emits
 /// no `paraId` field, keeping the wire form byte-identical to before.
@@ -3366,6 +3460,47 @@ fn text_box_fragment_emits_container_and_inner_text() {
         })
         .unwrap();
     assert_eq!(alpha_attr.doc_start, Some(2));
+}
+
+#[test]
+fn two_strips_share_a_baseline_and_keep_the_rotated_anchor_clear() {
+    let data = serde_json::json!({
+        "measured": [{
+            "block":{"kind":"paragraph","id":1,"pmStart":0,"pmEnd":8,"runs":[
+                {"kind":"image","src":"logo","width":60,"height":32,"wrapType":"square",
+                 "rotationDeg":90,"rotationBounds":{"width":32,"height":60,"offsetX":-14,"offsetY":14},
+                 "position":{"horizontal":{"relativeTo":"column","posOffset":381000},
+                             "vertical":{"relativeTo":"paragraph","posOffset":190500}}},
+                {"kind":"text","text":"ab cd","pmStart":2,"pmEnd":7}
+            ]},
+            "measure":{"kind":"paragraph","totalHeight":20,"lines":[{
+                "headRun":1,"headChar":0,"tailRun":1,"tailChar":5,
+                "width":50,"lineHeight":20,"ascent":14,"descent":6,
+                "segments":[
+                    {"headRun":1,"headChar":0,"tailRun":1,"tailChar":2,"width":20,"leftOffset":0,"availableWidth":20},
+                    {"headRun":1,"headChar":2,"tailRun":1,"tailChar":5,"width":30,"leftOffset":120,"availableWidth":80}
+                ],
+                "clusterAdvances": (0..5).map(|i| serde_json::json!({"runIndex":1,"startChar":i,"endChar":i+1,"advance":10})).collect::<Vec<_>>()
+            }]}
+        }],
+        "options":{},
+        "layout":{"pages":[{"size":{"w":400,"h":320},"margins":{"left":100,"right":100,"top":50,"bottom":50},
+            "fragments":[{"kind":"paragraph","blockId":1,"x":100,"y":50,"width":200,"height":20,"fromLine":0,"toLine":1,"pmStart":0,"pmEnd":8}]
+        }]}
+    });
+    let display = build_dl(&data.to_string());
+    let primitives = &display.pages[0].primitives;
+    let image = image_prims(primitives)[0];
+    assert_eq!(image.x.as_f64(), Some(154.0));
+    assert_eq!(image.y.as_f64(), Some(56.0));
+    let text = text_prims(primitives);
+    assert_eq!(
+        text.iter().map(|t| t.0.as_str()).collect::<String>(),
+        "ab cd"
+    );
+    assert_eq!(text[0].1, 100.0);
+    assert_eq!(text[3].1, 220.0);
+    assert_eq!(text[0].3, text[3].3);
 }
 
 /// A floating (square-wrap) image RUN inside a paragraph is emitted as an Image
@@ -4370,6 +4505,59 @@ fn section_page_borders_paint_on_their_pages() {
             .page_borders
             .is_empty()
     );
+}
+
+#[test]
+fn page_relative_cell_floats_obey_layout_in_cell_and_preserve_layer_order() {
+    for flag in [Some(false), Some(true), None] {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 7, "rows": [{ "cells": [{ "blocks": [
+                    { "kind": "shape", "id": 70, "shapeType": "rect", "geometryPath": [], "children": [],
+                      "textBox": true, "layoutInCell": flag, "width": 40.0, "height": 10.0, "wrapType": "inFront",
+                      "position": { "horizontal": { "relativeTo": "page", "posOffset": 3.5 },
+                                    "vertical": { "relativeTo": "page", "posOffset": 8.0 } } },
+                    { "kind": "paragraph", "id": 700, "runs": [
+                        { "kind": "text", "text": "a" },
+                        { "kind": "image", "src": "rId1", "width": 80.0, "height": 10.0,
+                          "layoutInCell": flag, "wrapType": "behind",
+                          "position": { "horizontal": { "relativeTo": "page", "posOffset": -19050.0 },
+                                        "vertical": { "relativeTo": "page", "posOffset": 38100.0 } } }
+                    ] }
+                ] }] }] },
+                "measure": { "kind": "table", "columnWidths": [30.0], "totalHeight": 24.0,
+                    "rows": [{ "height": 24.0, "cells": [{ "blocks": [
+                        { "kind": "shape", "width": 40.0, "height": 10.0 },
+                        { "kind": "paragraph", "totalHeight": 24.0,
+                          "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                      "width": 8.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }
+                    ] }] }] }
+            }],
+            "options": {},
+            "layout": { "pages": [{ "size": { "w": 400.0, "h": 200.0 }, "margins": {}, "fragments": [
+                { "kind": "table", "blockId": 7, "x": 50.0, "y": 50.0, "width": 30.0,
+                  "height": 24.0, "rowStart": 0, "rowEnd": 1 }] }] }
+        });
+        let json = build_display_list_json(&input.to_string()).expect("builds");
+        let dl: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let prims = dl["pages"][0]["primitives"].as_array().unwrap();
+        let find = |kind: &str| prims.iter().position(|p| p["kind"] == kind).unwrap();
+        let (image, text, shape) = (find("image"), find("text"), find("shape"));
+        assert!(prims[text]["clipGroup"].is_object());
+        for (index, x, y) in [(image, -2.0, 4.0), (shape, 3.5, 8.0)] {
+            let item = &prims[index];
+            assert!(item["cell"].is_object());
+            if flag == Some(false) {
+                assert!(image < text && text < shape);
+                assert_eq!(item["x"].as_f64(), Some(x));
+                assert_eq!(item["y"].as_f64(), Some(y));
+                assert!(item["clipGroup"].is_null(), "{item}");
+            } else {
+                assert!(item["x"].as_f64().unwrap() >= 50.0);
+                assert!(item["clipGroup"].is_object(), "{item}");
+            }
+        }
+    }
 }
 
 #[test]

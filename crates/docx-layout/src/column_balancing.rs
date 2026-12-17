@@ -74,6 +74,7 @@ fn get_balanced_section_height(
     start: usize,
     end: usize,
     section_marks: &[bool],
+    remaining: Option<f64>,
 ) -> Option<SectionBalance> {
     let mut total_height = 0.0_f64;
     let mut fit_height = 0.0_f64;
@@ -82,6 +83,9 @@ fn get_balanced_section_height(
     let mut packs_exactly = true;
 
     for (index, mb) in measured.iter().enumerate().take(end).skip(start) {
+        if remaining.is_some_and(|height| total_height > height) {
+            return None;
+        }
         if section_marks[index] {
             continue;
         }
@@ -98,8 +102,10 @@ fn get_balanced_section_height(
                 let lines_after = measure.lines.len() - line_index - 1;
                 let legal_inside = block.attrs.as_ref().and_then(|attrs| attrs.keep_lines)
                     != Some(true)
-                    && line_index >= 1
-                    && lines_after >= 2;
+                    && (remaining.is_some()
+                        && !crate::keep_together::paragraph_widow_control(block, measure)
+                        && lines_after > 0
+                        || line_index >= 1 && lines_after >= 2);
                 if legal_inside {
                     legal_breaks.push(ColumnBreak {
                         advance: total_height,
@@ -107,7 +113,7 @@ fn get_balanced_section_height(
                     });
                 }
             }
-            if !is_empty_paragraph(block) {
+            if remaining.is_none() && !is_empty_paragraph(block) {
                 total_height += (measure.total_height - measured_line_height).max(0.0);
             }
             total_height += get_spacing_after(block);
@@ -135,6 +141,23 @@ fn get_balanced_section_height(
         match &mb.measure {
             BlockExtent::Table(table) => {
                 if let LayoutBlock::Table(block) = &mb.block {
+                    if remaining.is_some()
+                        && let Some(floating) = block.floating.as_ref()
+                    {
+                        let BlockExtent::Paragraph(next) = &measured.get(index + 1)?.measure else {
+                            return None;
+                        };
+                        let prepaid = next.lines.first()?.float_skip_before?;
+                        let full = table.total_height
+                            + floating.tblp_y.unwrap_or_default()
+                            + floating.bottom_from_text.unwrap_or_default();
+                        if floating.vert_anchor.as_deref().unwrap_or("text") != "text"
+                            || (full - prepaid).abs() > 1e-3
+                        {
+                            return None;
+                        }
+                        continue;
+                    }
                     let repeats_header = block
                         .rows
                         .first()
@@ -151,6 +174,18 @@ fn get_balanced_section_height(
                     });
                 }
                 has_content = has_content || !table.rows.is_empty();
+            }
+            BlockExtent::Shape(shape)
+                if remaining.is_some()
+                    && matches!(&mb.block,LayoutBlock::Shape(b) if b.position.is_none()) =>
+            {
+                total_height += shape.height;
+                fit_height = total_height;
+                legal_breaks.push(ColumnBreak {
+                    advance: total_height,
+                    fit: total_height,
+                });
+                has_content = true;
             }
             BlockExtent::Image(image) => {
                 total_height += image.height;
@@ -183,6 +218,53 @@ fn get_balanced_section_height(
         })
     } else {
         None
+    }
+}
+
+/// A continuous section can occupy several sheets. Only its last sheet
+/// should balance. Account for the first fragment already flowing onto it,
+/// and stop scanning at the second column's physical limit.
+pub(crate) fn balance_continued_section(
+    measured: &[MeasuredBlock],
+    paginator: &mut crate::page_flow::Paginator,
+    start: usize,
+    end: usize,
+    marks: &[bool],
+) {
+    let idx = paginator.get_current();
+    let state = paginator.state(idx);
+    // Width feedback in the editor remeasures a carried line only for
+    // authored unequal columns. Preserve in-order continuation elsewhere.
+    let columns = paginator.columns();
+    if state.column_index != 0 || columns.column_count() != 2 || columns.equal_width != Some(false)
+    {
+        return;
+    }
+    let height = state.content_limit - state.content_top;
+    let used = state.pen_y - state.content_top;
+    if used <= 0.0 || used >= height {
+        return;
+    }
+    let Some(balance) =
+        get_balanced_section_height(measured, start, end, marks, Some(2.0 * height - used))
+    else {
+        return;
+    };
+    let total = used + balance.total_height;
+    if total > 2.0 * height {
+        return;
+    }
+    let Some(split) = balance
+        .legal_breaks
+        .iter()
+        .map(|b| used + b.advance)
+        .find(|v| *v >= total / 2.0 - BOUNDARY_SLACK_PX)
+    else {
+        return;
+    };
+    if split < height {
+        paginator.set_content_limit(idx, state.content_top + split + BOUNDARY_SLACK_PX);
+        paginator.mark_balanced_region();
     }
 }
 
@@ -283,7 +365,7 @@ pub(crate) fn balance_terminal_continuous_text_columns_with_marks<P: ColumnBalan
     end: usize,
     section_marks: &[bool],
 ) {
-    if let Some(balance) = get_balanced_section_height(measured, start, end, section_marks) {
+    if let Some(balance) = get_balanced_section_height(measured, start, end, section_marks, None) {
         balance_current_column_region(
             paginator,
             balance.total_height,

@@ -795,14 +795,15 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         const frameExtras = () => JSON.stringify({
           ...JSON.parse(init.extras), headersFooters: JSON.parse(engine.retainedHeadersFootersJson() ?? 'null'),
         });
-        let extras = frameExtras();
+        // A dirty layout replaces the retained headers and footers. Serialize only the final set.
+        const retainedExtras = layoutDirty || changes.layoutStale || changes.updates.length ? undefined : frameExtras();
         const selectionOnly = !full && causes?.size === 1 && causes.has('selection') &&
           !layoutDirty && !changes.layoutStale && !changes.viewport && !changes.updates.length &&
           publishedGeometry !== undefined && !publishedGeometry.provisional &&
           retainedFrame !== null && selectionEpoch === retainedFrame.frameEpoch &&
           publishedGeometry.docEpoch === retainedFrame.docEpoch && publishedGeometry.layoutEpoch === retainedFrame.layoutEpoch &&
           publishedGeometry.documentVersion === documentVersion && publishedGeometry.layoutRevision === layoutRevision &&
-          publishedGeometry.layoutInput === init.layoutInput && publishedGeometry.extras === extras &&
+          publishedGeometry.layoutInput === init.layoutInput && publishedGeometry.extras === retainedExtras &&
           publishedGeometry.pixelRatio === offscreenDpr * offscreenZoom;
         const viewport = changes.viewport;
         const selectionContext = changes.selectionContext;
@@ -829,7 +830,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         documentVersion = engine.proposalEngine.version();
         const framePreviewVersion = layoutPreviewVersion;
         const relaid = layoutDirty;
-        if (relaid) extras = frameExtras();
+        const extras = retainedExtras ?? frameExtras();
         layoutDirty = false;
         const selectionStep = selectionOnly ||
           (!!selectionContext && !full && !relaid && !updates.length && !pages.length && !viewport);

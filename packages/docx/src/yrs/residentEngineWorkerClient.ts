@@ -811,6 +811,20 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
     };
   }
 
+  private draftSaves = 0;
+  private closing = false;
+
+  /** @internal A host can request its last committed draft in a layout cleanup, just before disposal. */
+  async saveDraft(request: Parameters<ResidentEngineWorkerClient['save']>[0]): Promise<ArrayBuffer> {
+    if (this.closing) throw new SessionFailure('disposed', 'Document worker was destroyed');
+    this.draftSaves++;
+    try {
+      return (await this.save(request)).bytes;
+    } finally {
+      if (--this.draftSaves === 0 && this.closing) this.destroy();
+    }
+  }
+
   prepareSave(): void {
     if (this.terminalError) return;
     const id = this.nextId++;
@@ -1174,6 +1188,8 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
 
   destroy(): void {
     if (this.terminalError) return;
+    this.closing = true;
+    if (this.draftSaves) return;
     const id = this.nextId++;
     const message: DocxEngineWorkerRequest = { id, type: 'destroy' };
     this.worker.postMessage(message);
@@ -1185,6 +1201,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
     transfer: Transferable[] = []
   ): Promise<DocxEngineWorkerResponse & { ok: true }> {
     if (this.terminalError) return Promise.reject(this.terminalError);
+    if (this.closing) return Promise.reject(new SessionFailure('disposed', 'Document worker was destroyed'));
     if (this.commandReplacementPending &&
       (request.type === 'edit' || request.type === 'checkpoint' || request.type === 'requestFullFrame' ||
         request.type === 'commandUpdate' || request.type === 'buildPages' || request.type === 'commandViewport')) {

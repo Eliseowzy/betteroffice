@@ -235,6 +235,26 @@ function noteXml(xml: string, tag: 'footnote' | 'endnote', id: number): string {
 describe('note story save projection', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
+  it('keeps a custom note sign when typing in the paragraph that contains it', async () => {
+    const body = BODY.replace(
+      '<w:footnoteReference w:id="2"/>',
+      '<w:footnoteReference w:id="2" w:customMarkFollows="1"/><w:t>*</w:t>'
+    );
+    for (const seeder of ['native', 'projected'] as const) {
+      const result = await saveFootnote(fixture({ body, markRun: '<w:r><w:t>*</w:t></w:r>' }), {
+        seeder,
+        edit(session) {
+          const [p] = session.paragraphSpans('body');
+          session.insertText({ story: 'body', paraId: p.paraId, offset: 1 }, '!');
+        },
+      });
+      expect(result.body).toContain('B!ody');
+      expect(result.body).toMatch(/<w:footnoteReference\b[^>]*w:customMarkFollows="(?:1|true)"/);
+      expect(result.body.match(/\*/g)).toHaveLength(1);
+      expect(result.xml.match(/\*/g)).toHaveLength(1);
+    }
+  });
+
   it('round-trips text typed into a footnote and into an endnote', async () => {
     const bytes = fixture();
     const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });

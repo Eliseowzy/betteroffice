@@ -132,6 +132,24 @@ fn unedited_session_saves_its_source_bytes() {
 }
 
 #[test]
+fn typing_preserves_an_xml_comment_in_another_paragraph() {
+    let body = concat!(
+        r#"<w:p w14:paraId="10000001"><w:r><w:t>abc</w:t></w:r></w:p>"#,
+        r#"<w:p><!-- note - stays --><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>untouched</w:t></w:r></w:p>"#,
+    );
+    let source = package(body);
+    let session = open(&source);
+    session
+        .insert_text("body", "10000001", 1, "X", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace(">abc<", ">aXbc<")
+    );
+}
+
+#[test]
 fn typing_splices_only_the_edited_paragraph() {
     let source = package(&body());
     let session = open(&source);
@@ -326,6 +344,81 @@ fn typing_beside_a_shape_keeps_its_alternate_content() {
     assert!(xml.contains(r#"name="Box""#));
     assert!(xml.contains("wps:wsp"));
     assert!(xml.contains(UNTOUCHED));
+}
+
+#[test]
+fn filling_fields_after_a_flow_break_preserves_the_previous_paragraph_and_unedited_shapes() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MACROBUTTON NoMacro [Name] </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    for kind in [None, Some("page"), Some("column")] {
+        let br = kind
+            .map(|k| format!(r#"<w:br w:type="{k}"/>"#))
+            .unwrap_or_default();
+        for rendered in ["", "<w:lastRenderedPageBreak/>"] {
+            let before =
+                format!(r#"<w:p w14:paraId="10000002"><w:r><w:t>Before</w:t>{br}</w:r></w:p>"#);
+            let body = format!(
+                r#"<w:p w14:paraId="10000001"><w:r><w:t>Untouched</w:t></w:r>{ALTERNATE}</w:p>{before}<w:p w14:paraId="10000003"><w:r>{rendered}<w:t>T</w:t></w:r>{field}</w:p><w:p w14:paraId="10000004">{field}</w:p>"#
+            );
+            let session = open(&package(&body));
+            let pos = 1 + u32::from(kind.is_some());
+            for (id, offset, value) in [("10000004", 0, "Last"), ("10000003", pos, "First")] {
+                session
+                    .replace_range("body", id, offset, id, offset + 1, value, None, None)
+                    .unwrap();
+            }
+            let saved = save(&session);
+            let xml = document_xml(&saved.bytes);
+            assert!(saved.report.structure_dropped.is_empty());
+            assert!(xml.contains(ALTERNATE));
+            assert!(xml.contains(&before));
+            assert_eq!(xml.matches("<w:br ").count(), usize::from(kind.is_some()));
+            assert_eq!(
+                xml.matches("<w:lastRenderedPageBreak").count(),
+                usize::from(!rendered.is_empty())
+            );
+            assert!(!xml.contains("w:fldChar"));
+            assert!(xml.contains("First") && xml.contains("Last"));
+        }
+    }
+}
+
+#[test]
+fn replacing_a_field_after_a_tab_or_shape_keeps_the_owning_paragraphs_page_break() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MACROBUTTON NoMacro [Name] </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let br = r#"<w:br w:type="page"/>"#;
+    for previous in ["", br] {
+        for (inline, marker) in [
+            ("<w:r><w:tab/></w:r>", "<w:tab/>"),
+            (ALTERNATE, "<w:drawing>"),
+        ] {
+            let before = format!(
+                r#"<w:p w14:paraId="10000002"><w:r><w:t>Before</w:t>{previous}</w:r></w:p>"#
+            );
+            let body = format!(
+                r#"{before}<w:p w14:paraId="10000003"><w:r>{br}<w:t>T</w:t></w:r>{inline}{field}</w:p>"#
+            );
+            let session = open(&package(&body));
+            let pos = 2 + u32::from(!previous.is_empty());
+            session
+                .replace_range(
+                    "body",
+                    "10000003",
+                    pos,
+                    "10000003",
+                    pos + 1,
+                    "First",
+                    None,
+                    None,
+                )
+                .unwrap();
+            let xml = document_xml(&save(&session).bytes);
+            assert!(xml.contains(&before));
+            let (_, current) = xml.split_once("10000003").unwrap();
+            assert_eq!(current.matches(br).count(), 1);
+            assert!(current.contains(marker) && current.contains("First"));
+            assert!(!current.contains("w:fldChar"));
+        }
+    }
 }
 
 #[test]
@@ -2081,6 +2174,85 @@ fn inline_image_parts() -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn moved_inline_picture_preserves_source_only_for_an_unchanged_single_picture() {
+    let mut entries = inline_image_parts();
+    let xml = std::str::from_utf8(&entries["word/document.xml"]).unwrap()
+        .replace("</w:p>", r#"</w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>"#)
+        .replace(r#" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing""#, "")
+        .replace("<wp:inline>", r#"<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#)
+        .replace("<a:graphic>", r#"<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>"#);
+    let drawing = &xml[xml.find("<w:drawing>").unwrap()
+        ..xml.find("</w:drawing>").unwrap() + "</w:drawing>".len()];
+    entries.insert("word/document.xml".into(), xml.as_bytes().to_vec());
+    let source = ooxml_opc::rezip_parts(&entries.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let destination = key(&session, "body", "B");
+    session
+        .move_embed(
+            "body",
+            &key(&session, "body", "A"),
+            1,
+            "body",
+            &destination,
+            1,
+        )
+        .unwrap();
+    let saved = save(&session);
+    let moved = document_xml(&saved.bytes);
+    assert_eq!(moved.matches("<w:drawing>").count(), 1);
+    assert!(
+        moved.split_once(">B</w:t>").unwrap().1.contains(drawing),
+        "{moved}"
+    );
+    assert_eq!(key(&open(&saved.bytes), "body", "B"), destination);
+
+    session
+        .set_image_geometry_at("body", &destination, 1, r#"{"width":2,"height":2}"#)
+        .unwrap();
+    let resized = document_xml(&save(&session).bytes);
+    assert!(!resized.contains(drawing));
+    assert!(resized.contains(r#"<wp:extent cx="19050" cy="19050"/>"#));
+
+    for (edit, expected) in [
+        (r#"{"alt":"New description"}"#, r#"descr="New description""#),
+        (r#"{"transform":"rotate(30deg)"}"#, r#"rot="1800000""#),
+        (r#"{"opacity":0.5}"#, r#"amt="50000""#),
+    ] {
+        let changed = open(&source);
+        changed
+            .move_embed(
+                "body",
+                &key(&changed, "body", "A"),
+                1,
+                "body",
+                &destination,
+                1,
+            )
+            .unwrap();
+        changed
+            .set_image_geometry_at("body", &destination, 1, edit)
+            .unwrap();
+        let xml = document_xml(&save(&changed).bytes);
+        assert!(!xml.contains(drawing));
+        assert!(xml.contains(expected), "{xml}");
+    }
+
+    let copy = open(&source);
+    copy.insert_image(
+        "body",
+        &destination,
+        1,
+        r#"{"width":1,"height":1,"rId":"rIdImage"}"#,
+        None,
+        None,
+    )
+    .unwrap();
+    let copied = document_xml(&save(&copy).bytes);
+    assert_eq!(copied.matches(r#"r:embed="rIdImage""#).count(), 2);
+    assert_eq!(copied.matches(r#"<wp:docPr id="9""#).count(), 1);
+}
+
+#[test]
 fn typing_keeps_the_embedded_image_and_unknown_parts() {
     let mut entries = inline_image_parts();
     entries.insert(
@@ -2135,4 +2307,149 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
     let xml = document_xml(&save(&session).bytes);
     assert!(xml.contains("<w:del "));
     assert!(xml.contains(r#"r:embed="rIdImage""#));
+}
+
+#[test]
+fn typing_beside_only_drawings_preserves_their_source_runs() {
+    let mark = r#"<w:bookmarkStart w:id="1" w:name="spot"/><w:bookmarkEnd w:id="1"/>"#;
+    let drawing = r#"<w:pict><v:rect style="width:20pt;height:10pt"/></w:pict>"#;
+    let pair =
+        format!(r#"<w:r w:rsidR="00801234"><w:rPr><w:noProof/></w:rPr>{drawing}{drawing}</w:r>"#);
+    for (run, count) in [(ALTERNATE, 1), (pair.as_str(), 2)] {
+        for leading in ["", mark] {
+            let body = format!(
+                r#"<w:p w14:paraId="10000001"><w:pPr><w:jc w:val="center"/></w:pPr>{leading}{run}</w:p>"#
+            );
+            for offset in [0, count] {
+                let session = open(&package(&body));
+                session
+                    .insert_text("body", "10000001", offset, "A&B", None, None)
+                    .unwrap();
+                let saved = save(&session);
+                let xml = document_xml(&saved.bytes);
+                assert_eq!(xml.matches(run).count(), 1, "{xml}");
+                let inserted = xml.find("A&amp;B").unwrap();
+                assert_eq!(inserted < xml.find(run).unwrap(), offset == 0);
+                assert!(xml.find(&format!("</w:pPr>{leading}")).unwrap() < inserted);
+                assert_eq!(
+                    open(&saved.bytes).paragraphs("body").unwrap(),
+                    session.paragraphs("body").unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn drawing_edge_insertion_follows_trailing_bookmarks_without_changing_their_range() {
+    let start = r#"<w:bookmarkStart w:id="1" w:name="spot"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="1"/>"#;
+    let drawing = r#"<w:r w:rsidR="00801234"><w:rPr><w:noProof/></w:rPr><w:pict><v:rect style="width:20pt;height:10pt"/></w:pict></w:r>"#;
+    for content in [
+        format!("{start}{drawing}{end}"),
+        format!("{drawing}{start}{end}"),
+    ] {
+        let body = format!(r#"<w:p w14:paraId="10000001">{content}</w:p>"#);
+        let session = open(&package(&body));
+        session
+            .insert_text("body", "10000001", 1, "A&B", None, None)
+            .unwrap();
+        let saved = save(&session);
+        let xml = document_xml(&saved.bytes);
+        assert!(
+            xml.contains(&format!("{content}<w:r><w:t>A&amp;B</w:t></w:r>")),
+            "{xml}"
+        );
+        assert_eq!(
+            open(&saved.bytes).paragraphs("body").unwrap(),
+            session.paragraphs("body").unwrap()
+        );
+    }
+}
+
+#[test]
+fn edge_insertion_keeps_the_drawing_between_new_and_existing_text() {
+    let words = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>tail</w:t></w:r>"#;
+    for (content, offset) in [
+        (format!("{ALTERNATE}{words}"), 0),
+        (format!("{words}{ALTERNATE}"), 5),
+    ] {
+        let mark = r#"<w:pPr><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr></w:pPr>"#;
+        let body = format!(r#"<w:p w14:paraId="10000001">{mark}{content}</w:p>"#);
+        let session = open(&package(&body));
+        session
+            .insert_text("body", "10000001", offset, "X", None, None)
+            .unwrap();
+        let saved = save(&session);
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(mark) && xml.contains(&content), "{xml}");
+        let x = xml.find(">X</w:t>").unwrap();
+        assert_eq!(x < xml.find(ALTERNATE).unwrap(), offset == 0);
+        assert_eq!(
+            open(&saved.bytes).paragraphs("body").unwrap(),
+            session.paragraphs("body").unwrap()
+        );
+    }
+}
+
+#[test]
+fn typing_in_an_empty_paragraph_keeps_the_mark_and_leading_metadata() {
+    let properties = r#"<w:pPr><w:kinsoku/><w:wordWrap/><w:textAlignment w:val="baseline"/><w:rPr><w:rFonts w:hint="eastAsia" w:ascii="Arial" w:eastAsia="SimSun"/></w:rPr></w:pPr>"#;
+    let extension = r#"<mc:AlternateContent><mc:Choice Requires="w15"><w15:collapsed/></mc:Choice></mc:AlternateContent>"#;
+    let bookmarks = r#"<w:bookmarkStart w:id="3" w:name="review"/><w:bookmarkEnd w:id="3"/>"#;
+    for prefix in [
+        String::new(),
+        extension.to_owned(),
+        format!("{extension}{bookmarks}"),
+    ] {
+        let body = format!(r#"<w:p w14:paraId="10000001">{properties}{prefix}</w:p>"#);
+        let session = open(&package(&body));
+        session
+            .insert_text("body", "10000001", 0, "字", None, None)
+            .unwrap();
+        let saved = save(&session);
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(&format!("{properties}{prefix}<w:r>")), "{xml}");
+        assert!(xml.contains("<w:t>字</w:t>"), "{xml}");
+        let mut reopened: Value =
+            serde_json::from_str(&open(&saved.bytes).paragraphs("body").unwrap()).unwrap();
+        let expected: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+        // Only reopening records the source boundaries of the newly typed run.
+        let runs = reopened[0]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("_originalRunBoundaries")
+            .unwrap();
+        assert_eq!(
+            runs[0]["formatting"]["fontFamily"],
+            expected[0]["properties"]["defaultTextFormatting"]["fontFamily"]
+        );
+        assert_eq!(reopened, expected);
+    }
+}
+
+#[test]
+fn typing_in_an_empty_paragraph_keeps_the_original_text_fill() {
+    for color in [
+        r#"<w14:schemeClr w14:val="tx1"/>"#,
+        r#"<w14:srgbClr w14:val="AA44CC"/>"#,
+    ] {
+        let fill = format!("<w14:textFill><w14:solidFill>{color}</w14:solidFill></w14:textFill>");
+        let props = format!("<w:pPr><w:rPr>{fill}</w:rPr></w:pPr>");
+        let body = format!(r#"<w:p w14:paraId="10000001">{props}</w:p>"#);
+        let session = open(&package(&body));
+        session
+            .insert_text("body", "10000001", 0, "字", None, None)
+            .unwrap();
+        let saved = save(&session);
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(&props), "{xml}");
+        assert_eq!(xml.matches(&fill).count(), 2, "{xml}");
+        assert!(
+            open(&saved.bytes)
+                .paragraphs("body")
+                .unwrap()
+                .contains("字")
+        );
+    }
 }

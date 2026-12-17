@@ -80,3 +80,29 @@ test('sliced faces reach registration with their files and get no CSS face; malf
   }
   s.first.dispose();
 });
+
+test('CSS faces reuse whole decoded buffers and expose only the visible bytes of a view', async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'FontFace');
+  const sources: ArrayBuffer[] = [];
+  class Face {
+    constructor(_name: string, source: ArrayBuffer) { sources.push(source); }
+    async load() { return this; }
+  }
+  Object.defineProperty(globalThis, 'FontFace', { configurable: true, value: Face });
+  try {
+    const full = new Uint8Array(16).fill(99);
+    const part = full.subarray(2, 14);
+    const shared = new Uint8Array(new SharedArrayBuffer(12)).fill(12);
+    const session = new ResidentSessionFonts({ decodeFont: bytes => bytes }, {} as FontFaceSet);
+    for (const data of [full, part, shared]) {
+      await session.prepare({ faces: [{ family: 'Test', data }], chains: { 'test|0|0': [0] }, families: ['Test'] });
+    }
+    expect(sources[0]).toBe(full.buffer);
+    expect(new Uint8Array(sources[1]!)).toEqual(part);
+    expect(sources[2]).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(sources[2]!)).toEqual(Uint8Array.from(shared));
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'FontFace', saved);
+    else Reflect.deleteProperty(globalThis, 'FontFace');
+  }
+});

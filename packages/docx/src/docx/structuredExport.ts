@@ -149,11 +149,12 @@ export async function exportDocxStructuredWithPages(
   const session = await createYrsSession({ clientId: 1 });
   try {
     const { document } = session.openDocx(bytes, true);
-    const request = buildResidentRegionLayoutRequest(
-      document,
-      0,
-      renderEnvironment(document, layout.renderEnvironment)
-    );
+    const environment = renderEnvironment(document, layout.renderEnvironment);
+    if (!document.package.styles && layout.measurementDefaults) {
+      environment.docDefaultFontFamily = layout.measurementDefaults.fontFamily;
+      environment.docDefaultFontSize = layout.measurementDefaults.fontSize;
+    }
+    const request = buildResidentRegionLayoutRequest(document, 0, environment);
     const compat = document.package.settings?.compatibilityFlags;
     const fontChains: Record<string, number[]> = {};
     request.measurement = {

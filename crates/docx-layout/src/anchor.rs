@@ -14,6 +14,25 @@ pub(crate) struct AnchorFrame {
     pub odd_page: bool,
 }
 
+/// Edge alignment uses the painted bounds. Centering keeps the object center. Simple positions and explicit offsets
+/// already refer to the object's own origin, so do not shift either of them.
+pub(crate) fn resolve_axis(spec: Option<&crate::types::AxisPosition>, room: f64, odd: bool) -> f64 {
+    let Some(axis) = spec else {
+        return 0.0;
+    };
+    if let Some(offset) = axis.pos_offset.filter(|value| value.is_finite()) {
+        return offset;
+    }
+    let [start, end] = axis.effect_extent.unwrap_or_default();
+    match axis.align.as_deref() {
+        Some("center") => room / 2.0,
+        Some("right" | "bottom" | "outside") => room - end,
+        Some("inside") if !odd => room - end,
+        Some("left" | "top" | "inside") => start,
+        _ => 0.0,
+    }
+}
+
 pub(crate) fn resolve_position(
     position: Option<&ImageRunPosition>,
     width: f64,
@@ -67,18 +86,7 @@ pub(crate) fn resolve_position(
             }
         };
         let extent = if horizontal { width } else { height };
-        if let Some(offset) = spec
-            .and_then(|axis| axis.pos_offset)
-            .filter(|value| value.is_finite())
-        {
-            return start + offset;
-        }
-        match spec.and_then(|axis| axis.align.as_deref()) {
-            Some("center") => start + (end - start - extent) / 2.0,
-            Some("right" | "bottom" | "outside") => end - extent,
-            Some("inside") if !odd => end - extent,
-            _ => start,
-        }
+        start + resolve_axis(spec, end - start - extent, odd)
     };
     (
         coordinate(position.and_then(|value| value.horizontal.as_ref()), true),
@@ -133,4 +141,22 @@ pub(crate) fn cell_shape_position(
         odd_page: true,
     };
     resolve_position(position, shape_width, shape_height, &frame)
+}
+
+#[test]
+fn drawing_effects_only_shift_aligned_axes() {
+    for (align, offset, expected) in [
+        ("left", None, 2.0),
+        ("right", None, 90.0),
+        ("center", None, 50.0),
+        ("bottom", None, 90.0),
+        ("top", None, 2.0),
+        ("right", Some(8.0), 8.0),
+    ] {
+        let axis = serde_json::from_value(serde_json::json!({
+            "align":align,"posOffset":offset,"effectExtent":[2.0,10.0]
+        }))
+        .unwrap();
+        assert_eq!(resolve_axis(Some(&axis), 100.0, true), expected);
+    }
 }

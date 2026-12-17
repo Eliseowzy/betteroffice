@@ -211,6 +211,30 @@ fn shown_anchor_pages(display: &Value, layout: &Value, anchor_text: &str) -> Vec
 }
 
 #[test]
+fn hidden_inside_rules_keep_minimum_pitch_but_not_exact_height() {
+    let pitch = |row_rule: &str, borders: &str, inner: &str| {
+        let row = format!(
+            r#"<w:tr><w:trPr><w:trHeight w:val="900" {row_rule}/></w:trPr>
+            <w:tc><w:tcPr>{borders}</w:tcPr><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr>"#
+        );
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblBorders>{inner}</w:tblBorders></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>{row}{row}{row}</w:tbl>"#
+        );
+        let (_, layout) = display_with_layout(&document_paragraphs(&body, false), true);
+        layout["measured"][0]["measure"]["rows"][1]["height"]
+            .as_f64()
+            .unwrap()
+    };
+    let muted = r#"<w:tcBorders><w:top w:val="nil"/><w:bottom w:val="nil"/></w:tcBorders>"#;
+    let line = r#"<w:insideH w:val="single" w:sz="6"/>"#;
+    assert_eq!(pitch("", muted, line), 61.0);
+    assert_eq!(pitch(r#"w:hRule="atLeast""#, "", line), 61.0);
+    assert_eq!(pitch(r#"w:hRule="exact""#, muted, line), 60.0);
+    assert_eq!(pitch("", muted, ""), 60.0);
+}
+
+#[test]
 fn textbox_automatic_text_color_uses_nearest_background() {
     let dark = r#"<a:solidFill><a:srgbClr val="000000"/></a:solidFill>"#;
     let light = r#"<a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill>"#;
@@ -1136,6 +1160,50 @@ fn cell_text_box_leaving_its_cell_keeps_the_cell_stack_origin() {
 }
 
 #[test]
+fn floating_cell_shape_and_label_can_extend_beyond_the_anchor_cell() {
+    let drawing = cell_anchor_box(
+        "<wp:posOffset>-762000</wp:posOffset>",
+        "<wp:posOffset>76200</wp:posOffset>",
+        "<wp:wrapNone/>",
+        228600,
+    )
+    .replace(r#"txBox="1""#, r#"txBox="0""#);
+    let (display, layout) =
+        display_with_layout(&cell_anchor_package(&drawing, "Anchor text"), true);
+    let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+    let shape = painted_cell_anchor(primitives);
+    let (table, _) = cell_anchor_table(&layout);
+    assert_eq!(shape["x"], table["x"].as_f64().unwrap() + 160.0 - 80.0);
+    assert_eq!(shape["y"], table["y"].as_f64().unwrap() + 4.0 + 8.0);
+    assert!(shape["clipGroup"].is_null());
+    assert!(text_run(primitives, "Box label")["clipGroup"].is_null());
+    assert!(text_run(primitives, "Cell tail")["clipGroup"].is_object());
+}
+
+#[test]
+fn empty_body_properties_do_not_turn_a_floating_connector_into_a_cell_text_box() {
+    let drawing = cell_anchor_box(
+        "<wp:posOffset>3657600</wp:posOffset>",
+        "<wp:posOffset>76200</wp:posOffset>",
+        "<wp:wrapNone/>",
+        0,
+    )
+    .replace(r#"<wps:cNvSpPr txBox="1"/>"#, "<wps:cNvCnPr/>")
+    .replace(r#"prst="rect""#, r#"prst="line""#)
+    .replace(
+        r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Box label</w:t></w:r></w:p></w:txbxContent></wps:txbx>"#,
+        "",
+    );
+    let (display, layout) =
+        display_with_layout(&cell_anchor_package(&drawing, "Anchor text"), true);
+    let shape = painted_cell_anchor(display["pages"][0]["primitives"].as_array().unwrap());
+    let (table, _) = cell_anchor_table(&layout);
+    assert_eq!(shape["x"], table["x"].as_f64().unwrap() + 160.0 + 384.0);
+    assert_eq!(shape["y"], table["y"].as_f64().unwrap() + 4.0 + 8.0);
+    assert!(shape["clipGroup"].is_null());
+}
+
+#[test]
 fn inside_or_outside_aligned_cell_text_box_keeps_the_cell_stack_origin() {
     for align in ["inside", "outside"] {
         let drawing = cell_anchor_box(
@@ -1402,6 +1470,34 @@ fn header_after_a_body_row_keeps_the_cell_stack_origin() {
         shape["y"].as_f64(),
         Some(table["y"].as_f64().unwrap() + 20.0)
     );
+}
+
+#[test]
+fn matching_page_frames_position_the_table_without_overriding_table_anchors() {
+    let frame =
+        r#"<w:framePr w:wrap="notBeside" w:hAnchor="page" w:vAnchor="page" w:x="1500" w:y="750"/>"#;
+    let floating = |second: &str, properties: &str| {
+        let body = format!(
+            r#"<w:tbl><w:tblPr>{properties}<w:tblW w:w="3600" w:type="dxa"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="1800"/><w:gridCol w:w="1800"/></w:tblGrid><w:tr>
+            <w:tc><w:p><w:pPr>{frame}</w:pPr><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:pPr>{second}</w:pPr><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+            </w:tr></w:tbl>"#
+        );
+        let (_, layout) = display_with_layout(&document_paragraphs(&body, false), true);
+        layout["measured"][0]["block"]["floating"].clone()
+    };
+    let inferred = floating(frame, "");
+    assert_eq!(inferred["horzAnchor"], "page");
+    assert_eq!(inferred["vertAnchor"], "page");
+    assert_eq!(inferred["tblpX"], 100.0);
+    assert_eq!(inferred["tblpY"], 50.0);
+    assert!(floating("", "").is_null());
+    assert!(floating(&frame.replace("750", "900"), "").is_null());
+    assert!(floating(&frame.replace("page", "margin"), "").is_null());
+    let explicit = floating(frame, r#"<w:tblpPr w:horzAnchor="margin" w:tblpX="300"/>"#);
+    assert_eq!(explicit["horzAnchor"], "margin");
+    assert_eq!(explicit["tblpX"], 20.0);
 }
 
 #[test]
@@ -1709,14 +1805,19 @@ fn inline_vml_text_box_paints_its_outline_and_text_between_the_paragraph_text() 
 }
 
 #[test]
-fn grouped_vml_text_box_paints_first_box_through_group_transform() {
+fn grouped_vml_text_boxes_paint_each_child_through_group_transform() {
     let pict = r#"<w:pict><v:group style="position:absolute;margin-left:72pt;margin-top:36pt;width:144pt;height:72pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" coordorigin="100,200" coordsize="1000,500"><v:shape id="First" style="position:absolute;left:100;top:100;width:500;height:250" filled="f" stroked="f"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Grouped label</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape><v:shape id="Second" style="position:absolute;left:0;top:0;width:100;height:100" filled="f" stroked="f"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Second label</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></v:group></w:pict>"#;
     let body = format!("<w:p><w:r>{pict}</w:r></w:p>");
     let display = display(&vml_package(&body), true);
     let primitives = display["pages"][0]["primitives"].as_array().unwrap();
     let shape = primitives
         .iter()
-        .find(|primitive| primitive["kind"] == "shape")
+        .find(|primitive| {
+            primitive["kind"] == "shape"
+                && primitive["w"]
+                    .as_f64()
+                    .is_some_and(|w| (w - 96.0).abs() < 1.0)
+        })
         .expect("grouped VML text box must paint a shape");
     for (key, expected) in [("x", 96.0), ("y", 28.8), ("w", 96.0), ("h", 48.0)] {
         let actual = shape[key].as_f64().unwrap();
@@ -1727,7 +1828,11 @@ fn grouped_vml_text_box_paints_first_box_through_group_transform() {
     }
     let painted = text(primitives);
     assert_eq!(painted.matches("Grouped label").count(), 1, "{painted}");
-    assert!(!painted.contains("Second label"), "{painted}");
+    assert_eq!(
+        painted.replace(' ', "").matches("Secondlabel").count(),
+        1,
+        "{painted}"
+    );
 }
 
 #[test]

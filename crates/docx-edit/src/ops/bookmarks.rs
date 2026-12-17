@@ -64,6 +64,7 @@ pub(crate) struct Carry {
     base: u32,
     paragraphs: Vec<Paragraph>,
     entries: Vec<Entry>,
+    whole_placeholder: bool,
     /// A change moved paragraph boundaries, so `lead` is recounted from the story.
     stale: bool,
 }
@@ -162,6 +163,7 @@ impl Carry {
             base,
             paragraphs,
             entries: Vec::new(),
+            whole_placeholder: false,
             stale: false,
         };
         for (index, paragraph) in carry.paragraphs.iter().enumerate() {
@@ -189,6 +191,77 @@ impl Carry {
             }
         }
         (!carry.entries.is_empty()).then_some(carry)
+    }
+
+    /// Some Word headings start a bookmark inside the code of a placeholder
+    /// and end it outside. Preserve that start when deleting the field atom.
+    pub(crate) fn preserve_field_starts<T: ReadTxn>(
+        &mut self,
+        txn: &T,
+        chunks: &[super::Chunk],
+        range: &crate::StoryRange,
+    ) {
+        for chunk in chunks {
+            let super::ChunkKind::Embed(Some(map)) = &chunk.kind else {
+                continue;
+            };
+            if chunk.start < range.start
+                || chunk.end() > range.end
+                || map_string(map, txn, "fieldType").as_deref() != Some("MACROBUTTON")
+            {
+                continue;
+            }
+            self.whole_placeholder = chunk.start == range.start && chunk.end() == range.end;
+            let Some(data) = map_string(map, txn, "fieldData") else {
+                continue;
+            };
+            if data.len() > 2_000_000 || !data.contains("\"bookmarkStart\"") {
+                continue;
+            }
+            let Ok(field) = serde_json::from_str::<serde_json::Value>(&data) else {
+                continue;
+            };
+            let Some(nodes) = field["structuredCode"]["inline"].as_array() else {
+                continue;
+            };
+            for node in nodes {
+                if node["type"] != "bookmarkStart" || !node["name"].is_string() {
+                    continue;
+                }
+                let Ok(id) = Any::from_json(&node["id"].to_string()) else {
+                    continue;
+                };
+                if id == Any::Null
+                    || self
+                        .entries
+                        .iter()
+                        .any(|entry| entry.kind == Kind::Start && entry.id.as_ref() == Some(&id))
+                {
+                    continue;
+                }
+                let Some(end) = self.entries.iter().position(|entry| {
+                    entry.kind == Kind::End
+                        && entry.at >= chunk.end()
+                        && entry.id.as_ref() == Some(&id)
+                }) else {
+                    continue;
+                };
+                let mut mark = node.clone();
+                mark.as_object_mut().unwrap().remove("type");
+                mark["kind"] = "start".into();
+                if let Ok(Any::Map(value)) = Any::from_json(&mark.to_string()) {
+                    self.entries.insert(
+                        end,
+                        Entry {
+                            at: chunk.start,
+                            kind: Kind::Start,
+                            id: Some(id),
+                            value,
+                        },
+                    );
+                }
+            }
+        }
     }
 
     fn scan<T: ReadTxn>(
@@ -251,8 +324,19 @@ impl Carry {
         changes: &[Change],
         added: &[(u32, MapRef)],
     ) {
-        for change in changes {
-            self.map_through(*change);
+        if self.whole_placeholder
+            && let [Change::Remove { from, to }, Change::Insert { at, len }] = changes
+            && from == at
+        {
+            // Map insertion before deletion so a bookmark covering the
+            // placeholder includes its replacement. The bookmark ending
+            // just before the field and the one starting after it stay out.
+            self.insert(*at, *len, false);
+            self.remove(from + len, to + len);
+        } else {
+            for change in changes {
+                self.map_through(*change);
+            }
         }
         let captured: Vec<(Option<Any>, Kind)> = self
             .entries
@@ -456,6 +540,64 @@ mod tests {
             },
             _ => None,
         }
+    }
+
+    #[test]
+    fn replacing_a_placeholder_keeps_its_nested_bookmark_paired() {
+        let paragraph = r#"<w:p w14:paraId="10000001"><w:r><w:t>ab</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> MACROBUTTON AcceptAllChangesShown [title] </w:instrText></w:r><w:bookmarkStart w:id="8" w:name="_Toc8"/><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkEnd w:id="8"/></w:p>"#;
+        let bytes = crate::seed::fixture::Package::new(paragraph).bytes();
+        let doc = EditingDoc::new(41);
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        let ctx = EditCtx::local(String::new(), String::new());
+        let before = offsets(&doc);
+        let mut undo = doc.undo_manager();
+        doc.replace_range(&ctx, StoryRange::new("body", 2, 3), "标题")
+            .unwrap();
+        let after = vec![vec![("start".to_owned(), 2), ("end".to_owned(), 4)]];
+        assert_eq!(offsets(&doc), after);
+        assert!(undo.undo());
+        assert_eq!(offsets(&doc), before);
+        assert!(undo.redo());
+        assert_eq!(offsets(&doc), after);
+    }
+
+    #[test]
+    fn replacing_a_placeholder_keeps_adjacent_bookmarks_outside() {
+        let paragraph = concat!(
+            r#"<w:p w14:paraId="10000001"><w:bookmarkStart w:id="1" w:name="left"/>"#,
+            r#"<w:r><w:t>A</w:t></w:r><w:bookmarkEnd w:id="1"/>"#,
+            r#"<w:bookmarkStart w:id="2" w:name="label"/>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText> MACROBUTTON NoMacro [name] </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkEnd w:id="2"/>"#,
+            r#"<w:bookmarkStart w:id="3" w:name="right"/><w:r><w:t>B</w:t></w:r>"#,
+            r#"<w:bookmarkEnd w:id="3"/></w:p>"#
+        );
+        let bytes = crate::seed::fixture::Package::new(paragraph).bytes();
+        let doc = EditingDoc::new(42);
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        let ctx = EditCtx::local(String::new(), String::new());
+        let ends = || {
+            offsets(&doc)[0]
+                .iter()
+                .map(|(_, at)| *at)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ends(), [0, 1, 1, 2, 2, 3]);
+        doc.replace_range_rich(
+            &ctx,
+            StoryRange::new("body", 1, 2),
+            &[crate::RichRun {
+                text: "名📝".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        assert_eq!(ends(), [0, 1, 1, 4, 4, 5]);
+        // Normal typing on the boundary still belongs to the next range.
+        doc.replace_range(&ctx, StoryRange::new("body", 4, 4), "x")
+            .unwrap();
+        assert_eq!(ends(), [0, 1, 1, 4, 4, 6]);
     }
 
     #[test]

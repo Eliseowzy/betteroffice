@@ -28,8 +28,7 @@ import { registeredWorkerProposalAuthority, hasEditorWorkerProposalRounds } from
 import type { DocxEditorProps } from '../../DocxEditor';
 import { useTranslation } from '../../../i18n';
 import type { DocxImageInsert, DocxSaveOutcome } from './useDocxCommands';
-
-const INSERT_IMAGE_MAX_WIDTH_PX = 612;
+import { readInlinePicture } from '../internals/inlinePicture';
 
 /**
  * Saves in the document's worker; null when the save falls back to the main
@@ -380,47 +379,14 @@ export function useFileIO({
       e.target.value = '';
       if (!file) return;
 
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result;
-        if (typeof dataUrl !== 'string') return;
-        const image = new Image();
-        image.onload = () => {
-          let width = image.naturalWidth;
-          let height = image.naturalHeight;
-          if (width > INSERT_IMAGE_MAX_WIDTH_PX) {
-            height = Math.round(height * (INSERT_IMAGE_MAX_WIDTH_PX / width));
-            width = INSERT_IMAGE_MAX_WIDTH_PX;
-          }
-          const picture = {
-            src: dataUrl,
-            alt: file.name,
-            width,
-            height,
-            wrapType: 'inline',
-            displayMode: 'inline',
-            distTop: 0,
-            distBottom: 0,
-            distLeft: 0,
-            distRight: 0,
-          };
-          if (insert) {
-            void insert(picture).then((result) => {
-              if (result.ok && result.status === 'executed') focusActiveEditor();
-            });
-            return;
-          }
-          const inserted = pagedEditorRef.current?.applyYrsCommand({
-            type: 'insertImage',
-            image: picture,
-          });
-          if (inserted) focusActiveEditor();
-        };
-        image.onerror = () => onError?.(new Error('Failed to decode image'));
-        image.src = dataUrl;
-      };
-      reader.onerror = () => onError?.(reader.error ?? new Error('Failed to read image'));
-      reader.readAsDataURL(file);
+      void readInlinePicture(file).then(async picture => {
+        if (insert) {
+          const result = await insert(picture);
+          if (result.ok && result.status === 'executed') focusActiveEditor();
+          return;
+        }
+        if (pagedEditorRef.current?.applyYrsCommand({ type: 'insertImage', image: picture })) focusActiveEditor();
+      }).catch(error => onError?.(toFileIOError(error, 'Failed to insert image')));
     },
     [focusActiveEditor, onError, pagedEditorRef]
   );

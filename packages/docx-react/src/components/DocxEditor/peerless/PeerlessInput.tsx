@@ -60,6 +60,7 @@ export interface PeerlessInputProps {
   onRecoverableText?(text: string): void;
   /** Fills `data` synchronously when the selection's clipboard payload is ready. */
   onClipboard?(cut: boolean, data?: DataTransfer | null, queuedCut?: PeerlessQueuedCut): Promise<void>;
+  onPasteImage?(file: File): boolean;
   onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
   pasteOptions?: boolean;
   onPasteOptionsLiveChange?(dismiss: (() => void) | null): void;
@@ -551,6 +552,12 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           element.value = '';
           return;
         }
+      }
+      const files = event.clipboardData?.files;
+      if (gesture !== 'plain' && !isReadOnly() && files?.length === 1 && files[0]?.type.startsWith('image/') &&
+        !event.clipboardData?.getData('text/plain') && callbacks.current.onPasteImage?.(files[0])) {
+        element.value = '';
+        return;
       }
       dispatch({ source: 'paste', eventId: active.id, inputTime: event.timeStamp,
         text: event.clipboardData?.getData('text/plain') ?? '',

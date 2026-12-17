@@ -126,6 +126,10 @@ impl<'a> KeepRun<'a> {
         self.group.head_index
     }
 
+    pub(crate) fn has_atomic_following_members(&self) -> bool {
+        self.members.len() > 1 && self.members[0].next_split == self.members.len()
+    }
+
     pub(crate) fn starting_at(&mut self, index: usize) {
         while self.group.members[self.position] < index {
             #[cfg(test)]

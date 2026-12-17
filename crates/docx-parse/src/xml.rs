@@ -853,7 +853,8 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// element     ::= '<' QName (S Attribute)* S? ('/>' | '>' content '</' QName S? '>')
 /// Attribute   ::= QName Eq ('"' ((Char - [<&"]) | Reference)* '"'
 ///                         | "'" ((Char - [<&']) | Reference)* "'")
-/// content     ::= ((Char - [<&]) | Reference | element)*
+/// content     ::= ((Char - [<&]) | Reference | element | ParagraphComment)*
+/// ParagraphComment ::= '<!--' (Char - [<>&])* '-->'
 /// Reference   ::= '&' ('amp' | 'lt' | 'gt' | 'quot' | 'apos') ';'
 ///               | '&#' [0-9]+ ';' | '&#x' [0-9a-fA-F]+ ';'
 /// QName       ::= NCName (':' NCName)?
@@ -865,8 +866,9 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 ///
 /// `Q(v)` is `v` in single or double quotes, `UTF-8` in any case. Character data holds no `]]>`,
 /// a character reference names a `Char` in at most 12 bytes, and an end tag's name is its start
-/// tag's. So there are no comments, processing instructions, CDATA sections or document type
-/// declarations. Namespaces: every element and attribute prefix is bound (`xml` implicitly), no
+/// tag's. Comments are allowed only as direct children of w:p. They contain no double hyphen
+/// and cannot end in a hyphen. There are no processing instructions, CDATA sections or document
+/// type declarations. Namespaces: every element and attribute prefix is bound (`xml` implicitly), no
 /// element has the `xmlns` prefix, attributes are unique by expanded name, a prefixed declaration
 /// is non-empty, `xmlns` is never declared, `xml` only to its own namespace, and no other prefix or
 /// default to the `xml` or `xmlns` namespace; declaration values hold no reference or whitespace.
@@ -1079,6 +1081,8 @@ impl<'a> PlainXml<'a> {
                     self.at += 1;
                     let accepted = if self.eat(b"/") {
                         self.end_tag()
+                    } else if self.eat(b"!--") {
+                        self.paragraph_comment()
                     } else {
                         if self.open.is_empty() {
                             roots += 1;
@@ -1091,6 +1095,27 @@ impl<'a> PlainXml<'a> {
                 }
             }
         }
+    }
+
+    // A direct XML comment is not run text or a Word comment range. The
+    // paragraph scanner skips it verbatim. Exclude embedded markup and
+    // references so no scanner can mistake them for document content.
+    fn paragraph_comment(&mut self) -> bool {
+        if !self.open.last().is_some_and(|parent| {
+            parent.name == b"w:p" && parent.namespace == namespaces::W.as_bytes()
+        }) {
+            return false;
+        }
+        while let Some(&byte) = self.xml.get(self.at) {
+            if matches!(byte, b'<' | b'>' | b'&') {
+                return false;
+            }
+            if byte == b'-' && self.eat(b"--") {
+                return self.eat(b">");
+            }
+            self.at += 1;
+        }
+        false
     }
 
     fn declaration(&mut self) -> bool {
@@ -1718,7 +1743,10 @@ fn retain_replayed_namespace_aliases(
         && !smart_art_run
         && !bookmarked_drawing
         && !text_box_drawing
-        && !matches!(element.local_name(), "pict" | "object")
+        && !matches!(
+            element.local_name(),
+            "pict" | "object" | "headerReference" | "footerReference"
+        )
         && !form_data
     {
         return Ok(());
@@ -2528,6 +2556,37 @@ mod tests {
                 );
                 assert!(reads_as_written(xml.as_bytes()), "{xml}");
             }
+        }
+    }
+
+    #[test]
+    fn reads_as_written_checks_paragraph_comments_without_accepting_general_markup() {
+        let accepts = |body: &str| {
+            reads_as_written(
+                format!(
+                    r#"<w:document xmlns:w="{}"><w:body>{body}</w:body></w:document>"#,
+                    namespaces::W
+                )
+                .as_bytes(),
+            )
+        };
+        assert!(accepts(
+            "<w:p><!-- 备注 - x --><w:r><w:t>a</w:t></w:r><!----></w:p>"
+        ));
+        for xml in [
+            "<!-- note --><w:p/>",
+            "<w:p><w:r><!-- note --></w:r></w:p>",
+            "<w:p><w:r><w:t>a<!-- note -->b</w:t></w:r></w:p>",
+            "<w:p><!-- <w:t>example</w:t> --></w:p>",
+            "<w:p><!-- a &amp; b --></w:p>",
+            "<w:p><!-- A--B --></w:p>",
+            "<w:p><!-- x ---></w:p>",
+            "<w:p><!-- missing close </w:p>",
+            "<w:p><!-- x -- > </w:p>",
+            "<w:p><!-- \u{1} --></w:p>",
+            "<w:p><?pi x?></w:p>",
+        ] {
+            assert!(!accepts(xml), "{xml}");
         }
     }
 

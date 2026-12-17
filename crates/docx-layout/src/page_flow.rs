@@ -432,7 +432,7 @@ impl Paginator {
         self.region_section_indices = indices;
     }
 
-    fn region_section_index(&self) -> usize {
+    pub(crate) fn region_section_index(&self) -> usize {
         self.region_section_indices
             .get(self.section_index)
             .copied()
@@ -674,18 +674,21 @@ impl Paginator {
                     .physical_section_page_margins
                     .get(self.section_index)
                     .unwrap_or(variants);
+                let even = ((page_number % 2 == 0) != self.displayed_parity_offset)
+                    .then_some(physical.even.as_ref())
+                    .flatten();
                 if opens_section && variants.first.is_some() {
-                    physical.first.as_ref()
-                } else if (page_number % 2 == 0) != self.displayed_parity_offset {
-                    physical.even.as_ref()
+                    let mut first = physical.first.clone()?;
+                    if let Some(even) = even {
+                        first.left = even.left;
+                        first.right = even.right;
+                    }
+                    Some(first)
                 } else {
-                    None
+                    even.cloned()
                 }
             });
-        variant.map_or_else(
-            || self.margins.clone(),
-            |variant| effective_margins(variant.clone()),
-        )
+        variant.map_or_else(|| self.margins.clone(), effective_margins)
     }
 
     fn page_geometry(
@@ -695,7 +698,7 @@ impl Paginator {
         float_bands: &[PageFloatBand],
     ) -> (PageMargins, Option<PageMargins>, Option<PageMargins>) {
         let mut body_margins = self.page_margins(opens_section, page_number);
-        let margins = self
+        let mut margins = self
             .section_page_float_bands
             .sections
             .get(self.section_index)
@@ -709,6 +712,10 @@ impl Paginator {
             .and_then(|bands| bands.anchor_margins.clone())
             .map(effective_margins)
             .unwrap_or_else(|| body_margins.clone());
+        if body_margins.left != self.margins.left || body_margins.right != self.margins.right {
+            margins.left = body_margins.left;
+            margins.right = body_margins.right;
+        }
         let body_anchor_margins = (body_margins != margins).then(|| body_margins.clone());
         self.fold_edge_float_bands(&mut body_margins, float_bands);
         let body_margins = (body_margins != margins).then_some(body_margins);
@@ -772,6 +779,13 @@ impl Paginator {
     }
 
     pub fn active_margins(&self) -> &PageMargins {
+        if let (Some(page), Some(opening)) = (self.pages.last(), self.opening_margins.last())
+            && opening.left == self.margins.left
+            && opening.right == self.margins.right
+            && (opening.left != page.margins.left || opening.right != page.margins.right)
+        {
+            return &page.margins;
+        }
         &self.margins
     }
 
@@ -801,16 +815,17 @@ impl Paginator {
 
     /// Returns the horizontal origin of a column.
     pub fn get_column_x(&self, column_index: usize) -> f64 {
+        let margins = self.active_margins();
         if self.columns.count > 1.0 && self.columns.equal_width == Some(false) {
             return column_x_at(
                 self.page_size.w,
-                self.margins.left,
-                self.margins.right,
+                margins.left,
+                margins.right,
                 &self.columns,
                 column_index,
             );
         }
-        self.margins.left + column_index as f64 * (self.column_width + self.columns.gap)
+        margins.left + column_index as f64 * (self.column_width + self.columns.gap)
     }
 
     fn footnote_reservation(&self, page_number: u32) -> f64 {
@@ -943,6 +958,7 @@ impl Paginator {
             fragments: Vec::new(),
             float_bands,
             opening_fragment_geometry: None,
+            vertical_offset: 0.0,
             margins,
             body_margins,
             body_anchor_margins,
@@ -1238,7 +1254,7 @@ impl Paginator {
         if let Fragment::Paragraph(paragraph) = &mut fragment {
             let page_index = self.states[idx].page_index;
             let page = &self.pages[page_index];
-            let margins = &self.opening_margins[page_index];
+            let margins = &page.margins;
             let (opening_x, opening_width) = column_rectangle_at(
                 page.size.w,
                 margins.left,
@@ -1253,7 +1269,7 @@ impl Paginator {
                 column_width: opening_width,
             };
             let frame = crate::types::HorizontalFrame {
-                margin_left: self.margins.left,
+                margin_left: self.active_margins().left,
                 content_width: self.get_content_width(),
                 column_x: x,
                 column_width: self.get_column_width(column_index),
@@ -1261,13 +1277,12 @@ impl Paginator {
             paragraph.horizontal_frame =
                 (self.continuous_horizontal_frame || frame != opening_frame).then_some(frame);
         }
+        let width = self.get_column_width(column_index);
         if self.columns.count > 1.0
-            && self.columns.equal_width == Some(false)
             && let Fragment::Paragraph(pf) = &mut fragment
         {
-            pf.width = self.get_column_width(column_index);
+            pf.width = width;
         }
-        let width = self.get_column_width(column_index);
         if self.columns.count > 1.0
             && self.columns.equal_width == Some(false)
             && let Fragment::Table(table) = &mut fragment
@@ -1744,6 +1759,38 @@ mod tests {
         assert_eq!(page.region_section_index, 0);
         assert!(!paginator.opens_section[following]);
         assert_eq!(paginator.displayed_parity_offset, parity);
+    }
+
+    #[test]
+    fn displayed_parity_sets_column_origins_independently_of_the_first_band() {
+        let odd = PageMargins {
+            left: 100.0,
+            right: 60.0,
+            ..margins(60.0, 80.0)
+        };
+        let mut paginator =
+            Paginator::new(Size { w: 600.0, h: 600.0 }, odd.clone(), columns(), None).unwrap();
+        paginator.set_section_page_margins(vec![SectionPageMargins {
+            first: Some(PageMargins {
+                top: 120.0,
+                ..odd.clone()
+            }),
+            even: Some(PageMargins {
+                left: 80.0,
+                right: 80.0,
+                ..odd
+            }),
+            restart: Some(2),
+        }]);
+        for (left, top) in [(80.0, 120.0), (100.0, 60.0), (80.0, 60.0)] {
+            let idx = paginator.get_current();
+            assert_eq!(paginator.get_column_x(0), left);
+            assert_eq!(paginator.pages[idx].margins.left, left);
+            assert_eq!(paginator.get_content_width(), 440.0);
+            assert_eq!(paginator.state(idx).content_top, top);
+            paginator.set_pen_y(idx, 200.0);
+            paginator.force_authored_page_break(false);
+        }
     }
 
     #[test]

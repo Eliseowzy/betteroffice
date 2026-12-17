@@ -353,19 +353,49 @@ fn resolved_table_width_type(table_block: &TableBlock, content_width: f64) -> Op
 }
 
 pub(crate) fn table_percentage_basis(table_block: &TableBlock, content_width: f64) -> f64 {
-    if table_block.floating.is_some() {
-        return content_width;
-    }
     let justification = table_block.justification.as_deref();
-    if matches!(justification, Some("center" | "right")) {
+    let intrinsic = table_block.table_layout.as_deref() == Some("autofit")
+        && table_block.width_type.as_deref() == Some("pct")
+        && table_block.floating.is_none()
+        && table_block
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .all(|c| c.preferred_width.is_none() && c.width_value.is_none());
+    if !intrinsic && justification == Some("right") {
         return content_width;
     }
-    let leading_inset = |margin: Option<f64>| {
-        -table_compat_x_adjust(justification, table_block.compatibility_mode, margin)
-    };
-    content_width
+    let leading_inset =
+        |margin: Option<f64>| -table_compat_x_adjust(None, table_block.compatibility_mode, margin);
+    let basis = content_width
         + leading_inset(table_block.cell_margin_left)
-        + leading_inset(table_block.cell_margin_right)
+        + leading_inset(table_block.cell_margin_right);
+    // A centered or floating grid can span both outer cell margins in older
+    // Word files. Use that basis only if the saved grid agrees to a twip.
+    if !intrinsic
+        && (justification == Some("center") || table_block.floating.is_some())
+        && basis > content_width
+    {
+        let grid = table_block
+            .grid_widths
+            .as_ref()
+            .or(table_block.column_widths.as_ref());
+        let expected = preferred_width_px(
+            table_block.preferred_width.as_ref(),
+            table_block.width,
+            table_block.width_type.as_deref(),
+            basis,
+            None,
+        );
+        if resolved_table_width_type(table_block, basis) != Some("pct")
+            || !grid.zip(expected).is_some_and(|(widths, target)| {
+                (widths.iter().sum::<f64>() - target).abs() <= twips_to_pixels(1.0)
+            })
+        {
+            return content_width;
+        }
+    }
+    basis
 }
 
 /// Raises a span's columns until they total `required`, sharing the shortfall
@@ -840,7 +870,16 @@ fn autofit_column_widths(
     content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
     nowrap_base_minimums: bool,
 ) -> Option<Vec<f64>> {
-    let budget = table_width_budget(table_block, content_width);
+    let mut budget = table_width_budget(table_block, content_width);
+    if table_block.floating.is_none() && table_block.table_layout.as_deref() == Some("autofit") {
+        if table_block.width_type.as_deref() == Some("pct")
+            && table_block.compatibility_mode.is_some_and(|m| m < 15)
+        {
+            budget = content_width;
+        } else if table_block.width_type.as_deref() == Some("auto") {
+            budget -= table_block.indent.unwrap_or_default().min(0.0);
+        }
+    }
     let (minimums, maximums, stated) = autofit_content_widths(
         table_block,
         budget,
@@ -851,15 +890,43 @@ fn autofit_column_widths(
     );
     let min_total: f64 = minimums.iter().sum();
     let max_total: f64 = maximums.iter().sum();
-    let grid_total: f64 = table_block
+    let grid = table_block
         .grid_widths
         .as_deref()
         .or(table_block.column_widths.as_deref())
-        .map_or(0.0, |grid| grid.iter().sum());
+        .unwrap_or_default();
+    let grid_total: f64 = grid.iter().sum();
+    // An unequal saved grid contains Word's distribution of slack. For a
+    // floating auto table the sum of tcW can confirm its extent even when
+    // individual cells prefer different widths. Reflow when a minimum grows.
+    let twip = 1.0 / 15.0;
+    let confirmed_width = match table_block.width_type.as_deref() {
+        Some("dxa") => explicit_width_px,
+        Some("auto") if table_block.floating.is_some() => Some(stated),
+        _ => None,
+    };
+    if confirmed_width.is_some_and(|width| (width - grid_total).abs() <= twip)
+        && grid.len() == col_count
+        && grid.windows(2).any(|pair| (pair[0] - pair[1]).abs() > twip)
+        && grid
+            .iter()
+            .zip(&minimums)
+            .all(|(&w, &min)| w > 0.0 && w + twip >= min)
+    {
+        return Some(grid.to_vec());
+    }
     let absolute = resolved_table_width_type(table_block, content_width) != Some("pct");
     let limit = match explicit_width_px {
         Some(width) if absolute => budget.max(width),
         Some(_) => budget,
+        None if autofit_inside_margins(table_block)
+            || (table_block.width_type.as_deref() == Some("auto")
+                && table_block.indent.is_some_and(|v| v < 0.0)
+                && table_block.floating.is_none()
+                && table_block.compatibility_mode.is_some_and(|m| m >= 15)) =>
+        {
+            budget
+        }
         None => budget.max(stated.min(grid_total)),
     };
     let target = limit.min(
@@ -870,6 +937,29 @@ fn autofit_column_widths(
         })),
     );
     if target < min_total {
+        if content_widths.is_some()
+            && table_block
+                .compatibility_mode
+                .is_some_and(|mode| mode >= 15)
+        {
+            if explicit_width_px.is_some() && absolute {
+                return Some(minimums);
+            }
+            if autofit_inside_margins(table_block) {
+                let margin = table_block.cell_margin_left.unwrap_or_default()
+                    + table_block.cell_margin_right.unwrap_or_default();
+                let reserved = margin * col_count as f64;
+                if reserved < target && minimums.iter().all(|w| *w >= margin) {
+                    let scale = (target - reserved) / (min_total - reserved);
+                    return Some(
+                        minimums
+                            .into_iter()
+                            .map(|w| margin + (w - margin) * scale)
+                            .collect(),
+                    );
+                }
+            }
+        }
         let scale = target / min_total;
         let widths: Vec<f64> = minimums.into_iter().map(|width| width * scale).collect();
         for grid_cell in resolve_cell_grid(table_block) {
@@ -892,6 +982,20 @@ fn autofit_column_widths(
         return Some(widths);
     }
     if target >= max_total {
+        if max_total > 0.0
+            && explicit_width_px.is_some()
+            && content_widths.is_some()
+            && table_block.rows.iter().flat_map(|r| &r.cells).all(|c| {
+                c.preferred_width.is_none() && c.width_value.is_none() && c.width.is_none()
+            })
+        {
+            return Some(
+                maximums
+                    .into_iter()
+                    .map(|w| w * (target / max_total))
+                    .collect(),
+            );
+        }
         return Some(distribute_to_target(maximums, target));
     }
     let flex: Vec<f64> = maximums
@@ -913,6 +1017,33 @@ fn autofit_column_widths(
     )
 }
 
+// In Word 2013 layout the grid for an automatic, in-flow table must
+// fit between the margins. Imported grids can still include legacy outer
+// cell margins. An explicit width or outdent is a different constraint.
+pub(crate) fn automatic_inline_grid(
+    mode: Option<u8>,
+    floating: bool,
+    layout: Option<&str>,
+    width: Option<&str>,
+    indent: Option<f64>,
+) -> bool {
+    crate::types::WordLayoutEra::from(mode) == crate::types::WordLayoutEra::Word2013
+        && !floating
+        && layout == Some("autofit")
+        && width == Some("auto")
+        && indent.is_none_or(|v| v >= 0.)
+}
+
+pub(crate) fn autofit_inside_margins(t: &TableBlock) -> bool {
+    automatic_inline_grid(
+        t.compatibility_mode,
+        t.floating.is_some(),
+        t.table_layout.as_deref(),
+        t.width_type.as_deref(),
+        t.indent,
+    )
+}
+
 fn table_indent(table_block: &TableBlock) -> f64 {
     if matches!(
         table_block.justification.as_deref(),
@@ -929,7 +1060,12 @@ fn table_indent(table_block: &TableBlock) -> f64 {
 
 /// The available width after the table's applied indent.
 fn table_width_budget(table_block: &TableBlock, content_width: f64) -> f64 {
-    (content_width - table_indent(table_block)).max(0.0)
+    let (left, right) = if autofit_inside_margins(table_block) {
+        crate::cell_layout::collapsed_table_edges(table_block)
+    } else {
+        (0.0, 0.0)
+    };
+    (content_width - table_indent(table_block) - left - right).max(0.0)
 }
 
 fn legacy_table_width_budget(table_block: &TableBlock, content_width: f64) -> f64 {
@@ -1114,6 +1250,48 @@ pub fn resolve_table_column_widths(table_block: &TableBlock, content_width: f64)
     resolve_table_column_widths_with_content(table_block, content_width, None)
 }
 
+// Even when a border, a drawing or a nested table prevents intrinsic
+// measurement, a consistent set of absolute cell preferences is usable.
+// A complete row supplies each column. Conflicting rows or spans need the
+// original grid until we can measure them. Floating tables also keep the
+// grid that established their wrap area, even if all rows agree on tcW.
+fn declared_auto_columns(table: &TableBlock, count: usize, budget: f64) -> Option<Vec<f64>> {
+    if table.floating.is_some()
+        || table.width_type.as_deref() != Some("auto")
+        || table.table_layout.as_deref() != Some("autofit")
+        || table.width_algorithm.is_some()
+        || table.layout_mode.is_some()
+        || count == 0
+    {
+        return None;
+    }
+    let mut columns = Vec::with_capacity(count);
+    for row in &table.rows {
+        if row.cells.len() != count {
+            return None;
+        }
+        for (column, cell) in row.cells.iter().enumerate() {
+            if cell.grid_start.is_some()
+                || cell.col_span.unwrap_or(1.0) != 1.0
+                || cell.row_span.unwrap_or(1.0) != 1.0
+                || cell.width_type.as_deref() != Some("dxa")
+            {
+                return None;
+            }
+            let width = cell.width_value.filter(|w| w.is_finite() && *w > 0.0)?;
+            if columns.len() == column {
+                columns.push(width);
+            } else if columns[column] != width {
+                return None;
+            }
+        }
+    }
+    if columns.is_empty() || twips_to_pixels(columns.iter().sum()) > budget {
+        return None;
+    }
+    Some(columns.into_iter().map(twips_to_pixels).collect())
+}
+
 fn legacy_table_column_widths(
     table_block: &TableBlock,
     content_width: f64,
@@ -1128,6 +1306,15 @@ fn legacy_table_column_widths(
         None,
     );
     let col_count = count_table_columns(table_block);
+    if explicit_width_px.is_none()
+        && let Some(columns) = declared_auto_columns(
+            table_block,
+            col_count,
+            table_width_budget(table_block, content_width),
+        )
+    {
+        return columns;
+    }
     let target_width = explicit_width_px.unwrap_or(content_width);
 
     let algorithm = table_block
@@ -1408,10 +1595,42 @@ fn resolve_base_column_widths_with_nowrap_minimums(
     nowrap_base_minimums: bool,
 ) -> (Vec<f64>, bool) {
     if has_unknown_content_widths(table_block, content_widths) {
-        return (
-            legacy_table_column_widths(table_block, content_width, percentage_basis),
-            false,
-        );
+        let mut widths = legacy_table_column_widths(table_block, content_width, percentage_basis);
+        if autofit_inside_margins(table_block) {
+            let target = table_width_budget(table_block, content_width);
+            let total = widths.iter().sum::<f64>();
+            if target > 0.0 && total > target {
+                // Cell margins do not shrink with glyph space. Scale the
+                // writable part of each column and round the accumulated
+                // edges to twips so rounding cannot widen the table.
+                let margin = table_block.cell_margin_left.unwrap_or(0.0)
+                    + table_block.cell_margin_right.unwrap_or(0.0);
+                let margin = if margin > 0.0
+                    && margin * (widths.len() as f64) < target
+                    && widths.iter().all(|w| *w >= margin)
+                {
+                    margin
+                } else {
+                    0.0
+                };
+                let fixed = margin * widths.len() as f64;
+                let scale = (target - fixed) / (total - fixed);
+                let mut pos = 0.0;
+                let mut prev = 0.0;
+                let last = widths.len() - 1;
+                for (i, width) in widths.iter_mut().enumerate() {
+                    pos += margin + (*width - margin) * scale;
+                    let edge = if i == last {
+                        target
+                    } else {
+                        (pos * 15.0).round().min(target * 15.0) / 15.0
+                    };
+                    *width = (edge - prev).max(0.0);
+                    prev = edge;
+                }
+            }
+        }
+        return (widths, false);
     }
     let mut column_widths: Vec<f64> = table_block.column_widths.clone().unwrap_or_default();
     let explicit_width_px = preferred_width_px(
@@ -1524,6 +1743,65 @@ mod tests {
             "columnWidths": column_widths,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn automatic_grid_in_modern_layout_fits_the_text_area() {
+        let mut t = table_with_column_widths(vec![80.0, 160.0]);
+        t.table_layout = Some("autofit".into());
+        t.width_type = Some("auto".into());
+        let widths = |t: &TableBlock| resolve_content_fitted_column_widths(t, 210.0, None).0;
+        t.compatibility_mode = Some(14);
+        assert_eq!(widths(&t), [80.0, 160.0]);
+        t.compatibility_mode = Some(15);
+        assert_eq!(widths(&t), [70.0, 140.0]);
+        t.cell_margin_left = Some(12.0);
+        t.cell_margin_right = Some(8.0);
+        assert_eq!(widths(&t), [71.0, 139.0]);
+        t.rows[0].cells[0].borders =
+            Some(serde_json::from_value(json!({"left":{"width":4.0,"style":"solid"}})).unwrap());
+        assert_eq!(widths(&t), [70.4, 137.6]);
+        // Separated borders are already inside the cell.
+        t.cell_spacing = Some(2.0);
+        assert_eq!(widths(&t), [71.0, 139.0]);
+        t.cell_spacing = None;
+        t.rows[0].cells[0].borders = None;
+        t.cell_margin_left = None;
+        t.cell_margin_right = None;
+        t.indent = Some(-30.0);
+        assert_eq!(widths(&t), [80.0, 160.0]);
+        t.indent = None;
+        t.table_layout = Some("fixed".into());
+        assert_eq!(widths(&t), [80.0, 160.0]);
+    }
+
+    #[test]
+    fn auto_columns_follow_consistent_cell_widths_with_incomplete_content_measurements() {
+        let mut table = table_with_column_widths(vec![120.0, 140.0]);
+        table.table_layout = Some("autofit".into());
+        table.width_type = Some("auto".into());
+        for (cell, twips) in table.rows[0].cells.iter_mut().zip([1200.0, 2700.0]) {
+            cell.width_type = Some("dxa".into());
+            cell.width_value = Some(twips);
+        }
+        table.rows.push(table.rows[0].clone());
+        let widths = |t: &TableBlock, limit| resolve_content_fitted_column_widths(t, limit, None).0;
+        assert_eq!(widths(&table, 300.0), [80.0, 180.0]);
+        assert_eq!(widths(&table, 230.0), [120.0, 140.0]);
+        table.floating = Some(serde_json::from_value(json!({"vertAnchor": "text"})).unwrap());
+        assert_eq!(widths(&table, 300.0), [120.0, 140.0]);
+        let fitted = |min| {
+            let cells = vec![vec![Some((10.0, 50.0)), Some((min, 180.0))]; 2];
+            resolve_content_fitted_column_widths(&table, 300.0, Some(&cells)).0
+        };
+        assert_eq!(fitted(100.0), [120.0, 140.0]);
+        assert!(fitted(170.0)[1] >= 170.0);
+        table.floating = None;
+        table.rows[1].cells[0].width_value = Some(1800.0);
+        assert_eq!(widths(&table, 300.0), [120.0, 140.0]);
+        table.rows[1].cells[0].width_value = Some(1200.0);
+        table.table_layout = Some("fixed".into());
+        assert_eq!(widths(&table, 300.0), [120.0, 140.0]);
     }
 
     #[test]
@@ -1667,6 +1945,36 @@ mod tests {
     #[test]
     fn percentage_width_center_mode_14_keeps_content_basis() {
         percentage_width_mode_14_keeps_content_basis(Some("center"), false);
+    }
+
+    #[test]
+    fn legacy_centered_percentage_respects_a_grid_including_outer_cell_margins() {
+        for (mode, right, expected) in [(14, 7.2, 614.4), (15, 7.2, 600.0), (14, 3.6, 600.0)] {
+            let table: TableBlock = serde_json::from_value(json!({
+                "id": 0, "compatibilityMode": mode, "justification": "center",
+                "columnWidths": [100.0, 207.2], "rows": [],
+                "cellMarginLeft": 7.2, "cellMarginRight": right,
+                "width": 2500, "widthType": "pct"
+            }))
+            .unwrap();
+            assert_close_to(table_percentage_basis(&table, 600.0), expected, 6);
+        }
+    }
+
+    #[test]
+    fn floating_percentage_uses_legacy_margins_only_when_the_grid_agrees() {
+        for (mode, last, expected) in [(14, 207.2, 614.4), (15, 207.2, 600.0), (14, 205.0, 600.0)] {
+            let table: TableBlock = serde_json::from_value(json!({
+                "id": 0, "compatibilityMode": mode, "floating": {
+                    "horzAnchor": "page", "vertAnchor": "text", "tblpX": 36, "tblpY": 0
+                },
+                "columnWidths": [100.0, last], "rows": [],
+                "cellMarginLeft": 7.2, "cellMarginRight": 7.2,
+                "width": 2500, "widthType": "pct"
+            }))
+            .unwrap();
+            assert_close_to(table_percentage_basis(&table, 600.0), expected, 6);
+        }
     }
 
     #[test]
@@ -2689,6 +2997,23 @@ mod tests {
                 assert_close_to(*actual, expected, 6);
             }
         }
+    }
+
+    #[test]
+    fn autofit_uses_a_saved_absolute_grid_until_content_outgrows_it() {
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id":0, "tableLayout":"autofit", "widthType":"dxa", "width":4500, "columnWidths":[100,200],
+            "rows":[{"id":0,"cells":[
+                {"id":0,"blocks":[],"minContentWidth":50,"maxContentWidth":180,"width":180},
+                {"id":1,"blocks":[],"minContentWidth":50,"maxContentWidth":120,"width":120}
+            ]}]
+        })).unwrap();
+        assert_eq!(
+            resolve_table_column_widths(&table, 600.0),
+            vec![100.0, 200.0]
+        );
+        table.rows[0].cells[0].min_content_width = Some(150.0);
+        assert!(resolve_table_column_widths(&table, 600.0)[0] >= 150.0);
     }
 
     #[test]

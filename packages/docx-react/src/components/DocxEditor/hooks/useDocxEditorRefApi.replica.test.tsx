@@ -302,6 +302,7 @@ async function pendingWorkerProposalReplica(mode: EditorMode = 'viewing') {
 
 test('every public ref API is classified for replica access', async () => {
   const { api } = await pendingReplica();
+  expect(api.saveDraft).toBeUndefined();
   expect(Object.keys(api).sort()).toEqual(Object.keys(DOCX_REF_REPLICA_ACCESS).sort());
   expect(Object.keys(DOCX_REF_REPLICA_ACCESS).sort()).toEqual([
     'addComment', 'applyEdits', 'applyFormatting', 'blur', 'clearSearch', 'commands', 'exportStructuredWithPages',
@@ -310,7 +311,7 @@ test('every public ref API is classified for replica access', async () => {
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
     'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'proposeChange',
-    'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
+    'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save', 'saveDraft',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'whenLayoutComplete',

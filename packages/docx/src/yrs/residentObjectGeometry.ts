@@ -291,14 +291,25 @@ export function readResidentCellSelectionRects(
 export function residentImagePaintOrders(frame: RetainedFrame): Map<DisplayPrimitive, number> {
   const orders = new Map<DisplayPrimitive, number>();
   for (const page of frame.displayList.pages) {
-    const watermarkCount = Math.min(page.watermarkPrimitiveCount ?? 0, page.primitives.length);
+    const watermarkCount = Math.max(0, Math.min(page.watermarkPrimitiveCount ?? 0, page.primitives.length));
     let order = 0;
     const add = (primitive: DisplayPrimitive) => { if (primitive.kind === 'image') orders.set(primitive, order++); };
-    page.primitives.slice(0, watermarkCount).forEach(add);
+    for (let i = 0; i < watermarkCount; i++) add(page.primitives[i]!);
     for (const region of [page.header, page.footer]) region?.primitives.forEach(add);
-    page.primitives.slice(watermarkCount).forEach(add);
+    for (let i = watermarkCount; i < page.primitives.length; i++) add(page.primitives[i]!);
   }
   return orders;
+}
+
+// Older engines return paragraph ranges without image placement metadata.
+function imageOffsets(segments: YrsStorySegment[]) {
+  const images = [];
+  let offset = 0;
+  for (const segment of segments) {
+    if (segment.kind === 'embed' && segment.embedKind === 'image') images.push({ offset, payload: segment.payload });
+    offset += segment.kind === 'text' ? segment.text.length : 1;
+  }
+  return images;
 }
 
 export async function readResidentFrameGeometry(
@@ -314,9 +325,17 @@ export async function readResidentFrameGeometry(
     .map(rect => ({ ...rect, pageId: frame.pages[rect.pageIndex]!.pageId.toString() }));
   for (const [root, ranges] of [...builtStoryRanges(frame)].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
     if (!engine.geometryReader.hasStory(root)) continue;
-    const projected = engine.storyGeometry(root, ranges, selectionRoot === root && selection
-      ? [selection.anchor, selection.focus] : undefined);
     const [prefix, id] = root.split(':');
+    const imageStarts: number[] = [];
+    if (root === 'body' || prefix === 'hf') for (const page of frame.displayList.pages) {
+      const bands = root === 'body' ? [page.primitives]
+        : [page.header, page.footer].flatMap(band => band && band.rId === id ? [band.primitives] : []);
+      for (const band of bands) for (const primitive of band) {
+        if (primitive.kind === 'image' && primitive.docStart !== undefined) imageStarts.push(primitive.docStart);
+      }
+    }
+    const projected = engine.storyGeometry(root, ranges, selectionRoot === root && selection
+      ? [selection.anchor, selection.focus] : undefined, imageStarts.length ? imageStarts : undefined);
     const spans: Array<[number, number]> = projected.paragraphs.map(paragraph => [paragraph.from, paragraph.to]);
     const range = projected.selection && projected.selection[0] !== projected.selection[1]
       ? [Math.min(...projected.selection), Math.max(...projected.selection)] as [number, number] : null;
@@ -358,31 +377,22 @@ export async function readResidentFrameGeometry(
         handle: issue(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
         cell: residentCellPlacement(table, cell, !estimated.has(`${table.from}:${cell.row}:${cell.column}`)) });
     }
-    const imageStarts: number[] = [];
-    if (root === 'body' || prefix === 'hf') for (const page of frame.displayList.pages) {
-      const bands = root === 'body' ? [page.primitives]
-        : [page.header, page.footer].flatMap(band => band && band.rId === id ? [band.primitives] : []);
-      for (const primitive of bands.flat()) if (primitive.kind === 'image' && primitive.docStart !== undefined) imageStarts.push(primitive.docStart);
-    }
     const byStory = new Map<string, ResidentParagraphGeometry[]>();
-    for (const paragraph of projected.paragraphs) {
-      if (!imageStarts.some(start => start >= paragraph.from && start <= paragraph.to)) continue;
+    if (imageStarts.length) for (const paragraph of projected.paragraphs) {
+      if (paragraph.images || !imageStarts.some(start => start >= paragraph.from && start <= paragraph.to)) continue;
       const group = byStory.get(paragraph.story);
       if (group) group.push(paragraph);
       else byStory.set(paragraph.story, [paragraph]);
     }
-    const segments = new Map<ResidentParagraphGeometry, YrsStorySegment[]>();
+    const legacyImages = new Map<ResidentParagraphGeometry, NonNullable<ResidentParagraphGeometry['images']>>();
     for (const [story, paragraphs] of byStory) {
       const read = engine.paragraphSegments(story, paragraphs.map(paragraph => paragraph.index));
-      paragraphs.forEach((paragraph, index) => segments.set(paragraph, read[index] ?? []));
+      paragraphs.forEach((paragraph, index) => legacyImages.set(paragraph, imageOffsets(read[index] ?? [])));
     }
     for (const [index, paragraph] of projected.paragraphs.entries()) {
       const { story, paraId } = paragraph;
-      let offset = 0;
-      for (const segment of segments.get(paragraph) ?? []) {
-        const at = { story, paraId, offset };
-        offset += segment.kind === 'text' ? segment.text.length : 1;
-        if (segment.kind !== 'embed' || segment.embedKind !== 'image') continue;
+      for (const segment of paragraph.images ?? legacyImages.get(paragraph) ?? []) {
+        const at = { story, paraId, offset: segment.offset };
         const position = displayPosition(paragraph, at.offset);
         const image = root === 'body' || prefix === 'hf'
           ? findImagePrimitiveByDocPos(frame.displayList, position, prefix === 'hf' ? 'header' : 'body', id)

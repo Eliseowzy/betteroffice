@@ -92,7 +92,7 @@ export function validFontEnvironment(value: unknown): value is DocxFontEnvironme
 }
 
 /** The characters docx-layout's `paragraph_scripts` gives a script fallback face. */
-const FALLBACK_SCRIPT_TEXT = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff\u1100-\u11ff\u3000-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufb1d-\ufdff\ufe30-\ufe4f\ufe70-\ufeff\uff00-\uffdc\u{20000}-\u{3ffff}]/u;
+const FALLBACK_SCRIPT_TEXT = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff\u1100-\u11ff\u3000-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufb1d-\ufdff\ufe30-\ufe4f\ufe70-\ufeff\uff00-\uffdc\u{20000}-\u{3ffff}]/u;
 /**
  * Commands that can bring back or reveal text, or change the fonts runs use, without naming
  * either. A remote merge can also integrate updates held back for a missing dependency.
@@ -130,7 +130,13 @@ export class ResidentSessionFonts {
     private readonly engine: { decodeFont(bytes: Uint8Array): Uint8Array },
     private readonly fontSet?: Pick<FontFaceSet, 'add' | 'delete'>,
     private readonly createFace: ((family: string, bytes: Uint8Array, descriptors: FontFaceDescriptors) => FontFace) | undefined =
-      typeof FontFace === 'function' ? (family, bytes, descriptors) => new FontFace(family, bytes.slice().buffer, descriptors) : undefined,
+      typeof FontFace === 'function' ? (family, bytes, descriptors) => {
+        // A decoded face normally owns a complete ArrayBuffer. FontFace takes
+        // its own copy, so only materialize a buffer for shared or partial views.
+        const source = bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer : Uint8Array.from(bytes).buffer;
+        return new FontFace(family, source, descriptors);
+      } : undefined,
   ) {}
 
   async prepare(environment: DocxFontEnvironment): Promise<PreparedFonts> {
@@ -139,10 +145,12 @@ export class ResidentSessionFonts {
     const fonts: YrsResidentFontRegistration[] = [];
     const css: FontFace[] = [];
     const sliced = new Set(environment.progressive?.map(spec => spec.slot));
+    const decoded = new Map<Uint8Array, Uint8Array>();
     for (const [slot, face] of environment.faces.entries()) {
       if ('substituteOf' in face) fonts.push({ substituteOf: face.substituteOf, family: face.family });
       else {
-        const bytes = this.engine.decodeFont(face.data);
+        const bytes = decoded.get(face.data) ?? this.engine.decodeFont(face.data);
+        decoded.set(face.data, bytes);
         fonts.push(bytes);
         if (this.createFace && this.fontSet && !sliced.has(slot)) css.push(this.createFace(face.family, bytes, {
           weight: String(face.weight ?? 'normal'), style: face.style ?? 'normal',

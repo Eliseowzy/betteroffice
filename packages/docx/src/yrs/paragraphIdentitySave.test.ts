@@ -1004,6 +1004,29 @@ describe('source bytes are reused only for stories the session left as seeded', 
     expect(paragraphXml(saved.bytes, '0000abcd')).toMatch(/<w:ins [^>]*>.*<w:drawing>/);
   });
 
+  it('inserting a picture beside a field preserves the field and unrelated source paragraphs', async () => {
+    const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> MACROBUTTON NoMacro [Name] </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    const untouched = TAIL.replace('<w:r>', '<w:r w:rsidRPr="0FF0FF0F">');
+    const source = fixtureParts().get(DOCUMENT)!;
+    const bytes = fixture([
+      DOCUMENT, source, source.replace(/<w:body>[\s\S]*?<\/w:body>/,
+        `<w:body><w:p w14:paraId="0000ABCD"><w:r><w:t>Title</w:t></w:r>${field}</w:p>${untouched}<w:sectPr/></w:body>`)
+    ]);
+    const opened = await open(bytes, 7);
+    opened.insertImage({ story: 'body', paraId: '0000ABCD', offset: 0 }, {
+      src: `data:image/png;base64,${btoa(String.fromCharCode(...objects.png))}`,
+      width: 32, height: 16, wrapType: 'inline', displayMode: 'inline',
+    });
+    const saved = await saveYrsDocx(opened);
+    const xml = text(saved.bytes, DOCUMENT);
+    expect(xml).toContain(untouched);
+    expect(xml).toContain('MACROBUTTON NoMacro [Name]');
+    expect(xml.match(/<w:drawing>/g)).toHaveLength(1);
+    expect(Object.keys(parts(saved.bytes)).some(key => key.startsWith('word/media/'))).toBe(true);
+  });
+
   it('legacy insertImage defaults new pictures to locked and preserves explicit unlocked pictures', async () => {
     const opened = await open(withImage(), 7);
     const image = opened.storySegments('body').find(segment => segment.kind === 'embed' && segment.embedKind === 'image');

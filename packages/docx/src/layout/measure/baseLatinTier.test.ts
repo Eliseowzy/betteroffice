@@ -364,7 +364,7 @@ test('the stored base Latin coverage answers exactly as the font cmap', () => {
     const covers = fontCoverage(new Uint8Array(bytes))!;
     const stored = baseLatinCoverage(covers);
     const characters = charactersFromBits('f'.repeat(512));
-    expect(characters.length).toBe(2046);
+    expect(characters.length).toBe(2048);
     expect(characters.filter((character) => stored(character) !== covers(character))).toEqual([]);
     expect(stored('\u2011')).toBe(covers('\u2011'));
     expect(stored('\u4e00')).toBe(false);
@@ -377,7 +377,7 @@ test('the stored base Latin coverage answers exactly as the font cmap', () => {
 test('the character table round-trips through the requirement bits', () => {
   const characters = charactersFromBits('f'.repeat(512));
   expect(characters.slice(0, 2)).toEqual([' ', '!']);
-  expect(characters.at(-1)).toBe('\uf0fc');
+  expect(characters.slice(-3)).toEqual(['\uf0fc', '\uf03d', '😀']);
   expect(charactersFromBits(coverageBits((character) => character === '\u27bf' || character === '\uf06f'))).toEqual(['\u27bf', '\uf06f']);
   expect(charactersFromBits(coverageBits(() => true))).toEqual(characters);
 });

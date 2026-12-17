@@ -159,9 +159,17 @@ function tableStyleEnv(
 function chainFontSizeEnv(
   document: Document | null,
   renderEnv: YrsRenderEnv
-): Pick<YrsRenderEnv, 'paragraphStyleFontSizes' | 'hyperlinkStyleFontSizes' | 'docDefaultFontSize' | 'docDefaultLanguage'> {
+): Pick<YrsRenderEnv, 'paragraphStyleFontSizes' | 'hyperlinkStyleFontSizes' | 'docDefaultFontSize' | 'docDefaultFontFamily' | 'docDefaultLanguage'> {
   const styles = document?.package.styles;
-  if (!styles) return {};
+  if (!styles) {
+    if (!document?.package.document) return {};
+    return {
+      docDefaultFontSize: renderEnv.docDefaultFontSize ?? 12,
+      docDefaultFontFamily: renderEnv.docDefaultFontFamily ?? 'Aptos',
+    };
+  }
+  const minor = document?.package.theme?.fontScheme?.minorFont?.latin;
+  const emptyDefaults = styles.docDefaults && !styles.docDefaults.rPr && (!minor || minor === 'Calibri');
   const docDefault = styles.docDefaults?.rPr?.fontSize ?? 20;
   const byId = new Map((styles.styles ?? []).map((style) => [style.styleId, style]));
   const sizes: Record<string, number> = { ...(renderEnv.paragraphStyleFontSizes ?? {}) };
@@ -189,6 +197,9 @@ function chainFontSizeEnv(
   return {
     ...(Object.keys(sizes).length > 0 ? { paragraphStyleFontSizes: sizes } : {}),
     ...(Object.keys(hyperlinkSizes).length > 0 ? { hyperlinkStyleFontSizes: hyperlinkSizes } : {}),
+    ...(emptyDefaults && renderEnv.docDefaultFontFamily == null
+      ? { docDefaultFontFamily: 'Times New Roman' }
+      : {}),
     ...(renderEnv.docDefaultFontSize == null
       ? { docDefaultFontSize: docDefault / 2 }
       : {}),

@@ -325,6 +325,19 @@ describe('buildResidentRegionLayoutRequest paragraph style font sizes', () => {
     expect(env.hyperlinkStyleFontSizes).toEqual({ Hyperlink: 12, FollowedHyperlink: 15 });
   });
 
+  test('distinguishes implicit Normal from empty run defaults', () => {
+    const doc = { package: { document: { content: [] } } } as unknown as Document;
+    expect(buildResidentRegionLayoutRequest(doc, 24, {}).renderEnv).toMatchObject({
+      docDefaultFontSize: 12,
+      docDefaultFontFamily: 'Aptos',
+    });
+    const empty = { package: { styles: { docDefaults: {}, styles: [] } } } as unknown as Document;
+    expect(buildResidentRegionLayoutRequest(empty, 24, {}).renderEnv).toMatchObject({
+      docDefaultFontSize: 10,
+      docDefaultFontFamily: 'Times New Roman',
+    });
+  });
+
   test('caller supplied sizes win per style', () => {
     const doc = sizedDoc(20, [{ styleId: 'Normal', type: 'paragraph', rPr: { fontSize: 22 } }]);
     const env = buildResidentRegionLayoutRequest(doc, 24, {

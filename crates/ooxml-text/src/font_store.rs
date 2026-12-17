@@ -380,7 +380,7 @@ pub struct FontStore {
 
 static NEXT_FONT_STORE_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Covered glyph character, including nonbreaking-hyphen stand-ins.
+/// Covered glyph character, including stand-ins for nonbreaking characters.
 pub fn covered_character(
     store: &FontStore,
     font: FontId,
@@ -391,6 +391,15 @@ pub fn covered_character(
         && !(entry.advance == Some(0.0) && crate::line_break::is_ideograph(ch))
     {
         return Ok(Some(ch));
+    }
+    // Legacy East Asian faces can omit NBSP but supply a full-cell blank.
+    // Keep its advance in the requested font. The source character remains
+    // nonbreaking for line layout, selection and saving.
+    if ch == '\u{a0}'
+        && store.metrics(font)?.east_asian_line_metrics()
+        && store.covers(font, '\u{3000}')?
+    {
+        return Ok(Some('\u{3000}'));
     }
     if ch == '\u{2011}' {
         for stand_in in ['\u{2010}', '-'] {
@@ -405,7 +414,14 @@ pub fn covered_character(
 pub fn base_latin_alias(ch: char) -> bool {
     matches!(
         ch,
-        '\u{f0b7}' | '\u{f0a7}' | '\u{f06f}' | '\u{f0d8}' | '\u{f0fc}' | '\u{f076}' | '\u{f0a8}'
+        '\u{f0b7}'
+            | '\u{f0a7}'
+            | '\u{f06f}'
+            | '\u{f0d8}'
+            | '\u{f0fc}'
+            | '\u{f076}'
+            | '\u{f0a8}'
+            | '\u{f03d}'
     )
 }
 
@@ -418,9 +434,10 @@ pub const BASE_LATIN_RANGES: [(u32, u32); 7] = [
     (0x25a0, 0x27bf),
     (0xfb00, 0xfb06),
 ];
-pub const BASE_LATIN_ALIASES: [char; 7] = [
-    '\u{f06f}', '\u{f076}', '\u{f0a7}', '\u{f0a8}', '\u{f0b7}', '\u{f0d8}', '\u{f0fc}',
+pub const BASE_LATIN_ALIASES: [char; 8] = [
+    '\u{f06f}', '\u{f076}', '\u{f0a7}', '\u{f0a8}', '\u{f0b7}', '\u{f0d8}', '\u{f0fc}', '\u{f03d}',
 ];
+pub const BASE_LATIN_EXTRA: [char; 1] = ['😀'];
 
 pub fn base_latin_character_index(ch: char) -> Option<usize> {
     let point = ch as u32;
@@ -433,6 +450,7 @@ pub fn base_latin_character_index(ch: char) -> Option<usize> {
     }
     BASE_LATIN_ALIASES
         .iter()
+        .chain(&BASE_LATIN_EXTRA)
         .position(|&alias| alias == ch)
         .map(|index| offset as usize + index)
 }
@@ -440,6 +458,7 @@ pub fn base_latin_character_index(ch: char) -> Option<usize> {
 pub fn symbol_family(family: &str) -> bool {
     let family = family.trim();
     family.eq_ignore_ascii_case("Symbol")
+        || family.eq_ignore_ascii_case("Webdings")
         || family
             .get(..9)
             .is_some_and(|name| name.eq_ignore_ascii_case("Wingdings"))
@@ -588,14 +607,16 @@ impl FontStore {
         Ok(FontId(index as u32))
     }
 
-    fn parse_entry(data: FontBytes) -> Result<FontEntry, FontError> {
-        let font = FontRef::new(&data).map_err(|e| FontError::Parse(e.to_string()))?;
+    /// Read the metrics required for registration without owning or retaining any
+    /// font bytes. Decoding can validate a face before changing the live registry.
+    pub fn read_metrics(data: &[u8]) -> Result<FontMetrics, FontError> {
+        let font = FontRef::new(data).map_err(|e| FontError::Parse(e.to_string()))?;
 
         let head = font.head().map_err(|_| FontError::MissingTable("head"))?;
         let hhea = font.hhea().map_err(|_| FontError::MissingTable("hhea"))?;
         let os2 = font.os2().map_err(|_| FontError::MissingTable("OS/2"))?;
 
-        let metrics = FontMetrics {
+        Ok(FontMetrics {
             units_per_em: head.units_per_em(),
             hhea_ascender: hhea.ascender().to_i16(),
             hhea_descender: hhea.descender().to_i16(),
@@ -609,9 +630,12 @@ impl FontStore {
             os2_version: os2.version(),
             os2_code_page_range1: os2.ul_code_page_range_1().unwrap_or(0),
             os2_weight_class: os2.us_weight_class(),
-        };
-        let declared_bold =
-            os2.fs_selection().contains(SelectionFlags::BOLD) || os2.us_weight_class() >= 600;
+        })
+    }
+
+    fn parse_entry(data: FontBytes) -> Result<FontEntry, FontError> {
+        let metrics = Self::read_metrics(&data)?;
+        let declared_bold = metrics.is_bold_face();
 
         // SAFETY: see the `FontEntry` field invariants — the view borrows
         // `data`'s heap allocation, which outlives it and never moves.
@@ -675,7 +699,30 @@ impl FontStore {
                 advance_scale: 1.0,
             }
         });
+        // Word PDF baseline pitches where the font tables alone do not give the pitch.
+        // Retain the supplied face's descent and put the extra leading above the baseline.
+        let pitch = match family {
+            "helvetica" => Some(1.2),
+            "algerian" => Some(1.3167),
+            _ => None,
+        };
         let requested = crate::word_fonts::requested_line_metrics_styled(family, bold)
+            .or_else(|| {
+                pitch.map(|em: f32| {
+                    let m = &entry.metrics;
+                    let span = (em * f32::from(m.units_per_em)).round() as i32;
+                    RequestedLineMetrics {
+                        units_per_em: m.units_per_em,
+                        hhea_ascender: m.hhea_ascender,
+                        hhea_descender: m.hhea_descender,
+                        hhea_line_gap: (span - i32::from(m.hhea_ascender)
+                            + i32::from(m.hhea_descender))
+                        .clamp(0, i16::MAX as i32) as i16,
+                        east_asian: false,
+                        advance_scale: 1.0,
+                    }
+                })
+            })
             .or(own_lines)
             .map(|mut requested| {
                 if table.is_some() {

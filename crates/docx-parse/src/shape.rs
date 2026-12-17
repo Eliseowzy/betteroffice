@@ -330,6 +330,8 @@ pub struct Shape {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_box: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_in_cell: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -393,6 +395,7 @@ impl Shape {
             drawing_run_xml: None,
             drawing_model: None,
             text_box: None,
+            layout_in_cell: None,
             id: None,
             name: None,
             size,
@@ -1059,6 +1062,7 @@ fn parse_drawing_shape(
     }
     if is_anchor {
         shape.position = parse_anchor_position(container);
+        shape.layout_in_cell = container.parse_boolean_attribute_or_false(None, "layoutInCell");
         shape.wrap = Some(parse_anchor_wrap(container))
     }
     if let Some(properties) = container.child_by_full_name("wp:docPr") {

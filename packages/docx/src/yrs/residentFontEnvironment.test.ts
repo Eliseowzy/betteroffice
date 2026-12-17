@@ -8,7 +8,7 @@ import { DocxSourceWorkerClient as ResidentEngineWorkerClient } from './resident
 import { createResidentEngineSession } from './residentEngineSession';
 import { setEditWasmHeapLimit } from '../wasm/edit';
 import { wasmModuleMemories } from './index';
-import { commandMayNeedNewFonts } from './residentFontEnvironment';
+import { commandMayNeedNewFonts, ResidentSessionFonts } from './residentFontEnvironment';
 import { engineKind, wasm_heap_counted, wasm_live_bytes } from '../wasm/engineEdit';
 
 const TIMEOUT = 20_000;
@@ -20,6 +20,27 @@ beforeAll(async () => {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'))));
   startWorker = await residentWorkerFactory();
 }, 30_000);
+
+test('a shared font is decoded once per environment and keeps both style slots', async () => {
+  const data = new Uint8Array(16);
+  const weights: string[] = [];
+  let decodes = 0;
+  const fonts = new ResidentSessionFonts({
+    decodeFont(bytes) { decodes++; return bytes.slice(); },
+  }, { add() { return this as FontFaceSet; }, delete() { return true; } }, (_family, _bytes, descriptors) => {
+    weights.push(String(descriptors.weight));
+    return { load: async () => {} } as unknown as FontFace;
+  });
+  const env = { families: ['Example'], faces: [{ family: 'Example', data }, { family: 'Example', data, weight: 'bold' }],
+    chains: { 'example|0|0': [0], 'example|1|0': [1] } };
+  const first = await fonts.prepare(env);
+  expect(first.fonts[0]).toBe(first.fonts[1]);
+  expect(first.chains).toEqual(env.chains);
+  expect(weights).toEqual(['normal', 'bold']);
+  expect(decodes).toBe(1);
+  await fonts.prepare(env);
+  expect(decodes).toBe(2);
+});
 
 test('oversized WOFF table leaves wasm memory and a bounded editing session intact', async () => {
   let engine: Awaited<ReturnType<typeof createResidentEngineSession>> | undefined;

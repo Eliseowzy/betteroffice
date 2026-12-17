@@ -573,17 +573,26 @@ fn serialize_run_content(
                 .attribute("w:char", char)
                 .end_element();
         }
-        RunContent::FootnoteRef { id, .. } => {
-            writer
-                .start_element("w:footnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
+        RunContent::FootnoteRef {
+            id,
+            custom_mark_follows,
         }
-        RunContent::EndnoteRef { id, .. } => {
+        | RunContent::EndnoteRef {
+            id,
+            custom_mark_follows,
+        } => {
+            let name = if matches!(content, RunContent::FootnoteRef { .. }) {
+                "w:footnoteReference"
+            } else {
+                "w:endnoteReference"
+            };
             writer
-                .start_element("w:endnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
+                .start_element(name)
+                .attribute("w:id", &js_number(*id));
+            if let Some(custom) = custom_mark_follows {
+                writer.attribute("w:customMarkFollows", if *custom { "1" } else { "0" });
+            }
+            writer.end_element();
         }
         RunContent::FootnoteRefMark => {
             writer.start_element("w:footnoteRef").end_element();
@@ -934,7 +943,14 @@ pub fn serialize_shape_content(
                 if wrap.wrap_type == "behind" { "1" } else { "0" },
             )
             .attribute("locked", "0")
-            .attribute("layoutInCell", "1")
+            .attribute(
+                "layoutInCell",
+                if shape.layout_in_cell == Some(false) {
+                    "0"
+                } else {
+                    "1"
+                },
+            )
             .attribute("allowOverlap", "1");
         writer
             .start_element("wp:simplePos")
@@ -1608,6 +1624,38 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn serializes_custom_note_marks_without_changing_plain_references() {
+        for custom_mark_follows in [None, Some(true), Some(false)] {
+            let attr = match custom_mark_follows {
+                None => "",
+                Some(true) => r#" w:customMarkFollows="1""#,
+                Some(false) => r#" w:customMarkFollows="0""#,
+            };
+            for (name, reference) in [
+                (
+                    "footnote",
+                    RunContent::FootnoteRef {
+                        id: 2.0,
+                        custom_mark_follows,
+                    },
+                ),
+                (
+                    "endnote",
+                    RunContent::EndnoteRef {
+                        id: 2.0,
+                        custom_mark_follows,
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    serialize_run_content(&reference, &mut context()).unwrap(),
+                    format!(r#"<w:{name}Reference w:id="2"{attr}/>"#)
+                );
+            }
+        }
+    }
+
     fn smart_art_run(source: &str, opaque: bool) -> Run {
         let root = drawing_root(source);
         let mut run = crate::inline::parse_run(&root, None, None, None).run;
@@ -2045,6 +2093,20 @@ mod tests {
             "{anchor}"
         );
         assert!(!xml.contains("wp:effectExtent"), "{xml}");
+    }
+
+    #[test]
+    fn anchored_shape_preserves_its_layout_in_cell_flag() {
+        for flag in [false, true] {
+            let bit = u8::from(flag);
+            let source = format!(
+                r#"<w:drawing><wp:anchor layoutInCell="{bit}"><wp:positionH relativeFrom="page"><wp:posOffset>9525</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>19050</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="457200"/><wp:wrapNone/><wp:docPr id="7" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>"#
+            );
+            let shape = crate::shape::parse_shape_from_drawing(&drawing_root(&source)).unwrap();
+            assert_eq!(shape.layout_in_cell, Some(flag));
+            let xml = serialize_shape_content(&shape, &mut context()).unwrap();
+            assert!(start_tag(&xml, "wp:anchor").contains(&format!(r#"layoutInCell="{bit}""#)));
+        }
     }
 
     #[test]

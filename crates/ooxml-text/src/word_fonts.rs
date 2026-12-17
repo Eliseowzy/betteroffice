@@ -130,10 +130,19 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
         &["yu gothic ui", "yu gothic ui semilight"],
         ea(2048, 2210, -514),
     ),
+    // UD Digital Kyokasho has a 15 pt baseline pitch at 10 pt in Word.
+    (
+        &["ud デジタル 教科書体 n-r", "ud digi kyokasho n-r"],
+        ea(1000, 900, -254),
+    ),
+    (&["小塚明朝 pr6n r"], JIS_256),
     // BIZ UD, Ryumin and HG Pop: Office ships no Mac face, and Word lays every one of
     // them out with Yu Gothic (measured off its own exports).
     (
         &[
+            "hg教科書体",
+            "hgp明朝b",
+            "hg行書体",
             "biz udゴシック",
             "biz udpゴシック",
             "biz udgothic",
@@ -181,7 +190,10 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
         ],
         JIS_256,
     ),
-    (&["microsoft yahei", "微软雅黑"], ea(2048, 2167, -536)),
+    (
+        &["microsoft yahei", "微软雅黑", "dfkai-sb", "標楷體"],
+        ea(2048, 2167, -536),
+    ),
     (&["microsoft yahei ui"], ea(2048, 2080, -521)),
     (&["dengxian", "等线"], ea(2048, 1659, -475)),
     // Traditional Chinese.
@@ -195,12 +207,11 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "pmingliu-extb",
             "新細明體",
             "細明體",
-            "dfkai-sb",
-            "標楷體",
         ],
         MINGLIU_1024,
     ),
     // Korean.
+    (&["pretendard"], ea(2048, 1950, -494)),
     (&["malgun gothic", "맑은 고딕"], MALGUN_2048),
     (
         &[
@@ -247,6 +258,7 @@ const SEGOE_UI_2048: RequestedLineMetrics = latin(2048, 2210, -514, 0);
 const LATIN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
     (&["lato"], latin(2000, 1974, -426, 0)),
     (&["open sans"], latin(2048, 2189, -600, 0)),
+    (&["noto sans"], latin_scaled(1000, 1069, -293, 0, 1.0703)),
     (&["source sans pro"], latin(1000, 984, -273, 0)),
     (&["playfair display"], latin(1000, 1082, -251, 0)),
     (
@@ -295,6 +307,7 @@ const LATIN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
     (&["cambria math"], latin(2048, 1595, -455, 353)),
     (&["calibri light"], latin(2048, 1536, -512, 452)),
     (&["roboto"], latin(2048, 1900, -500, 0)),
+    (&["sakkal majalla"], latin(2048, 1810, -1050, 0)),
     (&["simplified arabic"], latin(2048, 2416, -979, 0)),
     (&["traditional arabic"], latin(2048, 2036, -1025, 0)),
     // Lucida Bright runs 1.113x the last-resort Liberation Sans it falls back
@@ -340,11 +353,31 @@ pub fn requested_line_metrics(family: &str) -> Option<RequestedLineMetrics> {
         .chain(LATIN_FACES)
         .find(|(names, _)| names.contains(&key))
         .map(|&(_, metrics)| metrics)
+        .or_else(|| key.ends_with("宋体").then(|| ea(2048, 2167, -536)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn east_asian_substitutes_keep_their_own_single_line_factors() {
+        for (name, factor, tolerance) in [
+            ("Yu Gothic UI", 1.728, 0.002),
+            ("UD デジタル 教科書体 N-R", 1.50, 0.001),
+            ("架空宋体", 1.7151, 0.001),
+        ] {
+            let metrics = requested_line_metrics(name).unwrap();
+            assert!(metrics.east_asian);
+            let span = f32::from(metrics.hhea_ascender - metrics.hhea_descender)
+                / f32::from(metrics.units_per_em);
+            assert!((1.3 * span - factor).abs() < tolerance, "{name}");
+        }
+        assert_eq!(
+            requested_line_metrics("宋体"),
+            requested_line_metrics("SimSun")
+        );
+    }
 
     #[test]
     fn yu_gothic_light_measures_the_same_under_its_japanese_name() {
@@ -502,6 +535,7 @@ mod tests {
     #[test]
     fn measured_families_carry_the_advance_ratio_word_embeds() {
         for (family, ratio) in [
+            ("Noto Sans", 1.0703),
             ("Lucida Bright", 1.113),
             ("Segoe UI Light", 1.0),
             ("Segoe UI Semilight", 1.0),
@@ -521,7 +555,7 @@ mod tests {
             .collect();
         assert_eq!(
             scaled,
-            ["lucida bright"],
+            ["noto sans", "lucida bright"],
             "an unmeasured family must keep its substitute's advances"
         );
     }
@@ -531,6 +565,7 @@ mod tests {
     #[test]
     fn covers_the_families_word_embeds_in_its_own_exports() {
         for (family, upem, ascender, descender, line_gap, east_asian) in [
+            ("Noto Sans", 1000, 1069, -293, 0, false),
             ("Lucida Bright", 2048u16, 1900i16, -432i16, 0i16, false),
             ("Lucida Sans", 2048, 1900, -432, 0, false),
             ("Lucida Calligraphy", 2048, 1900, -666, 0, false),

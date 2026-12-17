@@ -17,10 +17,8 @@ use crate::notes::{Note, parse_notes};
 use crate::numbering::parse_numbering;
 use crate::paragraph::HexIdAllocator;
 use crate::relationships::{RelationshipMap, parse_relationships};
-use crate::settings::parse_settings;
 use crate::smart_art::create_smart_art_context;
-use crate::styles::{StyleMap, parse_style_definitions};
-use crate::theme::{apply_theme_font_lang, parse_theme};
+use crate::styles::StyleMap;
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,20 +50,12 @@ pub fn parse_docx_s8_projection(data: &[u8]) -> Result<S8Projection, ParseError>
     let mut budget = ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(&parts, &mut budget)?;
     let document_relationships_path = crate::relationships::relationship_part_path(&document_path);
-    let settings = parse_settings(
+    let (_, theme, style_definitions) = crate::styles::parse_style_parts(
         find_part(&parts, "word/settings.xml").map(|(_, bytes)| bytes),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = parse_theme(
         find_part(&parts, "word/theme/theme1.xml").map(|(_, bytes)| bytes),
-        "word/theme/theme1.xml",
+        find_part(&parts, "word/styles.xml"),
         &mut budget,
     )?;
-    apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-    let style_definitions = find_part(&parts, "word/styles.xml")
-        .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?;
     let styles: StyleMap = style_definitions
         .as_ref()
         .map(|definitions| {

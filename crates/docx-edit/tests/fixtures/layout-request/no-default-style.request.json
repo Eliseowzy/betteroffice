@@ -72,6 +72,8 @@
       "useWord97LineBreakRules": false
     },
     "defaultTabStopTwips": 720,
+    "docDefaultFontFamily": "Aptos",
+    "docDefaultFontSize": 12,
     "fontTheme": {
       "colorScheme": {
         "accent1": "4472C4",

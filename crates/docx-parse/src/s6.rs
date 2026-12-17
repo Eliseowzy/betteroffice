@@ -16,11 +16,9 @@ use crate::media::build_media_map;
 use crate::numbering::parse_numbering;
 use crate::paragraph::{HexIdAllocator, ParagraphContent};
 use crate::relationships::parse_relationships;
-use crate::settings::parse_settings;
 use crate::shape::{DrawingSceneNode, Shape};
 use crate::smart_art::create_smart_art_context;
-use crate::styles::{StyleMap, parse_style_definitions};
-use crate::theme::{apply_theme_font_lang, parse_theme};
+use crate::styles::StyleMap;
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,20 +49,12 @@ pub(crate) fn parse_docx_story_projection(data: &[u8]) -> Result<S6Projection, P
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    let settings = parse_settings(
+    let (_, theme, style_definitions) = crate::styles::parse_style_parts(
         find_part(&parts, "word/settings.xml"),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = parse_theme(
         find_part(&parts, "word/theme/theme1.xml"),
-        "word/theme/theme1.xml",
+        find_part(&parts, "word/styles.xml").map(|xml| ("word/styles.xml", xml)),
         &mut budget,
     )?;
-    apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-    let style_definitions = find_part(&parts, "word/styles.xml")
-        .map(|xml| parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget))
-        .transpose()?;
     let styles: StyleMap = style_definitions
         .as_ref()
         .map(|definitions| {

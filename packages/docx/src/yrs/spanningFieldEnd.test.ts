@@ -1081,6 +1081,22 @@ test('editing both sides of a TOC entry keeps the PAGEREF result after the label
   }
 }, 30_000);
 
+test('a linked multi-digit PAGEREF stays editable at the end of a spanning TOC with a real target', async () => {
+  const source = body('TA').replace(PAGE_MARKERS[2], '23').replace(
+    textRun(BODY_NEXT),
+    '<w:bookmarkStart w:id="1" w:name="_Toc3"/>' + textRun(BODY_NEXT) + '<w:bookmarkEnd w:id="1"/>'
+  );
+  for (const fullWrite of [false, true]) {
+    const xml = await editAndSave(source, session => {
+      insertInText(session, 'ENTRYTHREE', 5, ' edited ');
+      insertInText(session, '23', 1, '0');
+    }, fullWrite);
+    const expected = source.replace('ENTRYTHREE', 'ENTRY edited THREE').replace('>23<', '>203<');
+    expect(inspect(xml)).toEqual(inspect(expected));
+    expect(fieldMarkerCounts(xml)).toEqual(fieldMarkerCounts(source));
+  }
+}, 30_000);
+
 test('editing numbered first and last TOC entries keeps their PAGEREF instructions', async () => {
   const entries = [['ENTRYONE', 'PAGEONE'], ['ENTRYTHREE', 'PAGETHREE']] as const;
   const tab = '<w:r><w:tab/></w:r>';

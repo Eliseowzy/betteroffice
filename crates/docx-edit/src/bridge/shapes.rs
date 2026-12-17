@@ -243,10 +243,28 @@ fn lower_shape(
     let mut seen = HashSet::new();
     nested_sequences.retain(|name| seen.insert(name.clone()));
     let position = shape_position(shape);
+    let text_body_properties = field(shape, "textBodyProperties")
+        .or_else(|| field(shape, "textBody"))
+        .map(|properties| {
+            // Both rounded presets start one radius away from the top-left
+            // corner. Their paths already include the authored adjustment.
+            let radius = geometry_path
+                .first()
+                .and_then(|start| match shape_type.as_str() {
+                    "roundRect" => start["x"].as_f64().map(|x| x * width),
+                    "wedgeRoundRectCallout" => start["y"].as_f64().map(|y| y * height),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            text_body_in_pixels(properties, radius)
+        });
 
     Some(ShapeBlock {
         sdt_groups: None,
         id: BlockId::Str(block_id),
+        layout_in_cell: field(shape, "layoutInCell").and_then(Value::as_bool),
+        text_box: shape_type == "textBox"
+            || field(shape, "textBox").and_then(Value::as_bool) == Some(true),
         shape_type,
         geometry_path,
         fill,
@@ -266,9 +284,7 @@ fn lower_shape(
         children,
         scene: field(shape, "scene").cloned(),
         effects: shape_effects(shape, env),
-        text_body_properties: field(shape, "textBodyProperties")
-            .or_else(|| field(shape, "textBody"))
-            .map(text_body_in_pixels),
+        text_body_properties,
         wrap_distances: field(shape, "wrap").map(|wrap| BoxEdges {
             top: field(wrap, "distT")
                 .and_then(Value::as_f64)
@@ -305,7 +321,18 @@ fn shape_position(shape: &Value) -> Option<ImageRunPosition> {
     let position = field(shape, "position").filter(|value| value.is_object())?;
     let axis = |name| {
         let value = field(position, name)?;
+        let effect_extent = field(shape, "effectExtent")
+            .and_then(Value::as_object)
+            .map(|extent| {
+                let sides = if name == "horizontal" {
+                    ["left", "right"]
+                } else {
+                    ["top", "bottom"]
+                };
+                sides.map(|side| number_in(extent, side).map_or(0.0, emu_to_pixels))
+            });
         Some(AxisPosition {
+            effect_extent,
             align: string(value, "alignment").or_else(|| string(value, "align")),
             pos_offset: field(value, "posOffset")
                 .or_else(|| field(value, "offset"))
@@ -337,13 +364,21 @@ fn shape_position(shape: &Value) -> Option<ImageRunPosition> {
 
 /// The text body with its insets in page pixels; the model keeps them in EMU
 /// like every other length, and layout reads them alongside pixel widths.
-fn text_body_in_pixels(properties: &Value) -> Value {
+fn text_body_in_pixels(properties: &Value, radius: f64) -> Value {
     let mut properties = properties.clone();
     if let Some(margins) = properties.get_mut("margins").and_then(Value::as_object_mut) {
+        // DrawingML defaults are 0.1 inch horizontally and 0.05 vertically.
+        // The preset's inscribed text rectangle precedes explicit insets,
+        // including an explicitly authored zero (preset guide "il").
+        let corner = radius * 29289.0 / 100000.0;
         for side in ["left", "right", "top", "bottom"] {
-            if let Some(emu) = margins.get(side).and_then(Value::as_f64) {
-                margins.insert(side.to_owned(), Value::from(emu_to_pixels(emu)));
-            }
+            let default = if matches!(side, "left" | "right") {
+                91440.0
+            } else {
+                45720.0
+            };
+            let emu = margins.get(side).and_then(Value::as_f64).unwrap_or(default);
+            margins.insert(side.to_owned(), Value::from(emu_to_pixels(emu) + corner));
         }
     }
     properties
@@ -681,6 +716,7 @@ fn shape_paragraph(
     super::lower_paragraph_indent(
         &values,
         &crate::list_marker::ListState::default(),
+        env,
         &mut attrs,
     );
     super::lower_paragraph_tabs(&values, &mut attrs);
@@ -778,12 +814,39 @@ fn shape_content_runs(
         Some("run") => shape_document_runs(content, styles),
         Some("hyperlink") => {
             nested_sequences.extend(crate::seed::hyperlink_sequence_names(content));
-            array(content, "structuredChildren")
+            let link = string(content, "href")
+                .filter(|href| !href.is_empty())
+                .or_else(|| {
+                    string(content, "anchor")
+                        .filter(|name| !name.is_empty())
+                        .map(|name| format!("#{name}"))
+                })
+                .map(|href| docx_layout::types::HyperlinkInfo {
+                    href,
+                    tooltip: string(content, "tooltip"),
+                    no_default_style: Some(true),
+                    target: string(content, "target"),
+                    history: field(content, "history").and_then(Value::as_bool),
+                    doc_location: string(content, "docLocation"),
+                });
+            let mut runs: Vec<_> = array(content, "structuredChildren")
                 .or_else(|| array(content, "children"))
                 .into_iter()
                 .flatten()
                 .flat_map(|child| shape_content_runs(child, depth + 1, nested_sequences, styles))
-                .collect()
+                .collect();
+            for run in &mut runs {
+                let fmt = match run {
+                    Run::Text(text) => &mut text.fmt,
+                    Run::Tab(tab) => &mut tab.fmt,
+                    Run::Field(field) => &mut field.fmt,
+                    _ => continue,
+                };
+                if fmt.hyperlink.is_none() {
+                    fmt.hyperlink = link.clone();
+                }
+            }
+            runs
         }
         Some("inlineSdt") => array(content, "content")
             .into_iter()
@@ -856,7 +919,7 @@ fn projected_result(field_value: &Value, depth: usize) -> Option<&Vec<Value>> {
     let result = object(field_value, "structuredResult")?
         .get("inline")?
         .as_array()?;
-    (!crate::seed::numeric_field_instruction(&instruction)
+    (!crate::seed::suppressed_field_instruction(&instruction)
         && result.iter().any(|child| {
             matches!(
                 string(child, "type").as_deref(),
@@ -911,7 +974,7 @@ fn shape_field_run(field_value: &Value, styles: &ShapeRunStyles<'_>) -> Run {
     // A field whose instruction is only digits shows nothing, as in body text.
     if instruction
         .as_deref()
-        .is_some_and(crate::seed::numeric_field_instruction)
+        .is_some_and(crate::seed::suppressed_field_instruction)
     {
         fallback.clear();
     }
@@ -932,6 +995,7 @@ fn shape_field_run(field_value: &Value, styles: &ShapeRunStyles<'_>) -> Run {
             fmt.hidden = Some(true);
         }
     }
+    super::apply_hyperlink_field(&mut fmt, Some(&raw_type), instruction.as_deref());
     Run::Field(FieldRun {
         fmt,
         raw_type: (raw_type != field_type).then_some(raw_type),
@@ -1775,6 +1839,26 @@ mod tests {
     }
 
     #[test]
+    fn hyperlink_field_inside_a_shape_uses_its_cached_label() {
+        let shape = json!({"shapeType":"rect","textBody":{"content":[{
+            "type":"paragraph","content":[{
+                "type":"simpleField","fieldType":"HYPERLINK","instruction":"HYPERLINK mailto:team@example.test",
+                "content":[{"type":"run","content":[{"type":"text","text":"Contact"}]}]
+            }]
+        }]}});
+        let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
+        let p = block.inner_text.unwrap().remove(0);
+        let [Run::Field(f)] = p.runs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(f.fallback.as_deref(), Some("Contact"));
+        assert_eq!(
+            f.fmt.hyperlink.as_ref().unwrap().href,
+            "mailto:team@example.test"
+        );
+    }
+
+    #[test]
     fn a_field_result_with_a_nested_field_shows_its_parts_unless_too_deep() {
         let page = json!({"type": "simpleField", "fieldType": "PAGE", "instruction": " PAGE ",
             "content": [{"type": "run", "content": [{"type": "text", "text": "9"}]}]});
@@ -1830,7 +1914,18 @@ mod tests {
             paragraph: None,
             defaults: RunFormatting::default(),
         };
-        let text_runs = shape_document_runs(&text, &styles);
+        let mut text_runs = shape_document_runs(&text, &styles);
+        let [Run::Text(link_text)] = &mut text_runs[..] else {
+            panic!("expected one text run")
+        };
+        link_text.fmt.hyperlink = Some(docx_layout::types::HyperlinkInfo {
+            href: "#top".into(),
+            no_default_style: Some(true),
+            tooltip: None,
+            target: None,
+            history: None,
+            doc_location: None,
+        });
         let mut text_and_page = text_runs.clone();
         text_and_page.push(shape_field_run(&page, &styles));
         for (result, expected) in [
@@ -2002,11 +2097,20 @@ mod tests {
                 "vertical": {"relativeTo": "page", "posOffset": 190500},
                 "relativeHeight": 251658240.0, "behindDoc": true
             },
+            "effectExtent": {"left": 9525, "right": 19050, "bottom": 28575},
             "wrap": {"type": "none"}, "title": "Header", "description": "Decoration"
         });
         let block = lower_shape_json(&shape, 7, &RenderEnv::default()).unwrap();
         let position = block.position.unwrap();
         assert_eq!(position.simple_pos, Some(json!({"x": 100.0, "y": -10.0})));
+        assert_eq!(
+            position.horizontal.as_ref().unwrap().effect_extent,
+            Some([1.0, 2.0])
+        );
+        assert_eq!(
+            position.vertical.as_ref().unwrap().effect_extent,
+            Some([0.0, 3.0])
+        );
         assert_eq!(position.horizontal.unwrap().align.as_deref(), Some("right"));
         assert_eq!(position.vertical.unwrap().pos_offset, Some(20.0));
         assert_eq!(block.relative_height, Some(251658240));
@@ -2109,6 +2213,26 @@ mod tests {
                 (block.width, block.height),
                 (emu_to_pixels(width as f64), emu_to_pixels(height as f64))
             );
+        }
+    }
+
+    #[test]
+    fn rounded_callouts_add_the_inscribed_text_rectangle_to_body_insets() {
+        for (preset, first) in [
+            (
+                "wedgeRoundRectCallout",
+                json!({"type":"move","x":0.0,"y":0.25}),
+            ),
+            ("roundRect", json!({"type":"move","x":0.125,"y":0.0})),
+        ] {
+            let shape = json!({"shapeType":preset,"size":{"width":952500,"height":476250},
+                "geometryPath":[first],"textBodyProperties":{"margins":{"right":0,"top":9525}}});
+            let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
+            let m = &block.text_body_properties.unwrap()["margins"];
+            let corner = 12.5 * 0.29289;
+            for (name, extra) in [("left", 9.6), ("right", 0.0), ("top", 1.0), ("bottom", 4.8)] {
+                assert!((m[name].as_f64().unwrap() - corner - extra).abs() < 1e-6);
+            }
         }
     }
 

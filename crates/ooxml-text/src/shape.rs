@@ -252,16 +252,21 @@ pub fn shape_in_context(
     } else {
         '\u{2011}'
     };
+    let no_break_space = if text.contains('\u{a0}') {
+        covered_character(store, font, '\u{a0}')?.unwrap_or('\u{a0}')
+    } else {
+        '\u{a0}'
+    };
     let mut buffer = rustybuzz::UnicodeBuffer::new();
-    if no_break_hyphen == '\u{2011}' {
+    if no_break_hyphen == '\u{2011}' && no_break_space == '\u{a0}' {
         buffer.push_str(text);
     } else {
         for (byte, ch) in text.char_indices() {
             buffer.add(
-                if ch == '\u{2011}' {
-                    no_break_hyphen
-                } else {
-                    ch
+                match ch {
+                    '\u{2011}' => no_break_hyphen,
+                    '\u{a0}' => no_break_space,
+                    _ => ch,
                 },
                 byte as u32,
             );

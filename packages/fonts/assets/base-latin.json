@@ -10,9 +10,9 @@
       "family": "BetterOffice Base Latin",
       "codec": "zstd",
       "dict": null,
-      "encodedLength": 48737,
-      "byteLength": 85920,
-      "sha256": "51d1dcec287000a2043782a69b9ee7f035ae834e465951499176c3355407da43"
+      "encodedLength": 50294,
+      "byteLength": 88380,
+      "sha256": "d5aa5d59588eca593e0548f3cbce35984c8fb353d4dbc03b433ea17d8524eb78"
     },
     {
       "file": "BetterOfficeBaseLatin-Bold.ttf.zst",
@@ -20,9 +20,9 @@
       "family": "BetterOffice Base Latin",
       "codec": "zstd",
       "dict": null,
-      "encodedLength": 18848,
-      "byteLength": 34548,
-      "sha256": "9bf0b21fed98275570a190200a97896689558ba7693bc85832aa482eb29c80b7"
+      "encodedLength": 18912,
+      "byteLength": 34624,
+      "sha256": "3d764aca15441bd1198be26d1465f33512c0e35f64c4b48b0dc8626f3fbc1e71"
     },
     {
       "file": "BetterOfficeBaseLatin-Italic.ttf.zst",
@@ -30,9 +30,9 @@
       "family": "BetterOffice Base Latin",
       "codec": "zstd",
       "dict": null,
-      "encodedLength": 19853,
-      "byteLength": 35704,
-      "sha256": "b17266b332d081245d500e9a1f136725f2741e98e34d93e30309ba803ce96d60"
+      "encodedLength": 19916,
+      "byteLength": 35784,
+      "sha256": "7d558f8c8665f20c79caf38dbde7923def978117017d75e711f2b68fd1945ca0"
     },
     {
       "file": "BetterOfficeBaseLatin-BoldItalic.ttf.zst",
@@ -40,9 +40,9 @@
       "family": "BetterOffice Base Latin",
       "codec": "zstd",
       "dict": null,
-      "encodedLength": 19803,
-      "byteLength": 35616,
-      "sha256": "ae4d6b157e91f89673009bf2a3d8748eaba978b1daeb81323cc6c4c88589861a"
+      "encodedLength": 19859,
+      "byteLength": 35696,
+      "sha256": "3ade027ff76537efd25a90c6b6bf6c6cde67de9591f5e2dca62bd475239f6348"
     }
   ]
 }

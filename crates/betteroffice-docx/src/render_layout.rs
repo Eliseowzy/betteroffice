@@ -105,7 +105,7 @@ impl Document {
         chains.extend(
             aliases
                 .iter()
-                .map(|(key, (id, _))| (key.clone(), vec![id.to_u32()])),
+                .map(|(key, (ids, _))| (key.clone(), ids.iter().map(|id| id.to_u32()).collect())),
         );
         request["measurement"]["fontChains"] = json!(chains);
         let request = request.to_string();
@@ -125,7 +125,7 @@ pub(crate) fn display_font_chains(
         Cow::Borrowed(chains)
     } else {
         let mut chains = chains.clone();
-        chains.extend(aliases.into_iter().map(|(key, (id, _))| (key, vec![id])));
+        chains.extend(aliases.into_iter().map(|(key, (ids, _))| (key, ids)));
         Cow::Owned(chains)
     }
 }

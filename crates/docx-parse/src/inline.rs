@@ -399,7 +399,7 @@ pub fn parse_run(
     }
 }
 
-fn parse_inline_run_properties(
+pub(crate) fn parse_inline_run_properties(
     r_pr: Option<&XmlElement>,
     theme: Option<&Theme>,
 ) -> Option<TextFormatting> {
@@ -555,11 +555,15 @@ fn parse_break(element: &XmlElement) -> RunContent {
     RunContent::Break { break_type, clear }
 }
 
+pub(crate) fn uses_custom_note_mark(value: &str) -> bool {
+    !matches_ci(value, &["0", "false", "off"])
+}
+
 fn parse_note_reference(element: &XmlElement, endnote: bool) -> Option<RunContent> {
     let id = element.parse_numeric_attribute(Some("w"), "id", 1.0)?;
     let custom_mark_follows = element
         .attribute(Some("w"), "customMarkFollows")
-        .filter(|raw| !matches_ci(raw, &["0", "false", "off"]))
+        .filter(|raw| uses_custom_note_mark(raw))
         .map(|_| true);
     Some(if endnote {
         RunContent::EndnoteRef {

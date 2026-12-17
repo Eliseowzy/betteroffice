@@ -46,6 +46,73 @@ fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
 }
 
 #[test]
+fn balanced_word_spaces_use_the_east_asian_slots_fixed_pitch_across_runs() {
+    let (mut store, latin) = store_with_font();
+    let proportional = store.register(noto_sans_jp()).unwrap();
+    let fixed = store
+        .register_named_substitute(proportional, "MS Gothic")
+        .unwrap();
+    let normal = 569.0 / 128.0;
+    for (font, balance, hint, space) in [
+        (fixed, false, None, normal),
+        (proportional, true, None, normal),
+        (fixed, true, None, 8.0),
+        (fixed, true, Some("eastAsia"), 8.0),
+        (fixed, true, Some("default"), normal),
+    ] {
+        let mut input = serde_json::json!({
+            "block": {"kind": "paragraph", "runs": [
+                {"kind": "text", "text": "中", "fontFamily": "East"},
+                {"kind": "text", "text": " ", "fontSlots": {"hint":hint}},
+                {"kind": "text", "text": " ", "fontSlots": {"hint":hint}, "horizontalScale": 50.0},
+                {"kind": "text", "text": "日", "fontFamily": "East"}
+            ]},
+            "fontChains": {"east|0|0": [font.to_u32()], "latin|0|0": [latin.to_u32()]},
+            "defaults": {"fontSize": 12.0, "fontFamily": "Latin"},
+            "maxWidth": 500.0,
+            "compat": {"balanceSingleByteDoubleByteWidth": balance}
+        });
+        let result = ooxml_text::measure_paragraph_json(&store, &input.to_string()).unwrap();
+        let output: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            output["lines"][0]["width"].as_f64().unwrap() as f32,
+            32.0 + 1.5 * space
+        );
+        // The padding may start at a tab, with no preceding ideograph.
+        input["block"]["runs"][0] = serde_json::json!({"kind": "tab"});
+        let result = ooxml_text::measure_paragraph_json(&store, &input.to_string()).unwrap();
+        let output: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            output["lines"][0]["width"].as_f64().unwrap() as f32,
+            48.0 + 1.5 * space + 16.0
+        );
+    }
+}
+
+#[test]
+fn modern_justification_can_shrink_a_fixed_pitch_east_asian_space() {
+    let mut store = FontStore::new();
+    let base = store.register(noto_sans_jp()).unwrap();
+    let font = store.register_named_substitute(base, "MS Gothic").unwrap();
+    for (mode, width, count) in [(14, 39.0, 2), (15, 39.0, 1), (15, 37.0, 2)] {
+        let input = serde_json::from_value(serde_json::json!({
+            "block": {"kind": "paragraph", "attrs": {"alignment":"justify"},
+                "runs": [{"kind": "text", "text": "中 日"}]},
+            "fontChains": {"east|0|0": [font.to_u32()]},
+            "defaults": {"fontSize": 12.0, "fontFamily": "East"},
+            "maxWidth": width,
+            "compat": {"compatibilityMode": mode}
+        }))
+        .unwrap();
+        let output = ooxml_text::measure_paragraph(&store, &input).unwrap();
+        assert_eq!(output.lines.len(), count, "mode {mode} width {width}");
+        if count == 1 {
+            assert!((output.lines[0].width - width).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
 fn japanese_substitutes_apply_width_tables_without_scaling_cjk_outlines() {
     let mut store = FontStore::new();
     let base = store.register(noto_sans_jp()).unwrap();
@@ -312,7 +379,13 @@ fn matching_and_unknown_families_preserve_base_kerning() {
     );
     for family in ["Arial", "Helvetica", "Unmeasured Family"] {
         let view = store.register_named_substitute(base, family).unwrap();
-        assert_eq!(view, base, "{family}");
+        if family == "Helvetica" {
+            assert_ne!(view, base);
+            assert!(store.family_widths(view).unwrap().is_none());
+            assert_eq!(store.advance_scale(view).unwrap(), 1.0);
+        } else {
+            assert_eq!(view, base, "{family}");
+        }
         assert_eq!(
             shape(&store, view, "AVATAR To", 32.0, &kern_features(true)).unwrap(),
             kerned,

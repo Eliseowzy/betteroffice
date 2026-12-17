@@ -86,6 +86,25 @@ fn grid_line_heights_match_word() {
 }
 
 #[test]
+fn character_tracking_and_paragraph_pitch_have_separate_opt_outs() {
+    let off = r#"<w:snapToGrid w:val="0"/>"#;
+    for (grid, expected) in [("lines", 13.42), ("linesAndChars", 18.0)] {
+        for (paragraph, pitch) in [("", expected), (off, 13.42)] {
+            let body = format!(
+                r#"<w:p><w:pPr>{paragraph}<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:rPr>{off}</w:rPr></w:pPr>
+                <w:r><w:rPr>{off}<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr><w:t>One</w:t></w:r></w:p>
+                <w:sectPr><w:docGrid w:type="{grid}" w:charSpace="512" w:linePitch="360"/></w:sectPr>"#
+            );
+            let actual = heights(&render(&fixture::Package::new(&body).bytes()))[0].1;
+            assert!(
+                (actual - pitch).abs() < 0.02,
+                "{grid} {paragraph}: {actual}"
+            );
+        }
+    }
+}
+
+#[test]
 fn word_grid_line_rules_and_page_boundary() {
     let rows = [
         ("auto", 240, 22, true, 18.0),

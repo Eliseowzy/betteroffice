@@ -125,14 +125,24 @@ pub fn parse_settings(
     part: &str,
     budget: &mut ParseBudget<'_>,
 ) -> Result<DocumentSettings, ParseError> {
-    let Some(xml) = xml.filter(|value| !value.is_empty()) else {
-        return Ok(DocumentSettings::default());
+    parse_settings_for_styles(xml, part, budget).map(|(settings, _)| settings)
+}
+
+pub(crate) fn parse_settings_for_styles(
+    xml: Option<&[u8]>,
+    part: &str,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(DocumentSettings, bool), ParseError> {
+    let Some(xml) = xml.filter(|value| !value.is_empty() && is_valid_utf8_xml_text(value)) else {
+        return Ok((DocumentSettings::default(), false));
     };
-    if !is_valid_utf8_xml_text(xml) {
-        return Ok(DocumentSettings::default());
-    }
     let document = parse_xml(xml, part, budget)?;
-    Ok(parse_settings_element(document.root()))
+    let root = document.root();
+    let use_default_template = root.is_some_and(|root| {
+        root.child("w", "attachedTemplate").is_none()
+            && root.child("w", "linkStyles").is_some_and(boolean_element)
+    });
+    Ok((parse_settings_element(root), use_default_template))
 }
 
 pub(crate) fn is_valid_utf8_xml_text(xml: &[u8]) -> bool {

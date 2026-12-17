@@ -1,5 +1,6 @@
 //! Paragraph spacing resolution.
 
+use crate::regions::DocGridPitch;
 use crate::types::{LayoutBlock, MeasuredBlock, ParagraphBlock, Run, ShapeBlock};
 
 /// Resolve paragraph line units against the section pitch.
@@ -70,52 +71,59 @@ fn resolve_paragraph_line_spacing(paragraph: &mut ParagraphBlock, line_px: f64) 
 /// [`resolve_line_unit_spacing`]). `None` clears any pitch, so sections
 /// without an activating grid measure exactly as before.
 pub fn resolve_doc_grid_pitch(block: &mut LayoutBlock, pitch_px: Option<f64>) {
+    resolve_doc_grid(
+        block,
+        pitch_px.map(|px| DocGridPitch {
+            line_px: Some(px),
+            char_space_px: None,
+        }),
+    );
+}
+
+pub fn resolve_doc_grid(block: &mut LayoutBlock, pitch: Option<DocGridPitch>) {
     match block {
-        LayoutBlock::Paragraph(paragraph) => resolve_paragraph_doc_grid_pitch(paragraph, pitch_px),
+        LayoutBlock::Paragraph(paragraph) => resolve_paragraph_doc_grid_pitch(paragraph, pitch),
         LayoutBlock::Table(table) => {
             for row in &mut table.rows {
                 for cell in &mut row.cells {
                     for block in &mut cell.blocks {
-                        resolve_doc_grid_pitch(block, pitch_px);
+                        resolve_doc_grid(block, pitch);
                     }
                 }
             }
         }
         LayoutBlock::TextBox(text_box) => {
             for paragraph in &mut text_box.content {
-                resolve_paragraph_doc_grid_pitch(paragraph, pitch_px);
+                resolve_paragraph_doc_grid_pitch(paragraph, pitch);
             }
         }
-        LayoutBlock::Shape(shape) => resolve_shape_doc_grid_pitch(shape, pitch_px),
+        LayoutBlock::Shape(shape) => resolve_shape_doc_grid_pitch(shape, pitch),
         _ => {}
     }
 }
 
-fn resolve_shape_doc_grid_pitch(shape: &mut ShapeBlock, pitch_px: Option<f64>) {
+fn resolve_shape_doc_grid_pitch(shape: &mut ShapeBlock, pitch: Option<DocGridPitch>) {
     if let Some(paragraphs) = &mut shape.inner_text {
         for paragraph in paragraphs {
-            resolve_paragraph_doc_grid_pitch(paragraph, pitch_px);
+            resolve_paragraph_doc_grid_pitch(paragraph, pitch);
         }
     }
     for child in &mut shape.children {
-        resolve_shape_doc_grid_pitch(child, pitch_px);
+        resolve_shape_doc_grid_pitch(child, pitch);
     }
 }
 
-fn resolve_paragraph_doc_grid_pitch(paragraph: &mut ParagraphBlock, pitch_px: Option<f64>) {
-    if let Some(attrs) = paragraph.attrs.as_mut() {
-        attrs.doc_grid_pitch_px = pitch_px;
-    } else if pitch_px.is_some() {
-        paragraph.attrs = Some(crate::types::ParagraphAttrs {
-            doc_grid_pitch_px: pitch_px,
-            ..crate::types::ParagraphAttrs::default()
-        });
+fn resolve_paragraph_doc_grid_pitch(paragraph: &mut ParagraphBlock, pitch: Option<DocGridPitch>) {
+    if paragraph.attrs.is_some() || pitch.is_some() {
+        let attrs = paragraph.attrs.get_or_insert_with(Default::default);
+        attrs.doc_grid_pitch_px = pitch.and_then(|grid| grid.line_px);
+        attrs.doc_grid_char_space_px = pitch.and_then(|grid| grid.char_space_px);
     }
     for run in &mut paragraph.runs {
         if let Run::Image(image) = run
             && let Some(shape) = &mut image.inline_shape
         {
-            resolve_shape_doc_grid_pitch(shape, pitch_px);
+            resolve_shape_doc_grid_pitch(shape, pitch);
         }
     }
 }
@@ -133,6 +141,13 @@ pub(crate) fn is_empty_paragraph(block: &ParagraphBlock) -> bool {
     }
 }
 
+pub(crate) fn is_styled_keep(block: &ParagraphBlock) -> bool {
+    block
+        .attrs
+        .as_ref()
+        .is_some_and(|attrs| attrs.keep_next == Some(true) && attrs.style_id.is_some())
+}
+
 /// Returns effective leading spacing.
 pub fn get_spacing_before(block: &ParagraphBlock) -> f64 {
     let value = block
@@ -147,20 +162,55 @@ pub fn get_spacing_before(block: &ParagraphBlock) -> f64 {
         .and_then(|a| a.spacing_explicit.as_ref())
         .and_then(|e| e.before)
         .unwrap_or(false);
-    if is_empty_paragraph(block) && !explicit {
-        return 0.0;
-    }
-    value
+    let value = if is_empty_paragraph(block) && !explicit && !is_styled_keep(block) {
+        0.0
+    } else {
+        value
+    };
+    let edge = block.attrs.as_ref().and_then(|attrs| {
+        let borders = attrs.borders.as_ref()?;
+        if attrs.grouped_border_before {
+            borders.between.as_ref()
+        } else {
+            borders.top.as_ref()
+        }
+    });
+    value + crate::header_footer::border_extent(edge)
+}
+
+pub fn resolve_border_groups(
+    block: &mut LayoutBlock,
+    previous: Option<&LayoutBlock>,
+    next: Option<&LayoutBlock>,
+) {
+    use crate::header_footer::{borders_form_group, paragraph_borders};
+    let LayoutBlock::Paragraph(paragraph) = block else {
+        return;
+    };
+    let Some(attrs) = paragraph.attrs.as_mut() else {
+        return;
+    };
+    let Some(borders) = attrs.borders.as_ref() else {
+        return;
+    };
+    attrs.grouped_border_before = borders_form_group(borders, previous.and_then(paragraph_borders));
+    attrs.grouped_border_after = borders_form_group(borders, next.and_then(paragraph_borders));
 }
 
 /// Returns effective trailing spacing.
 pub fn get_spacing_after(block: &ParagraphBlock) -> f64 {
-    block
+    let edge = block
         .attrs
         .as_ref()
-        .and_then(|a| a.spacing.as_ref())
-        .and_then(|s| s.after)
-        .unwrap_or(0.0)
+        .filter(|attrs| !attrs.grouped_border_after)
+        .and_then(|attrs| attrs.borders.as_ref()?.bottom.as_ref());
+    crate::header_footer::border_extent(edge)
+        + block
+            .attrs
+            .as_ref()
+            .and_then(|a| a.spacing.as_ref())
+            .and_then(|s| s.after)
+            .unwrap_or(0.0)
 }
 
 fn effective_style_id(block: &ParagraphBlock) -> &str {
@@ -272,6 +322,40 @@ fn flow_window<'a, T>(
     (previous, current, next)
 }
 
+/// For doNotUseHTMLParagraphAutoSpacing, carry the explicit preceding space
+/// into the next leading gap once, before layout collapses adjacent edges.
+pub fn add_explicit_paragraph_spacing(blocks: &mut [LayoutBlock]) {
+    let flow = flow_indices(blocks, |b| b);
+    for pair in flow.windows(2) {
+        let (left, right) = blocks.split_at_mut(pair[1]);
+        let (LayoutBlock::Paragraph(a), LayoutBlock::Paragraph(b)) =
+            (&left[pair[0]], &mut right[0])
+        else {
+            continue;
+        };
+        if contextual_spacing_suppression(a, b) != (false, false) {
+            continue;
+        }
+        let Some(after) = a
+            .attrs
+            .as_ref()
+            .and_then(|a| a.spacing.as_ref())
+            .filter(|s| s.after_auto != Some(true))
+            .and_then(|s| s.after)
+        else {
+            continue;
+        };
+        if let Some(spacing) = b.attrs.as_mut().and_then(|a| a.spacing.as_mut())
+            && spacing.before_auto != Some(true)
+            && let Some(before) = &mut spacing.before
+            && *before > 0.0
+            && after > 0.0
+        {
+            *before += after;
+        }
+    }
+}
+
 pub fn apply_list_auto_spacing_blocks(blocks: &mut [LayoutBlock]) {
     let flow = flow_indices(blocks, |block| block);
     for k in 0..flow.len() {
@@ -312,7 +396,7 @@ pub(crate) fn contextual_spacing_pair(curr: &mut LayoutBlock, next: &mut LayoutB
     let next_is_table = matches!(next, LayoutBlock::Table(_));
     let n = match next {
         LayoutBlock::Paragraph(paragraph) => paragraph,
-        LayoutBlock::Table(table) if table.floating.is_none() && is_empty_paragraph(c) => {
+        LayoutBlock::Table(table) if table.floating.is_none() => {
             let Some(LayoutBlock::Paragraph(paragraph)) = table
                 .rows
                 .first_mut()
@@ -367,6 +451,11 @@ pub fn apply_contextual_spacing_measured(measured: &mut [MeasuredBlock]) {
     for k in 0..flow.len() {
         let (previous, current, next) = flow_window(measured, &flow, k);
         suppress_break_auto_before(&mut current.block, previous.map(|entry| &entry.block));
+        resolve_border_groups(
+            &mut current.block,
+            previous.map(|entry| &entry.block),
+            next.map(|entry| &entry.block),
+        );
         suppress_list_auto_spacing(
             &mut current.block,
             previous.map(|entry| &entry.block),
@@ -513,6 +602,38 @@ mod tests {
                 .unwrap_or(-1.0),
             _ => -1.0,
         }
+    }
+
+    #[test]
+    fn adjacent_bordered_paragraphs_pay_only_their_outer_and_between_edges() {
+        let mut block: LayoutBlock = serde_json::from_value(json!({
+            "kind":"paragraph","id":"first","runs":[{"kind":"text","text":"Text"}],
+            "attrs":{
+                "spacing":{"before":3,"after":5},
+                "borders":{
+                    "top":{"style":"solid","width":1,"space":2},
+                    "bottom":{"style":"solid","width":2,"space":4},
+                    "between":{"style":"solid","width":1,"space":1}
+                }
+            }
+        }))
+        .unwrap();
+        let spacing = |block: &LayoutBlock| {
+            let LayoutBlock::Paragraph(p) = block else {
+                unreachable!()
+            };
+            (get_spacing_before(p), get_spacing_after(p))
+        };
+        let neighbor = block.clone();
+        assert_eq!(spacing(&block), (6.0, 11.0));
+        resolve_border_groups(&mut block, None, Some(&neighbor));
+        assert_eq!(spacing(&block), (6.0, 5.0));
+        resolve_border_groups(&mut block, Some(&neighbor), Some(&neighbor));
+        assert_eq!(spacing(&block), (5.0, 5.0));
+        resolve_border_groups(&mut block, Some(&neighbor), None);
+        assert_eq!(spacing(&block), (5.0, 11.0));
+        resolve_border_groups(&mut block, None, None);
+        assert_eq!(spacing(&block), (6.0, 11.0));
     }
 
     #[test]

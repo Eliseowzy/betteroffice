@@ -24,7 +24,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'onNavigateCell' | 'onPasteFragment' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
+function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'onNavigateCell' | 'onPasteImage' | 'onPasteFragment' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
   const submitted: string[] = [];
   const entries: Array<{
     payload: DocxCommandPayload; options: SubmitOptions<PeerlessEchoIntent>; ticket: CommandTicket;
@@ -1502,6 +1502,27 @@ function tableFragment(): DocxClipboardFragment {
 function pasteWith(input: { textarea: HTMLTextAreaElement }, html: string, text: string) {
   fireEvent.paste(input.textarea, { clipboardData: { getData: (type: string) => type === 'text/html' ? html : text } });
 }
+
+test('one clipboard image goes through the image command without replacing pasted text or internal fragments', () => {
+  const file = new File(['image'], 'paper.png', { type: 'image/png' });
+  const paste = (input: ReturnType<typeof mount>, text: string, html = '') =>
+    fireEvent.paste(input.textarea, { clipboardData: { files: [file], getData: (type: string) => type === 'text/html' ? html : text } });
+  const seen: File[] = [];
+  for (const readOnly of [false, true]) {
+    const input = mount(readOnly, { onPasteImage: image => { seen.push(image); return true; }, onPasteFragment: () => true });
+    try {
+      paste(input, '');
+      paste(input, '', clipboardFragmentHtml(tableFragment()));
+      expect(input.submitted).toEqual([]);
+      paste(input, 'ordinary copied text');
+      expect(input.submitted).toEqual(readOnly ? [] : ['replaceSelection']);
+      expect(seen).toEqual([file]);
+    } finally {
+      input.unmount();
+      input.admission.dispose();
+    }
+  }
+});
 
 test('paste_html_table_calls_onPasteFragment_and_suppresses_text_intents', () => {
   const seen: Array<{ fragment: DocxClipboardFragment; inputTime: number }> = [];

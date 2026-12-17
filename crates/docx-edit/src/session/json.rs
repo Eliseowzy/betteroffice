@@ -67,6 +67,10 @@ pub(crate) fn parse_render_env(env_json: &str) -> EngineResult<crate::bridge::Re
             }
         }
     }
+    env.doc_default_font_family = value
+        .get("docDefaultFontFamily")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     env.doc_default_font_size = value.get("docDefaultFontSize").and_then(Value::as_f64);
     if let Some(Value::Object(margins)) = value.get("tableStyleCellMargins") {
         env.table_style_cell_margins.extend(

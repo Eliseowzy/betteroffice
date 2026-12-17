@@ -139,16 +139,20 @@ pub(super) fn math_from_payload(payload: &Attrs) -> InlineNode {
 }
 
 pub(super) fn note_ref_run(payload: &Attrs, attributes: &Attrs) -> Result<Run, ProjectionError> {
+    let custom_mark_follows = match payload.get("customMarkFollows") {
+        Some(Any::Bool(value)) => Some(*value),
+        _ => None,
+    };
     let entry = if let Some(footnote) = payload.get("footnoteRefId") {
         RunContent::FootnoteRef {
             id: markers_dispatch::any_revision_id(footnote),
-            custom_mark_follows: None,
+            custom_mark_follows,
         }
     } else {
         let endnote = payload.get("endnoteRefId");
         RunContent::EndnoteRef {
             id: endnote.map_or(0.0, markers_dispatch::any_revision_id),
-            custom_mark_follows: None,
+            custom_mark_follows,
         }
     };
     let live_props = runs::attributes(attributes)?;

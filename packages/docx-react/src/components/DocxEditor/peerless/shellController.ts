@@ -88,6 +88,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   layoutRequest?(): string | null;
   search?: DocxHostSearch;
   save?(onSaveReport: (info: DocxEditorSaveInfo | undefined) => void): Promise<ArrayBuffer>;
+  saveDraft?: DocxEditorRef['saveDraft'];
   loadBuffer?(buffer: DocxInput): Promise<void>;
   loadDocument?(document: NonNullable<DocxEditorProps['document']>): Promise<void>;
   print?(preview?: boolean): Promise<void>;
@@ -1178,6 +1179,19 @@ export function createPeerlessShellController(initial: Options) {
     findParagraphs: (query, config) => read({ kind: 'findParagraphs', query, ...config }),
     listContentControls: (config) => read({ kind: 'listContentControls', options: config ?? {} }),
     findContentControls: (query, config) => read({ kind: 'findContentControls', query, options: config ?? {} }),
+    saveDraft: async () => {
+      const current = ready();
+      if (!options.saveDraft) throw new Error('Draft snapshots are unavailable');
+      // Provisional IME text is already in the worker. Only defer snapshots
+      // during composition so normal cleanup still captures before disposal.
+      const openedAt = generation;
+      while (current.admission.getSnapshot().compositionSlot !== null) {
+        if (!current.admission.whenCompositionSettled) throw new DocxEditorNotReadyError();
+        await flushAdmittedInput(current);
+        if (binding !== current || generation !== openedAt) throw new WorkerReadSupersededError('Document was replaced');
+      }
+      return options.saveDraft();
+    },
     save: async () => {
       const current = await flushComments();
       let info: DocxEditorSaveInfo | undefined;

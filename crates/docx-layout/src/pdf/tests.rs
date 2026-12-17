@@ -486,6 +486,44 @@ fn painted(primitives: Vec<serde_json::Value>) -> ooxml_pdf::Page {
 
 #[cfg(feature = "base-latin")]
 #[test]
+fn long_fragmented_line_preserves_glyph_offsets_and_stops_at_a_source_gap() {
+    let mut line: Vec<_> = (0..2048)
+        .map(|i| glyph_word("a", i, 1.0 + 3.0 * i as f64))
+        .collect();
+    line.push(glyph_word("bc", 2050, 6145.0));
+    let page = painted(line);
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 2);
+    assert_eq!(placed[0].text, "a".repeat(2048));
+    assert_eq!(placed[0].clusters[2047].text, 2047..2048);
+    assert_eq!(placed[0].clusters[2047].glyphs, 2047..2048);
+    assert_eq!(placed[1].text, "bc");
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn short_groups_keep_reading_ranks_on_both_sides_of_links() {
+    let mut line = Vec::new();
+    for n in 0..96 {
+        let start = n * 4;
+        let x = 1.0 + start as f64 * 3.0;
+        line.push(glyph_word("a", start, x));
+        line.push(glyph_word("b", start + 1, x + 3.0));
+        let mut link = glyph_word("c", start + 2, x + 6.0);
+        link["href"] = json!("https://example.com/");
+        line.push(link);
+    }
+    let page = painted(line);
+    let groups: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(groups.len(), 192);
+    for (index, run) in groups.iter().enumerate() {
+        assert_eq!(run.text, if index % 2 == 0 { "ab" } else { "c" });
+        assert_eq!(run.reading_index as usize, index);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
 fn adjacent_glyph_runs_merge_into_one_run() {
     let (page, _) = written_page(&display_page(vec![
         glyph_word("ab", 0, 1.0),

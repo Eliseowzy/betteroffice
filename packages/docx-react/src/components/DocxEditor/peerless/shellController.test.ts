@@ -274,6 +274,87 @@ test('save includes navigation and typing deferred behind the first acknowledgem
   binding.admission.dispose();
 });
 
+function draftCompositionFixture() {
+  const { controller, binding, viewStore, flush } = fixture();
+  const draft = mock(async () => new ArrayBuffer(1));
+  const state = { epoch: 1, version: 0, throughSeq: 0, presentedThroughSeq: 0, selection: null, editState: undefined };
+  binding.session = {
+    ...binding.session,
+    state,
+    submit() {
+      const seq = ++state.throughSeq;
+      return { id: seq, seq, ack: Promise.resolve({ status: 'applied' as const, seq }), presented: Promise.resolve('presented' as const) };
+    },
+  };
+  const admission = createInputAdmission({ session: binding.session, viewStore,
+    echoPainter: { disable() {}, preview: () => undefined } as unknown as PeerlessEchoPainter });
+  binding.admission = admission;
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, saveDraft: draft });
+  controller.attach(binding);
+  return { controller, admission, draft, flush };
+}
+
+test('drafts outside a composition are captured synchronously before unmount', async () => {
+  const { controller, admission, draft, flush } = draftCompositionFixture();
+  const saved = controller.ref.saveDraft!();
+  expect(draft).toHaveBeenCalledTimes(1);
+  expect(flush).not.toHaveBeenCalled();
+  controller.dispose();
+  admission.dispose();
+  expect(await saved).toEqual(new ArrayBuffer(1));
+});
+
+test.each([true, false])('draft snapshots wait for a composition commit or cancellation (%s) and its flush', async commit => {
+  const { controller, admission, draft, flush } = draftCompositionFixture();
+  const { slot, target } = admission.reserveComposition();
+  admission.composeText(slot, 'han');
+  const saved = controller.ref.saveDraft!();
+  expect(draft).not.toHaveBeenCalled();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  flush.mockImplementation(() => pending);
+  admission.settleComposition(slot, commit ? { text: '汉', target } : null);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(draft).not.toHaveBeenCalled();
+  release();
+  await saved;
+  expect(draft).toHaveBeenCalledTimes(1);
+  admission.dispose();
+});
+
+test('a composition started during a draft flush must settle too', async () => {
+  const { controller, admission, draft, flush } = draftCompositionFixture();
+  const { slot } = admission.reserveComposition();
+  const saved = controller.ref.saveDraft!();
+  let next = 0;
+  flush.mockImplementationOnce(async () => { next = admission.reserveComposition().slot; });
+  admission.settleComposition(slot, null);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(next).toBeGreaterThan(slot);
+  expect(draft).not.toHaveBeenCalled();
+  admission.settleComposition(next, null);
+  await saved;
+  expect(draft).toHaveBeenCalledTimes(1);
+  admission.dispose();
+});
+
+test.each(['replaced', 'disposed'])('a draft during composition rejects if the editor is %s', async action => {
+  const { controller, admission, draft } = draftCompositionFixture();
+  const { slot } = admission.reserveComposition();
+  const saved = controller.ref.saveDraft!();
+  if (action === 'disposed') {
+    controller.dispose();
+    admission.dispose();
+  } else {
+    controller.attach(fixture().binding);
+    admission.settleComposition(slot, null);
+  }
+  await expect(saved).rejects.toThrow(/disposed|replaced/);
+  expect(draft).not.toHaveBeenCalled();
+  admission.dispose();
+});
+
 test('layout waits issued while the worker opens settle on the first complete layout, a failure or unmount', async () => {
   const { controller, binding, viewStore } = fixture(-1);
   const subscribe = viewStore.subscribe;

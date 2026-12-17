@@ -75,6 +75,11 @@ impl EditSessionCore {
         crate::decode_resident_font(bytes).map_err(EngineError::message)
     }
 
+    /// Decode a complete buffer already owned by the session caller.
+    pub fn decode_owned_font(&self, bytes: Vec<u8>) -> EngineResult<Vec<u8>> {
+        crate::resident_font::decode(bytes.into()).map_err(EngineError::message)
+    }
+
     pub fn take_base_latin_miss(&self) -> bool {
         let _fonts = self.fonts.enter();
         docx_layout::take_base_latin_miss()

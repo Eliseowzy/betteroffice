@@ -296,6 +296,12 @@ pub struct EditSession {
     update_observer: Option<UpdateSubscription>,
 }
 
+impl EditSession {
+    pub fn decode_font(&self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+        self.core.decode_font(bytes).map_err(JsValue::from)
+    }
+}
+
 #[wasm_bindgen]
 impl EditSession {
     /// Creates a replica. The host allocates `client_id` (a random 32-bit id
@@ -332,8 +338,9 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
-    pub fn decode_font(&self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
-        self.core.decode_font(bytes).map_err(JsValue::from)
+    #[wasm_bindgen(js_name = decode_font)]
+    pub fn decode_owned_font(&self, bytes: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+        self.core.decode_owned_font(bytes).map_err(JsValue::from)
     }
 
     /// Replaces the outlines of measurement font `font_id` with `bytes`, a face

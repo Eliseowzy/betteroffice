@@ -112,12 +112,27 @@ fn assert_line(display: &Value, text: &str, page: usize, y: f64, x: Option<f64>)
     );
     assert!((ly - y).abs() < 0.5, "{text:?} at {ly:.2}pt, Word {y:.2}pt");
     if let Some(x) = x {
-        // The engine places the float a few points right of Word (cell
-        // margin shift, a separate gap); the wrap side and column must match.
         assert!(
-            (lx - x).abs() < 5.0,
+            (lx - x).abs() < 0.5,
             "{text:?} at x {lx:.2}pt, Word {x:.2}pt"
         );
+    }
+}
+
+#[test]
+fn floating_columns_use_the_same_grid_across_the_first_border() {
+    for (name, x) in [
+        ("continuation-compat14", 60.0),
+        ("continuation-compat15-clear", 67.68),
+    ] {
+        let page = display(&fixture(name));
+        for (text, expected) in [("A line 01", x), ("B line 01", x + 201.6)] {
+            let (_, _, actual) = line_at(&page, text);
+            assert!(
+                (actual - expected).abs() < 0.5,
+                "{name}: {text} at {actual}"
+            );
+        }
     }
 }
 
@@ -148,4 +163,69 @@ fn a_legacy_page_float_first_fragment_splits_rows_mid_content() {
     assert_line(&display, "Row 16 first", 0, 649.92, None);
     assert_line(&display, "Row 16 second", 1, 74.88, None);
     assert_line(&display, "Row 17 first", 1, 95.52, None);
+}
+
+fn adjusted_fixture(name: &str, edit: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&fixture(name)).unwrap();
+    let (_, body) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "word/document.xml")
+        .unwrap();
+    *body = edit(std::str::from_utf8(body).unwrap()).into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_positive_legacy_margin_offset_wraps_as_the_equivalent_page_offset() {
+    // The first 1152 twips of the 1700-twip page offset are the top margin.
+    let display = display(&adjusted_fixture("continuation-6-before", |xml| {
+        xml.replace(r#"w:vertAnchor="page""#, r#"w:vertAnchor="margin""#)
+            .replace(r#"w:tblpY="1700""#, r#"w:tblpY="548""#)
+    }));
+    assert_line(&display, "pre 1", 0, 82.56, Some(469.0));
+    assert_line(&display, "A line 01", 0, 102.24, Some(60.0));
+    assert_line(&display, "A line 36", 1, 74.88, None);
+}
+
+#[test]
+fn earlier_paragraphs_keep_the_original_wrap_band_when_wrapping_shortens_the_float() {
+    let display = display(&adjusted_fixture("continuation-clipping", |xml| {
+        let extra = (0..12)
+            .map(|i| format!("<w:p><w:r><w:t>extra para {i}</w:t></w:r></w:p>"))
+            .collect::<String>();
+        xml.replacen("<w:tbl>", &format!("{extra}<w:tbl>"), 1)
+    }));
+    let (_, _, wrapped) = line_at(&display, "extra para 0");
+    let (_, _, below) = line_at(&display, "extra para 11");
+    assert!((wrapped - 469.0).abs() < 0.5 && (below - 57.6).abs() < 0.5);
+}
+
+#[test]
+fn a_deep_page_offset_is_bounded_by_the_first_legal_float_fragment() {
+    let display = display(&adjusted_fixture("continuation-compat15", |xml| {
+        xml.replace(r#"w:tblpY="1700""#, r#"w:tblpY="8000""#)
+    }));
+    // Word backs the float off from the paper edge by 36 lines and two border bands.
+    assert_line(&display, "A line 01", 0, 224.4, Some(67.68));
+    assert_line(&display, "A line 32", 1, 74.88, Some(67.68));
+}
+
+#[test]
+fn a_continued_float_row_preserves_its_minimum_height_on_the_new_page() {
+    let display = display(&adjusted_fixture("continuation-compat15-clear", |xml| {
+        xml.replacen(
+            "<w:tr>",
+            r#"<w:tr><w:trPr><w:trHeight w:val="6400" w:hRule="atLeast"/></w:trPr>"#,
+            1,
+        )
+    }));
+    let (page, resumed, _) = line_at(&display, "A line 40");
+    let (next_page, following, _) = line_at(&display, "NEXT ROW A");
+    assert_eq!((page, next_page), (1, 1));
+    // The 18 remaining lines only occupy 288pt. A 320pt minimum and
+    // one 4.5pt border band separate the two first baselines.
+    assert!(
+        (following - resumed - 324.5).abs() < 0.5,
+        "{resumed} -> {following}"
+    );
 }

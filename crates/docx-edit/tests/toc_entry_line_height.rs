@@ -195,6 +195,10 @@ fn line_heights(bytes: &[u8]) -> Vec<f64> {
 }
 
 fn lowered_first_run(bytes: &[u8], render_env: Value) -> Value {
+    lowered_blocks(bytes, render_env)[0]["block"]["runs"][0].clone()
+}
+
+fn lowered_blocks(bytes: &[u8], render_env: Value) -> Value {
     let font = docx_layout::register_measure_font(FONT).unwrap();
     let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
         .unwrap()
@@ -215,7 +219,7 @@ fn lowered_first_run(bytes: &[u8], render_env: Value) -> Value {
             .unwrap(),
     )
     .unwrap();
-    output["measured"][0]["block"]["runs"][0].clone()
+    output["measured"].clone()
 }
 
 fn assert_height(actual: f64, expected_pt: f64) {
@@ -443,6 +447,32 @@ const CHAIN12_STYLES: &str = r#"<w:styles xmlns:w="http://schemas.openxmlformats
 
 fn pageref_in_hyperlink_body() -> &'static str {
     r#"<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:hyperlink w:anchor="_Toc1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>Entry one</w:t></w:r><w:r><w:tab/></w:r><w:fldSimple w:instr=" PAGEREF _Toc1 \h "><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>3</w:t></w:r></w:fldSimple></w:hyperlink></w:p>"#
+}
+
+#[test]
+fn a_hyperlinked_complex_pageref_keeps_its_target_and_cached_result() {
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:hyperlink w:anchor="Dest"><w:r><w:t>Entry</w:t></w:r><w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> Page</w:instrText></w:r><w:r><w:instrText>Ref Dest \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>23</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>
+   <w:p><w:r><w:t>Prefix</w:t></w:r><w:bookmarkStart w:id="1" w:name="Dest"/><w:r><w:t>Target</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#;
+    let bytes = document(body, CHAIN12_STYLES);
+    let blocks = lowered_blocks(&bytes, chain_env(&bytes));
+    let field = &blocks[0]["block"]["runs"][2];
+    assert_eq!(field["kind"], "field", "{field}");
+    assert_eq!(field["fallback"], "23");
+    assert_eq!(
+        field["pmEnd"].as_f64().unwrap() - field["pmStart"].as_f64().unwrap(),
+        2.0
+    );
+    let numbered = body.replace("<w:t>Entry</w:t>", "<w:t>Entry</w:t><w:tab/><w:t>23</w:t>");
+    let numbered = document(&numbered, CHAIN12_STYLES);
+    let numbered_blocks = lowered_blocks(&numbered, chain_env(&numbered));
+    let runs = &numbered_blocks[0]["block"]["runs"];
+    assert_eq!(runs[2]["kind"], "text");
+    assert_eq!(runs[4]["kind"], "field");
+    assert_eq!(field["hyperlink"]["href"], "#Dest");
+    assert_eq!(
+        blocks[1]["block"]["attrs"]["bookmarkStarts"],
+        json!([["Dest", 6]])
+    );
 }
 
 #[test]
@@ -1030,4 +1060,17 @@ fn capping_toc_auxiliary_sizes_preserves_complex_script_sizes() {
         assert_eq!(run["fontSize"], 10.0, "{run}");
         assert_eq!(run["fontSizeCs"], size_cs, "{run}");
     }
+}
+
+#[test]
+fn bookmarks_in_a_field_code_keep_the_position_of_the_field() {
+    let body = r#"<w:p><w:r><w:t>Ab</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> MACROBUTTON NoMacro [Title] </w:instrText></w:r><w:bookmarkStart w:id="1" w:name="Field"/><w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkEnd w:id="1"/></w:p>
+   <w:p><w:r><w:t>Next</w:t></w:r></w:p>"#;
+    let bytes = document(body, CHAIN12_STYLES);
+    let blocks = lowered_blocks(&bytes, chain_env(&bytes));
+    assert_eq!(
+        blocks[0]["block"]["attrs"]["bookmarkStarts"],
+        json!([["Field", 2]])
+    );
+    assert!(blocks[1]["block"]["attrs"].get("bookmarkStarts").is_none());
 }

@@ -194,9 +194,10 @@ export type ResidentEngineSession = Pick<
    * A paragraph's `length` counts story units; its inline `controls` give each node's story
    * offset and display range. `selection` maps both ends to display positions.
    */
-  storyGeometry(root: string, ranges: Array<[number, number]>, selection?: [YrsLoc, YrsLoc]): {
+  storyGeometry(root: string, ranges: Array<[number, number]>, selection?: [YrsLoc, YrsLoc], imageStarts?: number[]): {
     paragraphs: Array<{ story: string; paraId: string; index: number; from: number; to: number; leading: number; length: number;
-      controls?: Array<{ offset: number; from: number; to: number }> }>;
+      controls?: Array<{ offset: number; from: number; to: number }>;
+      images?: Array<{ offset: number; payload: Record<string, unknown> }> }>;
     tables: Array<{ story: string; tableIndex: number; from: number; to: number; at: YrsLoc;
       cells: Array<{ story: string; paraId: string; row: number; column: number; rowspan: number; colspan: number; from: number; to: number }> }>;
     controls: Array<{ story: string; contentStory: string; from: number; to: number }>;
@@ -735,7 +736,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       }
       return split.at;
     },
-    storyGeometry: (root, ranges, selection) => JSON.parse(session.resident_geometry_json(root, JSON.stringify({ ranges, selection }))),
+    storyGeometry: (root, ranges, selection, imageStarts) =>
+      JSON.parse(session.resident_geometry_json(root, JSON.stringify({ ranges, selection, imageStarts }))),
     storyRangeRects: (region, partId, ranges) => {
       const flat = session.display_range_rects_batch(region, partId, Float64Array.from(ranges.flat()));
       const batches: DisplayListRect[][] = [];

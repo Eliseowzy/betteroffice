@@ -37,12 +37,14 @@
 //! 950 Big5 (20) — takes a different pitch entirely:
 //!
 //! ```text
-//! pitch = 1.3 x (hhea.ascender - hhea.descender)
+//! span  = hhea.ascender - hhea.descender
+//! half = 0.15 x span
+//! pitch = span + 2 x (round(half) if span = unitsPerEm else half)
 //! ```
 //!
-//! with the extra 0.3 split evenly above the ascender and below the
-//! descender. `usWinAscent`/`usWinDescent`, `hhea.lineGap` and the sTypo
-//! family are all ignored, including when `USE_TYPO_METRICS` is set.
+//! For a one-em span, round each half-leading in design units before scaling.
+//! `usWinAscent`/`usWinDescent`, `hhea.lineGap` and the sTypo family are all
+//! ignored, including when `USE_TYPO_METRICS` is set.
 //!
 //! Measured against Word 16.113 on macOS across 65 installed faces and 30
 //! synthesized ones. The gate is causal, not correlational: giving Arial a
@@ -51,9 +53,8 @@
 //! adding CJK cmap coverage, CJK `ulUnicodeRange` bits or a `vhea` table
 //! changes nothing. Code page bit 21 (1361 Johab) does *not* gate.
 //!
-//! The 1.3 factor holds to 1e-4 on faces at 2048 units per em; faces at
-//! 256 units per em measure 0.24% under it and faces at 1024 units per em
-//! 0.08% over, a residual that no font-table field accounts for.
+//! A 256-unit span measures 332 units, a 1024-unit span 1332, and a
+//! 2048-unit span 2662.
 //!
 //! # 2. Auto / exact / atLeast spacing — [`apply_spacing_rule`]
 //!
@@ -147,9 +148,7 @@
 //! flags rules 1 and 3 consume — `w:noLeading` and
 //! `w:doNotExpandShiftReturn` — are carried by [`CompatFlags`], parsed from
 //! `settings.xml` host-side and threaded in as inputs. No rule here reads
-//! `compatibilityMode` (12/14/15), `w:useWord97LineBreakRules` or
-//! `w:balanceSingleByteDoubleByteWidth`, so a document setting them measures
-//! as though they were off.
+//! `compatibilityMode` (12/14/15) or `w:useWord97LineBreakRules`.
 
 //!
 //! [`CompatFlags::gdi_line_metrics`] and [`CompatFlags::typo_line_spacing`]
@@ -265,9 +264,6 @@ pub fn single_line_box(m: &FontMetrics, size_px: f32, compat: &CompatFlags) -> L
 /// (1361 Johab) does not.
 pub const EAST_ASIAN_CODE_PAGES: u32 = 0x001E_0000;
 
-/// Word's East Asian pitch as a multiple of the hhea ascent-to-descent span.
-const EAST_ASIAN_PITCH: f32 = 1.3;
-
 /// Per-component ceiling for the bounded experiments.
 const MAX_METRIC_EMS: i32 = 16;
 
@@ -286,8 +282,7 @@ const GRID_ROW_SLACK: f32 = 5e-4;
 const EXACT_GRID_ROW_SLACK: f32 = 1e-5;
 
 /// Rule 1a: the East Asian line box, or `None` for a face Word measures the
-/// Latin way. The extra 0.3 em-span is half-leading, so the baseline sits
-/// where Word puts it rather than at the top of the box.
+/// Latin way.
 fn east_asian_line_box(m: &FontMetrics, scale: f32) -> Option<LineBox> {
     if !m.east_asian_line_metrics() {
         return None;
@@ -296,7 +291,10 @@ fn east_asian_line_box(m: &FontMetrics, scale: f32) -> Option<LineBox> {
     if span <= 0 {
         return None;
     }
-    let half_leading = span as f32 * (EAST_ASIAN_PITCH - 1.0) / 2.0;
+    let mut half_leading = span as f32 * 0.15;
+    if span == i32::from(m.units_per_em) {
+        half_leading = half_leading.round();
+    }
     Some(LineBox {
         ascent: (m.hhea_ascender as f32 + half_leading) * scale,
         descent: (-(m.hhea_descender as f32) + half_leading) * scale,
@@ -493,7 +491,7 @@ fn apply_grid_spacing_rule_with(
         return apply_spacing_rule(content, rule);
     }
     match *rule {
-        LineSpacingRule::Auto { line_240ths } => {
+        LineSpacingRule::Auto { line_240ths } if line_240ths != 0 => {
             let rows = if exact {
                 snap_exact_line_height(content.height(), grid_pitch_px)
             } else {
@@ -524,7 +522,7 @@ fn apply_grid_spacing_rule_with(
 
 pub fn rule_snaps_to_grid(rule: &LineSpacingRule) -> bool {
     match *rule {
-        LineSpacingRule::Auto { .. } => true,
+        LineSpacingRule::Auto { line_240ths } => line_240ths != 0,
         LineSpacingRule::AtLeast { px } => px > 0.0,
         LineSpacingRule::Exact { .. } => false,
     }

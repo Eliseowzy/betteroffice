@@ -3466,6 +3466,37 @@ test('round two object geometry reads only paragraphs on resident pages', async 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('frame geometry uses projected image placement without reading picture bytes', async () => {
+  const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
+  const { client, engine, initial } = await openWorker({ objects: true });
+  const storyGeometry = engine.storyGeometry;
+  const compact = spyOn(engine, 'storyGeometry').mockImplementation((root, ranges, selection, imageStarts) => {
+    const projected = storyGeometry(root, ranges, selection);
+    if (root === 'body') {
+      expect(imageStarts).toHaveLength(2);
+      projected.paragraphs[0]!.images = [
+        { offset: 1, payload: { wrapType: 'behind', transform: 'rotate(30deg)' } },
+        { offset: 2, payload: { noChangeAspect: true } },
+      ];
+    }
+    return projected;
+  });
+  const segments = spyOn(engine, 'paragraphSegments');
+  try {
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    const geometry = await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
+    const images = geometry.objects.filter(object => object.kind === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0]).toMatchObject({ floating: true, behindText: true, rotation: 30 });
+    expect(images[1]).toMatchObject({ floating: false, noChangeAspect: true });
+    expect(segments).not.toHaveBeenCalled();
+  } finally {
+    segments.mockRestore();
+    compact.mockRestore();
+    client.destroy();
+  }
+}, TIMEOUT);
+
 test('frame geometry reads the resident layout without a second display list or segment reads for text', async () => {
   const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
   const { loadRustDisplayListQueryEngine } = await import('../layout/render/rustDisplayList');

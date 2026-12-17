@@ -8,6 +8,76 @@ pub fn region_layout_request(package: &Value, page_gap: f64) -> Value {
     request
 }
 
+/// Word's choice when a requested face is unavailable. An explicit alternate
+/// takes precedence over the font table's generic family classification.
+pub fn missing_face<'a>(
+    family: &'a str,
+    info: Option<&'a docx_parse::FontInfo>,
+) -> Option<&'a str> {
+    if matches!(family, "helvetica" | "algerian")
+        || ooxml_text::word_fonts::requested_line_metrics(family).is_some()
+    {
+        return None;
+    }
+    if let Some(name) = info
+        .and_then(|f| f.alt_name.as_deref())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        return Some(name);
+    }
+    match family {
+        "arabic transparent" | "liberation serif" => return Some("Times New Roman"),
+        "liberation sans" => return Some("Arial"),
+        "liberation mono" => return Some("Courier New"),
+        "dfkai-sb" | "標楷體" => return Some("Microsoft YaHei"),
+        "noto sans cjk jp" | "noto serif cjk jp" => return Some("Cambria"),
+        _ => {}
+    }
+    if let Some(base) = family.strip_suffix("_gb2312") {
+        return Some(base);
+    }
+    if family.ends_with("_gbk") {
+        return Some("Microsoft YaHei");
+    }
+    let Some(entry) = info else {
+        return (family.is_ascii() && !family.is_empty()).then_some("Cambria");
+    };
+    match entry.charset.as_deref() {
+        Some("80") => Some("Yu Gothic"),
+        None | Some("00" | "CC" | "cc") => {
+            let serif = entry
+                .panose1
+                .as_deref()
+                .and_then(|p| p.get(2..4))
+                .and_then(|s| u8::from_str_radix(s, 16).ok());
+            if entry.family.as_deref() == Some("roman") || matches!(serif, Some(2..=10)) {
+                Some("Cambria")
+            } else {
+                Some("Calibri")
+            }
+        }
+        _ => None,
+    }
+}
+
+fn implicit_normal(package: &Value) -> Option<(&'static str, u8)> {
+    let styles = &package["styles"];
+    if styles.is_null() && package.get("document").is_some() {
+        return Some(("Aptos", 12));
+    }
+    let defaults = &styles["docDefaults"];
+    if defaults.is_object()
+        && defaults["rPr"].is_null()
+        && package["theme"]["fontScheme"]["minorFont"]["latin"]
+            .as_str()
+            .is_none_or(|name| name == "Calibri" || name.is_empty())
+    {
+        return Some(("Times New Roman", 10));
+    }
+    None
+}
+
 /// The measurement settings the product measures with, before the host adds its `fontChains`.
 pub fn measurement(package: &Value) -> Value {
     let flags = &package["settings"]["compatibilityFlags"];
@@ -18,8 +88,9 @@ pub fn measurement(package: &Value) -> Value {
             .cloned()
             .unwrap_or(default)
     };
+    let (family, size) = implicit_normal(package).unwrap_or(("Calibri", 11));
     let mut measurement = json!({
-        "defaults": {"fontSize": 11, "fontFamily": "Calibri"},
+        "defaults": {"fontSize": size, "fontFamily": family},
         "compat": {
             "compatibilityMode": flag("compatibilityMode", json!(12)),
             "noLeading": flag("noLeading", json!(false)),
@@ -27,6 +98,9 @@ pub fn measurement(package: &Value) -> Value {
         },
         "authoritativeShaping": true
     });
+    if flags["balanceSingleByteDoubleByteWidth"] == true {
+        measurement["compat"]["balanceSingleByteDoubleByteWidth"] = json!(true);
+    }
     integral_numbers(&mut measurement);
     measurement
 }
@@ -189,6 +263,10 @@ fn render_environment(package: &Value) -> Value {
     }
     env.insert("numericIds".into(), json!({}));
     env.insert("showHiddenText".into(), json!(false));
+    if let Some((family, size)) = implicit_normal(package) {
+        env.insert("docDefaultFontFamily".into(), json!(family));
+        env.insert("docDefaultFontSize".into(), json!(size));
+    }
     let mut toc_ids = Vec::new();
     if let Some(definitions) = package.get("styles").filter(|value| !value.is_null()) {
         let styles = definitions["styles"]
@@ -543,16 +621,37 @@ mod tests {
     }
 
     #[test]
+    fn absent_styles_and_empty_run_defaults_have_different_normal_faces() {
+        for (package, family, size) in [
+            (json!({"document": {}}), "Aptos", 12),
+            (
+                json!({"document": {}, "styles": {"docDefaults": {}}}),
+                "Times New Roman",
+                10,
+            ),
+        ] {
+            let defaults = &measurement(&package)["defaults"];
+            assert_eq!(defaults["fontFamily"], family);
+            assert_eq!(defaults["fontSize"], size);
+            assert_eq!(
+                region_layout_request(&package, 0.0)["renderEnv"]["docDefaultFontSize"],
+                size
+            );
+        }
+    }
+
+    #[test]
     fn measures_with_the_document_compatibility() {
         let flagged = measurement(&json!({"settings": {"compatibilityFlags": {
             "compatibilityMode": 15.0, "noLeading": true, "doNotExpandShiftReturn": false,
-            "useWord97LineBreakRules": true
+            "useWord97LineBreakRules": true, "balanceSingleByteDoubleByteWidth": true
         }}}));
         assert_eq!(
             flagged,
             json!({
                 "defaults": {"fontSize": 11, "fontFamily": "Calibri"},
-                "compat": {"compatibilityMode": 15, "noLeading": true, "doNotExpandShiftReturn": false},
+                "compat": {"compatibilityMode": 15, "noLeading": true, "doNotExpandShiftReturn": false,
+                    "balanceSingleByteDoubleByteWidth": true},
                 "authoritativeShaping": true
             })
         );

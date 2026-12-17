@@ -393,6 +393,30 @@ describe('DOCX engine seeding', () => {
     }
   });
 
+  it('keeps inherited tab leaders when a paragraph clears a different stop', async () => {
+    const body = '<w:p><w:pPr><w:pStyle w:val="Aligned"/><w:tabs><w:tab w:val="clear" w:pos="800"/><w:tab w:val="left" w:pos="600"/></w:tabs></w:pPr><w:r><w:t>Label</w:t><w:tab/><w:t>12</w:t></w:r></w:p>';
+    const parts = new Map(Object.entries(unzipContainer(sequencePackage(body))));
+    parts.set('word/styles.xml', toBytes('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Aligned"><w:pPr><w:tabs><w:tab w:val="center" w:pos="800"/><w:tab w:val="right" w:leader="dot" w:pos="7200"/></w:tabs></w:pPr></w:style></w:styles>'));
+    parts.set('word/_rels/document.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'));
+    const contentTypes = new TextDecoder().decode(parts.get('[Content_Types].xml'));
+    parts.set('[Content_Types].xml', toBytes(contentTypes.replace('</Types>', '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')));
+    const { engine, projected, sessions } = await seedSequenceSessions(new Uint8Array(rezipPartsToArrayBuffer(parts)));
+    try {
+      for (const session of [engine, projected]) {
+        const marks = session.storySegments('body').flatMap((segment) =>
+          segment.kind === 'pilcrow' ? [segment.properties.tabs] : []
+        );
+        expect(marks).toMatchObject([[
+          { position: 600, alignment: 'left' },
+          { position: 800, alignment: 'clear' },
+          { position: 7200, alignment: 'right', leader: 'dot' },
+        ]]);
+      }
+    } finally {
+      for (const session of sessions) session.destroy();
+    }
+  });
+
   it('honors nested character style vanish and direct overrides', async () => {
     const style = '<w:rStyle w:val="Concealed"/>';
     const hidden = `<w:r><w:rPr>${style}</w:rPr><w:t>Hidden</w:t></w:r>`;

@@ -51,7 +51,7 @@ use crate::{
 /// The paragraph attributes a style definition owns. Applying a style resets
 /// every one of them to the style's value, or clears it when the style has
 /// none — an attribute here is never left over from the previous style.
-pub const STYLE_CONTROLLED_PARA_ATTRS: [&str; 20] = [
+pub const STYLE_CONTROLLED_PARA_ATTRS: [&str; 21] = [
     "alignment",
     "spaceBefore",
     "spaceBeforeLines",
@@ -64,6 +64,7 @@ pub const STYLE_CONTROLLED_PARA_ATTRS: [&str; 20] = [
     "indentLeft",
     "indentRight",
     "indentFirstLine",
+    "indentFirstLineChars",
     "hangingIndent",
     "contextualSpacing",
     "keepNext",
@@ -2405,6 +2406,9 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
     }
     if delta.indent_right != Patch::Keep {
         sync_original_formatting(txn, map, &["indentRight"], &["indentRightChars"]);
+    }
+    if delta.indent_first_line != Patch::Keep || delta.hanging_indent != Patch::Keep {
+        map.remove(txn, "indentFirstLineChars");
     }
     if delta.indent_first_line == Patch::Clear {
         sync_original_formatting(

@@ -27,8 +27,7 @@ fn is_complex(ch: char) -> bool {
 
 fn is_east_asian(ch: char) -> bool {
     matches!(ch as u32,
-        0x1100..=0x11ff | 0x2e80..=0x30ff | 0x3130..=0x318f |
-        0x31a0..=0x31ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff |
+        0x1100..=0x11ff | 0x2e80..=0x4dbf | 0x4e00..=0x9fff |
         0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff |
         0xff00..=0xffef)
 }
@@ -39,7 +38,8 @@ fn is_combining(ch: char) -> bool {
 
 /// The slot `ch` is measured with in a run marked `w:cs` when `complex_script`
 /// and hinted `w:hint="eastAsia"` when `east_asia_hint`; a combining mark keeps
-/// `previous`, the slot of the character before it.
+/// `previous`, the slot of the character before it. U+00A0 stays in the high
+/// ANSI slot even with an East Asian hint.
 pub(super) fn char_slot(
     ch: char,
     complex_script: bool,
@@ -50,11 +50,11 @@ pub(super) fn char_slot(
         FontSlot::Cs
     } else if is_east_asian(ch) {
         FontSlot::EastAsia
-    } else if is_combining(ch) {
+    } else if is_combining(ch) || (ch == ' ' && previous == FontSlot::Cs) {
         previous
     } else if ch.is_ascii() {
         FontSlot::Ascii
-    } else if east_asia_hint {
+    } else if east_asia_hint && ch != '\u{a0}' {
         FontSlot::EastAsia
     } else {
         FontSlot::HAnsi
@@ -71,6 +71,34 @@ pub fn font_slot_characters(
         previous = char_slot(ch, complex_script, east_asia_hint, previous);
         (ch, previous.index())
     })
+}
+
+#[test]
+fn arabic_word_spaces_follow_the_complex_face_but_digits_use_ascii() {
+    let slots: Vec<_> = font_slot_characters("س ل 1 a", false, false)
+        .map(|(_, slot)| slot)
+        .collect();
+    assert_eq!(slots, [3, 3, 3, 3, 0, 0, 0]);
+}
+
+#[test]
+fn nonbreaking_space_keeps_the_high_ansi_slot_in_hinted_runs() {
+    let slots: Vec<_> = font_slot_characters("前\u{a0}后", false, true)
+        .map(|(_, slot)| slot)
+        .collect();
+    assert_eq!(slots, [2, 1, 2]);
+    assert!(!font_slot_use("\u{a0}", false, Some("eastAsia")).east_asia);
+}
+
+#[test]
+fn compatibility_symbols_and_enclosed_cjk_use_the_east_asian_slot() {
+    let slots = |text| {
+        font_slot_characters(text, false, false)
+            .map(|(_, slot)| slot)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slots("2㎡㏄㍿㈱ㄅ㆑m²"), [0, 2, 2, 2, 2, 2, 2, 0, 1]);
+    assert!(!font_slot_use("㎡", true, None).east_asia);
 }
 
 /// Whether measuring a text run takes faces from its East Asian or its

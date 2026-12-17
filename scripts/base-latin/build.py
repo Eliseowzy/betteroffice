@@ -22,6 +22,10 @@ STYLES = ("Regular", "Bold", "Italic", "BoldItalic")
 TIMESTAMP = 2082844800
 COMMIT = "9862abc066c9b83bf84c3e8ed1fc2d8d48f9bbf0"
 SOURCES = {
+    "NotoEmoji.ttf": (
+        f"https://raw.githubusercontent.com/google/fonts/{COMMIT}/ofl/notoemoji/NotoEmoji%5Bwght%5D.ttf",
+        "de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551",
+    ),
     "NotoSansSymbols2-Regular.ttf": (
         f"https://raw.githubusercontent.com/google/fonts/{COMMIT}/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf",
         "7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21",
@@ -35,13 +39,14 @@ REGULAR_RANGES = (
     (0x0020, 0x007E), (0x00A0, 0x024F), (0x0370, 0x03FF),
     (0x0400, 0x04FF), (0x2000, 0x206F), (0x20A0, 0x20CF),
     (0x2190, 0x21FF), (0x2200, 0x22FF), (0x25A0, 0x25FF),
-    (0x2600, 0x26FF), (0x2700, 0x27BF), (0xFB00, 0xFB06),
+    (0x2600, 0x26FF), (0x2700, 0x27BF), (0xFB00, 0xFB06), (0x1F600, 0x1F600),
 )
 STYLE_RANGES = (
     (0x0020, 0x007E), (0x00A0, 0x017F),
     (0x2000, 0x206F), (0x20A0, 0x20CF),
 )
 PUA_REMAPS = {
+    0xF03D: 0x25CF,
     0xF0B7: 0x2022,
     0xF0A7: 0x25AA,
     0xF06F: 0x25E6,
@@ -51,12 +56,17 @@ PUA_REMAPS = {
     0xF0A8: 0x25AA,
 }
 GAPS = {
+    "NotoEmoji.ttf": (0x2705, 0x274C, 0x1F600),
     "NotoSans.ttf": (0x20B9,),
-    "NotoSansSymbols2-Regular.ttf": (0x25C6, 0x2713, 0x2756, 0x27A2),
+    "NotoSansSymbols2-Regular.ttf": (
+        0x25B6, 0x25C6, 0x25C7, 0x2605, 0x2606, 0x2610, 0x2611, 0x26A0,
+        0x2713, 0x2714, 0x2756, 0x27A2,
+    ),
 }
 VENDORED = {
+    "NotoEmoji.ttf": "463724c34b975ca129b2898ff2f8834172271c96c668369cc2389c1180c338b5",
     "NotoSans.ttf": "5a859a158eb4508ace7be32cb763441b1148c48c2cfc55bb70bdbdb72dbee0e2",
-    "NotoSansSymbols2-Regular.ttf": "8ddeeabbf874a3e37aa1935c2988c784d16caf1206a78ed3c9351d89ab321925",
+    "NotoSansSymbols2-Regular.ttf": "49c67928721efa8c896fa14aa2f4df00de816db97eda310a660c0d7bc5642694",
 }
 SOURCES_DIR = ROOT / "scripts/base-latin/sources"
 TABLES = {
@@ -140,15 +150,22 @@ def merge_glyph(target, source, codepoint):
     target.setGlyphOrder(order)
     advance, bearing = source["hmtx"].metrics[source_name]
     target["hmtx"].metrics[name] = (round(advance * scale), round(bearing * scale))
-    for table in target["cmap"].tables:
-        if table.isUnicode():
+    tables = target["cmap"].tables
+    if codepoint > 0xFFFF and not any(table.format == 12 for table in tables):
+        from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+        wide = CmapSubtable.newSubtable(12)
+        wide.platformID, wide.platEncID, wide.language = 3, 10, 0
+        wide.cmap = target.getBestCmap().copy()
+        tables.append(wide)
+    for table in tables:
+        if table.isUnicode() and (codepoint <= 0xFFFF or table.format == 12):
             table.cmap[codepoint] = name
 
 
 def notices(style):
     licenses = ["LICENSE-OFL"]
     if style == "Regular":
-        licenses += ["LICENSE-OFL-NotoSans", "LICENSE-OFL-NotoSansSymbols2"]
+        licenses += ["LICENSE-OFL-NotoSans", "LICENSE-OFL-NotoSansSymbols2", "LICENSE-OFL-NotoEmoji"]
     texts = [(ROOT / "crates/base-latin" / name).read_text() for name in licenses]
     copyright = " ".join(
         " ".join(line.strip() for line in text.partition("\n\n")[0].splitlines())
@@ -181,17 +198,16 @@ def build(output, web_output):
     if zstandard.__version__ != "0.25.0" or zstandard.ZSTD_VERSION != (1, 5, 7):
         raise RuntimeError("Install scripts/base-latin/requirements.txt")
     output.mkdir(parents=True, exist_ok=True)
-    symbols = vendored_font("NotoSansSymbols2-Regular.ttf")
-    sans = vendored_font("NotoSans.ttf")
+    sources = {name: vendored_font(name) for name in GAPS}
     for style in STYLES:
         font = TTFont(
             ROOT / f"packages/fonts/assets/LiberationSans-{style}.ttf",
             recalcTimestamp=False,
         )
         if style == "Regular":
-            for point in (0x25C6, 0x2713, 0x2756, 0x27A2):
-                merge_glyph(font, symbols, point)
-            merge_glyph(font, sans, 0x20B9)
+            for name, points in GAPS.items():
+                for point in points:
+                    merge_glyph(font, sources[name], point)
         cmap = font.getBestCmap()
         remaps = dict(PUA_REMAPS)
         ranges = REGULAR_RANGES if style == "Regular" else STYLE_RANGES

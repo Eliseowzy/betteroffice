@@ -79,6 +79,12 @@ export function createPngExporter(session: YrsSession) {
       const renderEnv = documentRenderEnv(document);
       const request = buildResidentRegionLayoutRequest(document, 0, renderEnv);
       const requirements = JSON.parse(copy.layoutFontRequirementsJson(JSON.stringify(request))) as ResidentFontRequirement[];
+      // A shared font loader reports its first requester. Prefer the requested
+      // face over the implicit paragraph default when both use the same file.
+      const fallback = request.renderEnv.docDefaultFontFamily?.toLowerCase();
+      if (fallback) {
+        requirements.sort((a, b) => Number(a.family.toLowerCase() === fallback) - Number(b.family.toLowerCase() === fallback));
+      }
       await measure.prepareFontRequirements(requirements);
       await rejectFailedLoads();
       const measurement = measure.measurementConfigForRequirements(requirements);

@@ -191,6 +191,57 @@ fn trailing_spaces_can_overhang_without_wrapping_the_word() {
 }
 
 #[test]
+fn full_cell_nonbreaking_fallback_keeps_the_original_break_class() {
+    let mut bytes = betteroffice_fonts::decode(
+        include_bytes!("../../../packages/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+        None,
+        64 << 20,
+    )
+    .unwrap();
+    // Simulate a legacy East Asian face without NBSP by changing the
+    // fixture's format 12 cmap group [U+00A0, U+00A0] to glyph zero.
+    let group = [0, 0, 0, 0xa0, 0, 0, 0, 0xa0, 0, 0, 0, 1];
+    let at = bytes.windows(group.len()).position(|v| v == group).unwrap();
+    bytes[at + 11] = 0;
+    let mut store = FontStore::new();
+    let font = store.register(bytes).unwrap();
+    assert_eq!(
+        ooxml_text::covered_character(&store, font, '\u{a0}').unwrap(),
+        Some('\u{3000}')
+    );
+    for (space, count) in [('\u{3000}', 1), ('\u{a0}', 2)] {
+        let input = json!({
+            "block":{"kind":"paragraph","runs":[{"kind":"text","text":format!("甲乙{space}")}]},
+            "maxWidth":32.0,
+            "fontChains":{"noto sans sc|0|0":[0]},
+            "defaults":{"fontFamily":"Noto Sans SC","fontSize":12.0},
+            "authoritativeShaping":true
+        });
+        let measured: Value =
+            serde_json::from_str(&measure_paragraph_json(&store, &input.to_string()).unwrap())
+                .unwrap();
+        assert_eq!(measured["lines"].as_array().unwrap().len(), count);
+    }
+}
+
+#[test]
+fn trailing_spaces_overhang_across_runs_with_negative_tracking() {
+    let runs = json!([
+        {"kind":"text","text":"00  "},
+        {"kind":"text","text":"   ","letterSpacing":-1.0},
+        {"kind":"text","text":"  ","letterSpacing":-0.5},
+        {"kind":"text","text":"0"}
+    ]);
+    let v = measure(runs, 2.0 * W0).unwrap();
+    assert_eq!(spans(&v), vec![(0, 0, 2, 2), (3, 0, 3, 1)]);
+    approx(
+        v["lines"][0]["width"].as_f64().unwrap(),
+        2.0 * W0 + 7.0 * SP - 4.0,
+        "full tracked advance",
+    );
+}
+
+#[test]
 fn trailing_ideographic_spaces_overhang_like_ascii_spaces() {
     const W_IDEO: f64 = 16.0;
     let value = measure(json!([{ "kind": "text", "text": "00\u{3000}" }]), 2.0 * W0).unwrap();
@@ -545,6 +596,61 @@ fn overlong_word_hard_breaks() {
     // nothing fits: one forced char per line
     let v = measure(json!([{ "kind": "text", "text": "000" }]), 5.0).unwrap();
     assert_eq!(spans(&v), vec![(0, 0, 0, 1), (0, 1, 0, 2), (0, 2, 0, 3)]);
+}
+
+#[test]
+fn overlong_word_uses_a_preceding_breakable_space_before_splitting() {
+    let line = |s: &str| json!({"kind":"text", "text":s});
+    for value in ["0 000000", "0 4.1Coosooss", "0 https://example.test"] {
+        let v = measure(json!([line(value)]), 30.0).unwrap();
+        assert_eq!(spans(&v)[0], (0, 0, 0, 2), "{value}");
+    }
+    let separated = measure(json!([line("0 "), line("000000")]), 30.0).unwrap();
+    assert_eq!(spans(&separated)[0], (0, 0, 0, 2));
+    let joined = measure(json!([line("0"), line("000000")]), 30.0).unwrap();
+    assert_eq!(spans(&joined)[0], (0, 0, 1, 2));
+    for value in [" 000000", "0\u{a0}000000"] {
+        let v = measure(json!([line(value)]), 30.0).unwrap();
+        assert_eq!(spans(&v)[0], (0, 0, 0, 3), "{value}");
+    }
+}
+
+#[test]
+fn overlong_nonbreaking_continuation_carries_the_leading_word_across_runs() {
+    let blanks = "\u{a0}".repeat(6);
+    let runs = json!([
+        {"kind":"text","text":"0 0"},
+        {"kind":"text","text":blanks,"underline":{"style":"single"}}
+    ]);
+    let value = measure(runs, 3.0 * W0).unwrap();
+    let lines = &value["lines"];
+    assert_eq!(lines[0]["tailChar"], 2);
+    assert_eq!(lines[1]["headChar"], 2);
+    assert_eq!(lines[1]["tailRun"], 1);
+    assert_eq!(lines[2]["tailChar"], 6);
+    let unbroken = measure(
+        json!([
+            {"kind":"text","text":"00"},{"kind":"text","text":blanks}
+        ]),
+        3.0 * W0,
+    )
+    .unwrap();
+    assert_eq!(unbroken["lines"][0]["tailRun"], 1);
+}
+
+#[test]
+fn scheme_and_host_stay_together_across_runs() {
+    let run = |text: &str| json!({"kind": "text", "text": text});
+    let width = measure(json!([run("0 https://")]), 200.0).unwrap()["lines"][0]["width"]
+        .as_f64()
+        .unwrap();
+    for runs in [
+        json!([run("0 https://0")]),
+        json!([run("0 https://"), run("0")]),
+    ] {
+        let measured = measure(runs, width + 0.1).unwrap();
+        assert_eq!(spans(&measured)[0], (0, 0, 0, 2));
+    }
 }
 
 // 4. soft return (LineBreakRun) forces a new line
@@ -905,6 +1011,61 @@ fn at_least_spacing_keeps_tall_plain_space_metrics() {
     )
     .unwrap();
     assert_tall_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn a_leading_tab_and_tall_plain_spaces_keep_the_visible_line_box() {
+    let runs = json!([
+        { "kind": "tab", "fontSize": 20.0 },
+        { "kind": "text", "text": "    ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 2)]);
+    assert_visible_line_metrics(&result["lines"][0]);
+    let ordinary = measure(
+        json!([
+            { "kind": "tab" },
+            { "kind": "text", "text": "    " },
+            { "kind": "text", "text": "00" }
+        ]),
+        200.0,
+    )
+    .unwrap();
+    assert!(
+        result["lines"][0]["width"].as_f64().unwrap()
+            > ordinary["lines"][0]["width"].as_f64().unwrap()
+    );
+}
+
+#[test]
+fn trailing_tabs_and_formatting_spaces_retain_the_advance_of_the_tall_run_only() {
+    for space in [" ", "\u{2002}", "\u{2003}", "\u{2005}"] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "tab" },
+            { "kind": "text", "text": space, "fontSize": 20.0 }
+        ]);
+        let result = measure(runs, 200.0).unwrap();
+        assert_visible_line_metrics(&result["lines"][0]);
+        assert!(result["lines"][0]["width"].as_f64().unwrap() > 48.0);
+    }
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "tab", "fontSize": 20.0 }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_visible_line_metrics(&result["lines"][0]);
+    for space in [
+        "\u{2000}", "\u{2001}", "\u{2004}", "\u{2006}", "\u{2009}", "\u{a0}",
+    ] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "tab" },
+            { "kind": "text", "text": space, "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
 }
 
 #[test]
@@ -1684,6 +1845,32 @@ fn tab_stop_alignment_semantics() {
     );
 }
 
+#[test]
+fn center_tabs_preserve_small_advances_and_ignore_trailing_spaces() {
+    for tail in ["", "   "] {
+        let v = measure_with(
+            json!({
+                "kind": "paragraph",
+                "runs": [
+                    { "kind": "tab" },
+                    { "kind": "text", "text": "  00" },
+                    { "kind": "text", "text": tail }
+                ],
+                "attrs": { "tabs": [{ "val": "center", "pos": 210.0 }] }
+            }),
+            200.0,
+        )
+        .unwrap();
+        // The visible span includes two leading spaces and two digits.
+        // Centering this around 14px leaves less than a pixel before it.
+        approx(
+            v["lines"][0]["width"].as_f64().unwrap(),
+            14.0 + SP + W0 + tail.len() as f64 * SP,
+            "preserve trailing spaces after the centered label",
+        );
+    }
+}
+
 // 13. degenerate stops fall back to the default grid: following text wider
 // than an end stop's span, and a cleared grid position is skipped
 #[test]
@@ -1723,6 +1910,33 @@ fn tab_falls_back_to_default_grid() {
 }
 
 #[test]
+fn legacy_right_tab_can_extend_past_the_paragraph_edge_for_one_line() {
+    let measure_tab = |mode: u8| {
+        let input = json!({
+            "block":{"kind":"paragraph","runs":[
+                {"kind":"text","text":"00"},{"kind":"tab"},{"kind":"text","text":"(1)"},
+                {"kind":"lineBreak"},{"kind":"text","text":"000000000000"}
+            ],"attrs":{"tabs":[{"pos":1800,"val":"right"}]}},
+            "maxWidth":100,
+            "fontChains":{"liberation sans|0|0":[0]},
+            "defaults":{"fontSize":12.0,"fontFamily":"Liberation Sans"},
+            "compat":{"compatibilityMode":mode}
+        });
+        let output = measure_paragraph_json(&store(), &input.to_string()).unwrap();
+        serde_json::from_str::<Value>(&output).unwrap()
+    };
+    let legacy = measure_tab(14);
+    approx(
+        legacy["lines"][0]["width"].as_f64().unwrap(),
+        120.0,
+        "legacy tab",
+    );
+    assert_eq!(legacy["lines"].as_array().unwrap().len(), 3);
+    let modern = measure_tab(15);
+    assert!(modern["lines"][0]["width"].as_f64().unwrap() <= 100.001);
+}
+
+#[test]
 fn right_aligned_tab_clamps_to_line_edge() {
     // end stop at 200px on a 100px line: clamp to 100 − W0
     let v = measure_with(
@@ -1742,6 +1956,23 @@ fn right_aligned_tab_clamps_to_line_edge() {
 /// 362.3pt under a 396.4pt line limit leaves 34.1pt, and Word takes the tab and
 /// the 36.68pt word after it to the next line together rather than stranding
 /// that word at the paragraph indent. Scaled here onto the 48px grid.
+#[test]
+fn a_default_tab_past_the_column_edge_wraps_even_before_visible_text() {
+    for (before, following, lines) in [(12, " ", 1), (13, " ", 2), (13, "end", 2)] {
+        let mut runs = vec![json!({"kind": "tab"}); before + 1];
+        runs.push(json!({"kind": "text", "text": following}));
+        let v = measure(json!(runs), 499.5 * 96.0 / 72.0).unwrap();
+        assert_eq!(
+            spans(&v).len(),
+            lines,
+            "{before} stops before {following:?}"
+        );
+        if lines == 2 {
+            assert_eq!(spans(&v)[1].0, before as u64);
+        }
+    }
+}
+
 #[test]
 fn a_start_tab_wraps_with_the_word_it_cannot_fit() {
     let v = measure(
@@ -1765,6 +1996,25 @@ fn a_start_tab_wraps_with_the_word_it_cannot_fit() {
         48.0 + 5.0 * W0,
         "the wrapped tab takes its word to the 48px stop",
     );
+}
+
+#[test]
+fn start_tab_respects_word_breaks_at_a_run_boundary() {
+    let lines = |first: &str| {
+        measure(
+            json!([
+                { "kind": "text", "text": "00" },
+                { "kind": "tab" },
+                { "kind": "text", "text": first },
+                { "kind": "text", "text": "ab" }
+            ]),
+            65.0,
+        )
+        .unwrap()
+    };
+    // The stop leaves room for x- but not xab.
+    assert_eq!(spans(&lines("x-")), vec![(0, 0, 2, 2), (3, 0, 3, 2)]);
+    assert_eq!(spans(&lines("x"))[0], (0, 0, 0, 2));
 }
 
 /// The same rule costs a line when no stop can hold the word: it follows the
@@ -3024,6 +3274,76 @@ fn list_marker_tab_overrun_leaves_other_cases_unchanged() {
 //
 // Lines without a font-bearing run use the fallback at the 12pt default: ascent
 // 0.8 × 16 = 12.8, descent 0.2 × 16 = 3.2, ruled height 16 × 1.15 = 18.4.
+
+#[test]
+fn lowered_inline_drawing_preserves_its_box_and_raises_the_adjacent_text_baseline() {
+    let line = |shift: f64| {
+        let v = measure(
+            json!([
+                { "kind":"image", "width":50.0, "height":70.0, "positionPx":shift },
+                { "kind":"text", "text":"(1)" }
+            ]),
+            200.0,
+        )
+        .unwrap();
+        v["lines"][0].clone()
+    };
+    let normal = line(0.0);
+    let lowered = line(-24.0);
+    assert_eq!(normal["lineHeight"], lowered["lineHeight"]);
+    approx(lowered["ascent"].as_f64().unwrap(), 46.0, "shifted ascent");
+    approx(
+        lowered["descent"].as_f64().unwrap(),
+        normal["descent"].as_f64().unwrap() + 24.0,
+        "shifted descent",
+    );
+}
+
+#[test]
+fn lowered_drawings_share_extents_and_keep_text_leading() {
+    let row = |runs: Value, rule: &str, height: f64| {
+        let v = measure_with(
+            json!({"kind":"paragraph", "runs":runs, "attrs":{"spacing":{
+                "line":height, "lineUnit":if rule=="auto" {"multiplier"} else {"px"}, "lineRule":rule
+            }}}),
+            300.0,
+        ).unwrap();
+        v["lines"][0].clone()
+    };
+    let drawings = json!([
+        {"kind":"image","width":10.0,"height":40.0,"positionPx":-8.0},
+        {"kind":"text","text":"(3)"},
+        {"kind":"image","width":10.0,"height":36.0,"positionPx":-14.0}
+    ]);
+    let line = row(drawings.clone(), "auto", 1.25);
+    approx(line["ascent"].as_f64().unwrap(), 32.0, "largest ascent");
+    approx(line["descent"].as_f64().unwrap(), 14.0, "largest descent");
+    approx(
+        line["lineHeight"].as_f64().unwrap(),
+        46.0 + 0.25 * LH,
+        "text leading",
+    );
+    let fixed = row(drawings, "exact", 32.0);
+    approx(
+        fixed["lineHeight"].as_f64().unwrap(),
+        32.0,
+        "fixed line unchanged",
+    );
+    let small = row(
+        json!([
+            {"kind":"image","width":10.0,"height":12.0,"positionPx":-4.0},
+            {"kind":"text","text":"a"},
+            {"kind":"image","width":10.0,"height":16.0,"positionPx":-6.0}
+        ]),
+        "auto",
+        1.0,
+    );
+    approx(
+        small["lineHeight"].as_f64().unwrap(),
+        ASC + 6.0,
+        "small drawing below text",
+    );
+}
 
 #[test]
 fn inline_image_grows_the_line_box() {
@@ -4590,6 +4910,32 @@ fn grid_line_height(font_size: f64, spacing: serde_json::Value) -> f64 {
 }
 
 #[test]
+fn zero_auto_spacing_stays_collapsed_on_a_line_grid() {
+    // A zero multiple is distinct from a zero minimum and even the
+    // smallest positive multiple, which still takes one content row.
+    for runs in [json!([]), json!([{ "kind": "text", "text": "00" }])] {
+        for pitch in [None, Some(24.0)] {
+            let paragraph = measure_with(
+                json!({
+                    "kind": "paragraph",
+                    "runs": runs,
+                    "attrs": {
+                        "docGridPitchPx": pitch,
+                        "spacing": { "line": 0.0, "lineUnit": "multiplier", "lineRule": "auto" }
+                    }
+                }),
+                200.0,
+            )
+            .unwrap();
+            assert_eq!(paragraph["lines"][0]["lineHeight"].as_f64(), Some(0.0));
+            assert_eq!(paragraph["totalHeight"].as_f64(), Some(0.0));
+        }
+    }
+    let spacing = json!({ "line": 1.0 / 240.0, "lineUnit": "multiplier" });
+    approx(grid_line_height(12.0, spacing), 24.0, "one positive row");
+}
+
+#[test]
 fn grid_multiple_never_undercuts_the_content_rows() {
     for (size, line, rows) in [(12.0, 0.8, 1.0), (24.0, 1.5, 2.0), (24.0, 2.5, 2.5)] {
         let spacing = json!({ "line": line, "lineUnit": "multiplier" });
@@ -4811,6 +5157,57 @@ fn an_image_grown_line_clears_a_band_inside_its_growth() {
 // East Asian auto-spacing (w:autoSpaceDE / w:autoSpaceDN)
 // ---------------------------------------------------------------------------
 
+#[test]
+fn overflow_punct_preserves_advance_and_respects_language_and_run_seams() {
+    let line = |text: &str, language: &str| {
+        json!({
+            "kind":"text", "text":text, "language":{"eastAsia":language}
+        })
+    };
+    let width = measure(json!([line("甲乙", "zh-CN")]), 400.0).unwrap()["lines"][0]["width"]
+        .as_f64()
+        .unwrap();
+    let at_width = |runs: Value, allow: bool| {
+        measure_with(
+            json!({
+                "kind":"paragraph", "runs":runs, "attrs":{"overflowPunct":allow}
+            }),
+            width,
+        )
+        .unwrap()["lines"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    for runs in [
+        json!([line("甲乙，", "zh-CN")]),
+        json!([line("甲乙", "zh-CN"), line("，", "zh-CN")]),
+    ] {
+        let hanging = at_width(runs.clone(), true);
+        assert_eq!(hanging.len(), 1);
+        assert!(hanging[0]["width"].as_f64().unwrap() > width);
+        assert_eq!(at_width(runs, false).len(), 2);
+    }
+    let mixed_languages = json!([{
+        "kind":"text", "text":"xx.", "language":{"latin":"en-US","eastAsia":"zh-CN"}
+    }]);
+    let latin_width = measure(json!([line("xx", "zh-CN")]), 400.0).unwrap()["lines"][0]["width"]
+        .as_f64()
+        .unwrap();
+    let latin = measure_with(
+        json!({
+            "kind":"paragraph","runs":mixed_languages,"attrs":{"overflowPunct":true}
+        }),
+        latin_width,
+    )
+    .unwrap();
+    assert_eq!(latin["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(at_width(json!([line("甲乙！", "ja-JP")]), true).len(), 2);
+    assert_eq!(at_width(json!([line("甲乙，", "en-US")]), true).len(), 1);
+    assert_eq!(at_width(json!([line("甲乙，", "en-US")]), false).len(), 2);
+    assert_eq!(at_width(json!([line("甲乙丙", "zh-CN")]), true).len(), 2);
+}
+
 /// Word widens each East Asian / Latin boundary by a quarter em, measured off
 /// its own PDF exports. Two boundaries in `国a国` cost half an em at 12pt.
 #[test]
@@ -4907,6 +5304,130 @@ fn default_tab_stops_follow_the_document_interval() {
 }
 
 #[test]
+fn centered_cell_separators_keep_their_spacing() {
+    use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
+
+    let mut store = store();
+    store
+        .register(
+            betteroffice_fonts::decode(
+                include_bytes!("../../../packages/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+                None,
+                64 << 20,
+            )
+            .unwrap(),
+        )
+        .expect("Noto Sans SC registers");
+    let lines = |text: &str,
+                 max_width: f32,
+                 mode: u8,
+                 alignment: &str,
+                 cell: bool,
+                 lang: Option<&str>| {
+        let input: MeasureInput = serde_json::from_value(json!({
+            "block": {"kind":"paragraph", "attrs":{"compressPunctuation":true,"alignment":alignment},
+                "runs":[{"kind":"text","text":text,"language":lang.map(|tag|json!({"eastAsia":tag}))}]},
+            "maxWidth": max_width,
+            "compat":{"compatibilityMode":mode},
+            "fontChains":{"liberation sans|0|0":[0,1]},
+            "defaults":{"fontFamily":"Liberation Sans","fontSize":12.0}
+        })).unwrap();
+        let request = MeasureRequest {
+            block: &input.block,
+            max_width,
+            font_chains: FontChains::Hash(&input.font_chains),
+            defaults: &input.defaults,
+            compat: input.compat,
+            floating_zones: None,
+            paragraph_y_offset: None,
+            authoritative_shaping: true,
+            in_table_cell: cell,
+        };
+        measure_paragraph_typed(&store, &request).unwrap().lines
+    };
+    let zh = Some("zh-CN");
+    let width = 3.625 * 16.0;
+    for label in ["字：一二", "字；一二"] {
+        assert_eq!(lines(label, width, 15, "center", true, zh).len(), 2);
+        assert_eq!(lines(label, width, 14, "center", true, zh).len(), 1);
+        assert_eq!(lines(label, width, 15, "left", true, zh).len(), 1);
+        assert_eq!(lines(label, width, 15, "center", false, zh).len(), 1);
+    }
+    assert_eq!(lines("字、一二", width, 15, "center", true, zh).len(), 1);
+}
+
+#[test]
+fn compressed_mark_hangs_only_at_a_modern_page_edge() {
+    use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
+
+    let mut store = store();
+    store
+        .register(
+            betteroffice_fonts::decode(
+                include_bytes!("../../../packages/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+                None,
+                64 << 20,
+            )
+            .unwrap(),
+        )
+        .expect("Noto Sans SC registers");
+    let lines = |text: &str,
+                 max_width: f32,
+                 mode: u8,
+                 hanging: bool,
+                 cell: bool,
+                 lang: Option<&str>| {
+        let input: MeasureInput = serde_json::from_value(json!({
+            "block": {"kind":"paragraph", "attrs":{"compressPunctuation":true,"overflowPunct":hanging},
+                "runs":[{"kind":"text","text":text,"language":lang.map(|tag|json!({"eastAsia":tag}))}]},
+            "maxWidth": max_width,
+            "compat":{"compatibilityMode":mode},
+            "fontChains":{"liberation sans|0|0":[0,1]},
+            "defaults":{"fontFamily":"Liberation Sans","fontSize":12.0}
+        })).unwrap();
+        let request = MeasureRequest {
+            block: &input.block,
+            max_width,
+            font_chains: FontChains::Hash(&input.font_chains),
+            defaults: &input.defaults,
+            compat: input.compat,
+            floating_zones: None,
+            paragraph_y_offset: None,
+            authoritative_shaping: true,
+            in_table_cell: cell,
+        };
+        measure_paragraph_typed(&store, &request).unwrap().lines
+    };
+    let zh = Some("zh-CN");
+    let em = 16.0;
+    let tight = 3.75 * em;
+    let full = lines("国，国国。", tight, 15, true, false, zh);
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0].tail_char, 5);
+    assert_eq!(
+        full[0].width,
+        tight + em,
+        "a hanging glyph reserves its advance"
+    );
+    for (mode, allow, cell, lang) in [
+        (14, true, false, zh),
+        (15, false, false, zh),
+        (15, true, true, zh),
+        (15, true, false, None),
+        (15, true, false, Some("en-US")),
+    ] {
+        assert_eq!(lines("国，国国。", tight, mode, allow, cell, lang).len(), 2);
+    }
+    let dense = lines("国，国、国。", 4.75 * em, 15, true, false, zh);
+    assert_eq!(dense.len(), 1);
+    assert_eq!(
+        dense[0].width,
+        4.75 * em,
+        "interior bearings absorb the remaining overflow"
+    );
+}
+
+#[test]
 fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
     let mut store = store();
     store
@@ -4951,6 +5472,17 @@ fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
         width("（1）", json!({})) - width("（1）", json!({ "autoSpaceDN": false })),
         0.0,
         "no auto-space inside fullwidth brackets",
+    );
+
+    assert_eq!(
+        lines("（甲乙丙丁", 4.5 * em, on.clone()).len(),
+        2,
+        "an initial opening bracket keeps its outer bearing"
+    );
+    assert_eq!(
+        lines("甲（乙丙丁", 4.5 * em, on.clone()).len(),
+        1,
+        "an interior opening bracket provides a half-em budget"
     );
 
     let text = "国国，国国国";
@@ -5006,6 +5538,33 @@ fn compressed_punctuation_is_a_shrink_budget_spent_only_on_tight_lines() {
         2,
         "(d) off: unchanged"
     );
+}
+
+#[test]
+fn field_width_uses_hinted_font_slots_for_ambiguous_characters() {
+    let mut store = FontStore::new();
+    store.register(FIXTURE.to_vec()).unwrap();
+    store.register(CALADEA.to_vec()).unwrap();
+    let width = |text: &str, family: &str, hint: &str| {
+        let input = json!({
+            "block":{"kind":"paragraph","runs":[
+                {"kind":"field","fallback":text,"fontFamily":family,"fontSlots":{"eastAsia":"alt","hint":hint}}
+            ]},
+            "maxWidth":500.0,
+            "fontChains":{"base|0|0":[0],"alt|0|0":[1]},
+            "defaults":{"fontSize":12.0,"fontFamily":"base"}
+        });
+        let out = measure_paragraph_json(&store, &input.to_string()).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["lines"][0]["width"].as_f64().unwrap()
+    };
+    let east = width("é", "alt", "default");
+    let west = width("é", "base", "default");
+    assert_ne!(east, west);
+    assert_eq!(width("é", "base", "eastAsia"), east);
+    for t in ["A", "\u{a0}", "25"] {
+        assert_eq!(width(t, "base", "eastAsia"), width(t, "base", "default"));
+    }
 }
 
 #[test]
@@ -5080,7 +5639,7 @@ fn substitute_units_do_not_round_the_requested_line_box() {
     for (family, size_pt, ascent, descent, upem, pitch) in [
         ("Arial Black", 64.0, 2254.0, 634.0, 2048.0, 1.0),
         ("Cambria", 11.0, 1946.0, 455.0, 2048.0, 1.0),
-        ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 1.3),
+        ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 332.0 / 256.0),
         ("Verdana", 23.0, 2059.0, 430.0, 2048.0, 1.0),
         ("Calibri Light", 29.0, 1536.0 + 452.0, 512.0, 2048.0, 1.0),
     ] {
@@ -5138,4 +5697,48 @@ fn substitute_units_do_not_round_the_requested_line_box() {
             }
         }
     }
+}
+
+#[test]
+fn drawing_groups_reset_when_the_line_changes() {
+    let image = json!({"kind":"image","height":40.0,"width":20.0,"positionPx":-8.0});
+    let label = json!({"kind":"text","text":"0"});
+    for hard in [false, true] {
+        let mut runs = vec![image.clone(), label.clone()];
+        if hard {
+            runs.push(json!({"kind":"lineBreak"}));
+        }
+        runs.extend([image.clone(), label.clone()]);
+        let measured = measure(json!(runs), 34.0).unwrap();
+        let lines = measured["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            approx(
+                line["descent"].as_f64().unwrap(),
+                DESC + 8.0,
+                "isolated drawing",
+            );
+        }
+    }
+    let grid = measure_with(
+        json!({
+            "kind":"paragraph","runs":[image.clone(),label.clone(),image.clone()],
+            "attrs":{"docGridPitchPx":24.0}
+        }),
+        100.0,
+    )
+    .unwrap();
+    approx(
+        grid["lines"][0]["lineHeight"].as_f64().unwrap(),
+        48.0,
+        "snapped grid",
+    );
+    let math =
+        json!({"kind":"image","height":20.0,"width":12.0,"baselineDepth":6.0,"positionPx":-4.0});
+    let formula = measure(json!([image, label, math]), 100.0).unwrap();
+    approx(
+        formula["lines"][0]["descent"].as_f64().unwrap(),
+        14.0,
+        "math object is separate",
+    );
 }

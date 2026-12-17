@@ -11,13 +11,43 @@ pub(crate) fn is_floating_image(wrap_type: Option<&str>, display_mode: Option<&s
     ) || display_mode == Some("float")
 }
 
+// A wrapped table with both offsets omitted is relative to the
+// insertion point. Keep explicit alignment and page anchors separate.
+fn starts_at_cell_text(position: &FloatingTablePosition) -> bool {
+    position.vert_anchor.as_deref() == Some("text")
+        && matches!(position.horz_anchor.as_deref(), None | Some("text"))
+        && position.tblp_x.is_none()
+        && position.tblp_x_spec.is_none()
+        && position.tblp_y.is_none()
+        && position.tblp_y_spec.is_none()
+}
+
+// A side keyword in a nested table resolves against the containing cell,
+// even for a page anchor. Absolute page offsets keep their page semantics.
+fn cell_relative_x(position: &FloatingTablePosition) -> bool {
+    matches!(
+        position.horz_anchor.as_deref(),
+        None | Some("margin" | "text")
+    ) || (position.horz_anchor.as_deref() == Some("page")
+        && position.vert_anchor.as_deref() == Some("text")
+        && matches!(
+            position.tblp_x_spec.as_deref(),
+            Some("left" | "center" | "right")
+        ))
+}
+
 pub(crate) fn nested_table_float_offset(position: Option<&FloatingTablePosition>) -> Option<f64> {
     let position = position?;
-    (position.vert_anchor.as_deref() == Some("text")
-        && matches!(
-            position.horz_anchor.as_deref(),
-            None | Some("text" | "margin")
-        )
+    if starts_at_cell_text(position) {
+        return Some(0.0);
+    }
+    // A page-relative offset of a nested, side-aligned table starts at the cell.
+    let cell_relative = position.vert_anchor.as_deref() == Some("text")
+        || (position.vert_anchor.as_deref() == Some("page")
+            && position.horz_anchor.as_deref() == Some("margin")
+            && position.tblp_x_spec.is_some());
+    (cell_relative
+        && cell_relative_x(position)
         && position.tblp_x.is_none_or(f64::is_finite)
         && matches!(
             position.tblp_x_spec.as_deref(),
@@ -36,6 +66,67 @@ pub(crate) fn cell_overlay_drawing(positioned: bool, wrap_type: Option<&str>) ->
             wrap_type,
             Some("square" | "tight" | "through" | "topAndBottom")
         )
+}
+
+/// A wrapped picture anchored to a cell paragraph shares vertical space
+/// with the following lines. Its bottom is a floor, not another inline box.
+pub(crate) fn paragraph_picture_bottom(paragraph: &crate::types::ParagraphBlock) -> Option<f64> {
+    let [crate::types::Run::Image(image)] = paragraph.runs.as_slice() else {
+        return None;
+    };
+    let position = image.position.as_ref()?;
+    let vertical = position.vertical.as_ref()?;
+    if image.layout_in_cell == Some(false)
+        || position.use_simple_pos == Some(true)
+        || vertical.relative_to.as_deref() != Some("paragraph")
+        || vertical.align.is_some()
+        || !matches!(
+            image.wrap_type.as_deref(),
+            Some("square" | "through" | "tight")
+        )
+    {
+        return None;
+    }
+    Some(vertical.pos_offset.unwrap_or_default() / 9_525.0 + image.height)
+}
+
+/// Horizontal distances from the grid lines to the outside of a collapsed table.
+pub(crate) fn collapsed_table_edges(table: &crate::types::TableBlock) -> (f64, f64) {
+    let Some(row) = table.rows.first() else {
+        return (0.0, 0.0);
+    };
+    if table.cell_spacing.unwrap_or(0.0) > 0.0 {
+        return (0.0, 0.0);
+    }
+    let edge = |border: Option<&crate::types::CellBorderSpec>| {
+        border
+            .filter(|b| !matches!(b.style.as_deref(), Some("none" | "nil")))
+            .map_or(0.0, |b| b.width.unwrap_or(1.0).max(0.0) / 2.0)
+    };
+    (
+        edge(
+            row.cells
+                .first()
+                .and_then(|cell| cell.borders.as_ref()?.left.as_ref()),
+        ),
+        edge(
+            row.cells
+                .last()
+                .and_then(|cell| cell.borders.as_ref()?.right.as_ref()),
+        ),
+    )
+}
+
+pub(crate) fn collapsed_grid_offset(
+    table: &crate::types::TableBlock,
+    alignment: Option<&str>,
+) -> f64 {
+    let (left, right) = collapsed_table_edges(table);
+    match alignment {
+        Some("center") => (left - right) / 2.0,
+        Some("right") => -right,
+        _ => left,
+    }
 }
 
 /// Word's legacy (compatibilityMode <= 14) leading-edge x adjustment, shared
@@ -73,16 +164,16 @@ pub(crate) fn nested_table_horizontal_offset(
     content_width: f64,
 ) -> f64 {
     if let Some(position) = position
-        && matches!(
-            position.horz_anchor.as_deref(),
-            None | Some("margin" | "text")
-        )
+        && cell_relative_x(position)
     {
         match position.tblp_x_spec.as_deref() {
             Some("left") => return 0.0,
             Some("center") => return (content_width - table_width) / 2.0,
             Some("right") => return content_width - table_width,
             None => {
+                if starts_at_cell_text(position) && justification.is_none() {
+                    return indent.unwrap_or(0.0).max(0.0);
+                }
                 if let Some(offset) = position.tblp_x.filter(|offset| offset.is_finite()) {
                     return offset;
                 }
@@ -110,6 +201,15 @@ pub struct CellContentLayout {
     pub flat_bottoms: Vec<f64>,
     /// Total stacked height incl. the last block's trailing space-after.
     pub content_height: f64,
+}
+
+/// In legacy floating tables the inside margin begins after the shared
+/// horizontal rule. In Word 2013 mode the two insets overlap.
+pub(crate) fn floating_top_inset(era: crate::types::WordLayoutEra, band: f64, padding: f64) -> f64 {
+    match era {
+        crate::types::WordLayoutEra::Legacy => band,
+        crate::types::WordLayoutEra::Word2013 => (band - padding).max(0.0),
+    }
 }
 
 pub(crate) fn cell_top_inset(top: f64, first_row: bool, exact: bool, spacing: f64) -> f64 {
@@ -182,6 +282,9 @@ pub fn layout_cell_content(
             let spacing = paragraph.attrs.as_ref().and_then(|a| a.spacing.as_ref());
             let before = spacing.and_then(|s| s.before).unwrap_or(0.0);
             y += prev_after.max(before);
+            if let Some(bottom) = paragraph_picture_bottom(paragraph) {
+                float_bottom = float_bottom.max(y + bottom);
+            }
             let mut tops: Vec<f64> = Vec::new();
             for line in &para_measure.lines {
                 y += line.float_skip_before.unwrap_or(0.0);
@@ -256,6 +359,9 @@ mod tests {
             position.tblp_x_spec = Some(spec.to_owned());
             assert_eq!(nested_table_float_offset(Some(&position)), Some(20.0));
         }
+        position.vert_anchor = Some("page".to_owned());
+        assert_eq!(nested_table_float_offset(Some(&position)), Some(20.0));
+        position.vert_anchor = Some("text".to_owned());
         for spec in ["inside", "outside", "unsupported"] {
             position.tblp_x_spec = Some(spec.to_owned());
             assert_eq!(nested_table_float_offset(Some(&position)), None);
@@ -266,6 +372,13 @@ mod tests {
         position.tblp_y_spec = None;
         position.horz_anchor = Some("page".to_owned());
         assert_eq!(nested_table_float_offset(Some(&position)), None);
+        position.tblp_x_spec = Some("right".to_owned());
+        assert_eq!(nested_table_float_offset(Some(&position)), Some(20.0));
+        assert_eq!(
+            nested_table_horizontal_offset(Some(&position), None, None, None, None, 200.0, 672.0),
+            472.0
+        );
+        position.tblp_x_spec = None;
         position.horz_anchor = None;
         for anchor in [None, Some("page"), Some("margin")] {
             position.vert_anchor = anchor.map(str::to_owned);

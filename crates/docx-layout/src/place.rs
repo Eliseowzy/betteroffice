@@ -42,7 +42,8 @@ use crate::line_fit::{slice_fit_height, trailing_leading};
 use crate::line_geometry::{HorizontalLineGeometry, horizontal_line_box, runs_base_is_rtl};
 use crate::page_flow::{PageFlowGeometry, Paginator};
 use crate::paragraph_spacing::{
-    apply_contextual_spacing_measured, get_spacing_after, get_spacing_before,
+    apply_contextual_spacing_measured, get_spacing_after, get_spacing_before, is_empty_paragraph,
+    is_styled_keep,
 };
 use crate::prescan::{LayoutPlan, SectionLayoutConfig, default_columns, prescan};
 use crate::resolve_lines::{ResolvedLine, ResolvedSegment, resolve_line_segments_in, utf16_len};
@@ -1154,25 +1155,29 @@ fn continuous_horizontal_frame(plan: &LayoutPlan, section_index: usize) -> bool 
     changed
 }
 
-fn section_ends_with_next_column(plan: &LayoutPlan, section_index: usize) -> bool {
-    plan.break_indices.get(section_index).is_some()
-        && break_type_after_section(plan, section_index) == Some(SectionBreakType::NextColumn)
-}
-
-/// Whether placement balances a section's columns where its column region opens.
 fn section_balances_columns(
     plan: &LayoutPlan,
     section_index: usize,
     initial_config: &SectionLayoutConfig,
 ) -> bool {
-    plan.section_configs
+    let section = plan
+        .section_configs
         .get(section_index)
-        .unwrap_or(initial_config)
+        .unwrap_or(initial_config);
+    let Some(columns) = section
         .columns
         .as_ref()
-        .map_or(1.0, |columns| columns.count)
-        > 1.0
-        && !section_ends_with_next_column(plan, section_index)
+        .filter(|columns| columns.count > 1.0)
+    else {
+        return false;
+    };
+    // Equal columns at the end fill in order. Preserve the balancing pass
+    // for unequal columns so the width solver can rewrap each slice.
+    let Some(next) = plan.section_configs.get(section_index + 1) else {
+        return columns.equal_width == Some(false);
+    };
+    break_type_after_section(plan, section_index) == Some(SectionBreakType::Continuous)
+        && !crate::section_breaks::page_size_differs(&section.page_size, &next.page_size)
 }
 
 /// The index of a section's first block.
@@ -1222,6 +1227,7 @@ fn place<F: PartialEq>(
         paginator.mark_balanced_region();
     }
 
+    let mut released_until = 0;
     let mut keep_run: Option<KeepRun<'_>> = None;
     let mut hoisted_run: Option<HoistedRun> = None;
     for (i, mb) in measured.iter().enumerate().skip(start_index) {
@@ -1268,8 +1274,10 @@ fn place<F: PartialEq>(
             paginator.force_authored_page_break(authored.keeps_leading_spacing());
         }
 
+        let table_skip = prior_table_clearance(&measured[..i], mb, paginator).unwrap_or(0.0);
         let mut keep_with_next_after = None;
         if !section_mark
+            && i >= released_until
             && let Some((_, whole_group)) =
                 plan.keep_with_next.groups_by_head.range(..=i).next_back()
             && i <= whole_group.tail_index
@@ -1285,6 +1293,7 @@ fn place<F: PartialEq>(
             let droppable = can_drop_lead_skip(paginator);
             let fresh_top = at_fresh_page_top(paginator, page_index_offset);
             let (lead_skip, fresh_lead_skip) = match (&mb.block, &mb.measure) {
+                _ if table_skip > 0.0 => (table_skip, table_skip),
                 (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure))
                     if droppable && !paragraph_can_split(block, measure) =>
                 {
@@ -1322,6 +1331,23 @@ fn place<F: PartialEq>(
             );
             if let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
                 (&mb.block, &mb.measure)
+                && i == whole_group.head_index
+                && !paragraph_can_split(block, measure)
+                && run.has_atomic_following_members()
+                && whole_group
+                    .follower
+                    .is_some_and(|index| matches!(measured[index].block, LayoutBlock::Paragraph(_)))
+                && heights.is_none_or(|(_, fresh, _)| fresh > page_content_height)
+            {
+                // An oversized atomic chain starts fresh, then fills in order without regrouping its suffix.
+                released_until = whole_group.tail_index + 1;
+                if page_has_content
+                    && paginator.state(state_idx).pen_y > paginator.state(state_idx).content_top
+                {
+                    paginator.advance_for_overflow();
+                }
+            } else if let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
+                (&mb.block, &mb.measure)
                 && let Some((group_height, fresh_page_height, group_trailing)) = heights
             {
                 let leading = paginator
@@ -1356,6 +1382,11 @@ fn place<F: PartialEq>(
                             group_height + group_trailing,
                             group_trailing,
                         );
+                    } else if is_empty_paragraph(block)
+                        && is_styled_keep(block)
+                        && fresh_page_height + get_spacing_before(block) <= page_content_height
+                    {
+                        paginator.force_column_break();
                     } else {
                         loop {
                             let idx = paginator.advance_for_overflow();
@@ -1383,19 +1414,28 @@ fn place<F: PartialEq>(
                         "layoutParagraph: expected paragraph measure".into(),
                     ));
                 };
-                let lead_skip = if section_mark {
+                let lead_skip = if table_skip > 0.0 {
+                    table_skip
+                } else if section_mark {
                     0.0
                 } else {
                     stale_lead_skip(&measured[..i], block, measure, paginator, page_index_offset)
                 };
-                layout_paragraph(
-                    block,
-                    measure,
-                    paginator,
-                    section_mark,
-                    lead_skip,
-                    keep_with_next_after,
-                )?;
+                if section_mark
+                    || !block.runs.is_empty()
+                    || lead_skip != 0.0
+                    || place_text_float_mark(&measured[..i], block, measure, paginator).is_none()
+                {
+                    layout_paragraph(
+                        block,
+                        measure,
+                        paginator,
+                        section_mark,
+                        lead_skip,
+                        keep_with_next_after,
+                        measured.get(i + 1),
+                    )?;
+                }
             }
 
             LayoutBlock::Table(block) => {
@@ -1408,7 +1448,7 @@ fn place<F: PartialEq>(
                     let content_width = paginator.get_content_width();
                     hooks::layout_floating_table(block, measure, paginator, content_width)?;
                 } else {
-                    hooks::layout_table(block, measure, paginator)?;
+                    hooks::layout_table(block, measure, paginator, &measured[..i])?;
                 }
             }
 
@@ -1521,6 +1561,36 @@ fn place<F: PartialEq>(
                     next_type,
                     parity_restart,
                 )?;
+                // The outgoing paragraph can be a zero-height section mark.
+                // Its after-spacing still consumes the next paragraph's before-spacing.
+                if matches!(
+                    next_type.unwrap_or(SectionBreakType::NextPage),
+                    SectionBreakType::NextPage
+                        | SectionBreakType::OddPage
+                        | SectionBreakType::EvenPage
+                ) && i > 0
+                    && let LayoutBlock::Paragraph(last) = &measured[i - 1].block
+                    && let Some(first) = measured.get(i + 1)
+                    && let LayoutBlock::Paragraph(head) = &first.block
+                    && hooks::breaks_before_block(&first.block)?.is_none()
+                {
+                    let after = last
+                        .attrs
+                        .as_ref()
+                        .and_then(|a| a.spacing.as_ref()?.after)
+                        .unwrap_or_default();
+                    let before = head
+                        .attrs
+                        .as_ref()
+                        .and_then(|a| a.spacing.as_ref()?.before)
+                        .unwrap_or_default();
+                    let overlap = after.min(before);
+                    if overlap > 0.0 {
+                        let idx = paginator.get_current();
+                        let (deferred, spent) = paginator.spacing(idx);
+                        paginator.set_spacing(idx, (deferred, spent.max(overlap)));
+                    }
+                }
                 paginator.set_section_index(section_idx + 1);
                 if let Some(restart) = restart
                     && restart_starts_page
@@ -1530,12 +1600,7 @@ fn place<F: PartialEq>(
 
                 let next_break_index = plan.break_indices.get(section_idx + 1).copied();
                 if opened_column_region
-                    && next_section_config
-                        .columns
-                        .as_ref()
-                        .map_or(1.0, |c| c.count)
-                        > 1.0
-                    && !section_ends_with_next_column(plan, section_idx + 1)
+                    && section_balances_columns(plan, section_idx + 1, initial_config)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
                         measured,
@@ -1559,6 +1624,22 @@ fn place<F: PartialEq>(
 
         placed_blocks += 1;
         let fragments_after = paginator.page_fragment_counts();
+        if fragments_after.len() > fragments_before.len()
+            && fragments_after.len() > 1
+            && matches!(mb.block, LayoutBlock::Paragraph(_))
+            && let Some(end) = plan.break_indices.get(section_idx).copied()
+            && section_balances_columns(plan, section_idx, initial_config)
+            && !paginator.balances_region()
+            && !paginator.has_float_bands()
+        {
+            crate::column_balancing::balance_continued_section(
+                measured,
+                paginator,
+                i + 1,
+                end,
+                &plan.section_marks,
+            );
+        }
         let first_changed_page = fragments_after
             .iter()
             .enumerate()
@@ -2047,6 +2128,54 @@ fn paragraph_fragment_height(before: f64, lines_height: f64) -> f64 {
     before + lines_height
 }
 
+/// A fixed shape can consume the entire foot of one column. Its anchor
+/// moves with the following paragraph, but the shape remains on the page.
+fn following_column_obstacle(
+    next: Option<&MeasuredBlock>,
+    paginator: &mut Paginator,
+) -> Option<f64> {
+    let MeasuredBlock {
+        block: LayoutBlock::Shape(shape),
+        measure: BlockExtent::Shape(size),
+    } = next?
+    else {
+        return None;
+    };
+    let position = shape.position.as_ref()?;
+    if !matches!(
+        position.horizontal.as_ref()?.relative_to.as_deref(),
+        Some("margin" | "page")
+    ) || !matches!(
+        position.vertical.as_ref()?.relative_to.as_deref(),
+        Some("margin" | "page")
+    ) || !matches!(
+        shape.wrap_type.as_deref(),
+        Some("square" | "tight" | "through")
+    ) {
+        return None;
+    }
+    let i = paginator.get_current();
+    let col = paginator.state(i).column_index;
+    if col + 1 >= crate::column_balancing::ColumnBalancePaginator::columns(paginator).column_count()
+    {
+        return None;
+    }
+    let (x, y) = resolve_object_position(Some(position), size.width, size.height, paginator);
+    let dist = shape.wrap_distances.as_ref();
+    let top = y - dist.map_or(0.0, |d| d.top);
+    let bottom = y + size.height + dist.map_or(0.0, |d| d.bottom);
+    let left = x - dist.map_or(0.0, |d| d.left);
+    let right = x + size.width + dist.map_or(0.0, |d| d.right);
+    let column_x = paginator.get_column_x(col);
+    let room = crate::floating_objects::MIN_WRAP_SEGMENT_WIDTH;
+    (top < paginator.state(i).content_limit
+        && bottom >= paginator.state(i).content_limit
+        && left - column_x < room
+        && column_x + paginator.get_column_width(col) - right < room
+        && right <= paginator.get_column_x(col + 1))
+    .then_some(top)
+}
+
 /// Places a paragraph's measured lines, splitting into carried fragments
 /// whenever the page or column runs out of room.
 ///
@@ -2073,6 +2202,7 @@ fn layout_paragraph(
     section_mark: bool,
     dropped_lead_skip: f64,
     keep_with_next_after: Option<(f64, f64)>,
+    following: Option<&MeasuredBlock>,
 ) -> Result<(), LayoutError> {
     // an unknown run kind can't be re-emitted faithfully in resolved lines
     if block.runs.iter().any(|r| matches!(r, Run::Unsupported)) {
@@ -2091,6 +2221,8 @@ fn layout_paragraph(
         let pen_y = paginator.state(state_idx).pen_y;
 
         let fragment = ParagraphFragment {
+            line_number_section: None,
+            line_numbers: None,
             horizontal_frame: None,
             block_id: block.id.clone(),
             x: paginator.get_column_x(column_index),
@@ -2191,7 +2323,8 @@ fn layout_paragraph(
         // greedy fit; a fragment always takes at least one line
         let mut lines_height = 0.0f64;
         let mut fitting_lines = 0usize;
-        let mut blocked_by_split_table = false;
+        let mut blocked_by_float = false;
+        let obstacle = following_column_obstacle(following, paginator);
 
         for (line_index, line) in lines.iter().enumerate().skip(current_line_index) {
             let line_top = paginator.state(state_idx).pen_y
@@ -2203,6 +2336,10 @@ fn layout_paragraph(
                 } else {
                     0.0
                 };
+            if obstacle.is_some_and(|top| line_top + line.line_height > top) {
+                blocked_by_float = true;
+                break;
+            }
             let attrs = block.attrs.as_ref();
             let is_rtl = attrs.and_then(|attrs| attrs.bidi).unwrap_or(false)
                 || runs_base_is_rtl(block.runs.iter().filter_map(|run| match run {
@@ -2270,7 +2407,7 @@ fn layout_paragraph(
                 && line.right_offset.unwrap_or(0.0) == 0.0
                 && overlaps
             {
-                blocked_by_split_table = true;
+                blocked_by_float = true;
                 break;
             }
             // floatSkipBefore counts toward fragment height so following
@@ -2299,16 +2436,14 @@ fn layout_paragraph(
             }
         }
 
-        if blocked_by_split_table
-            && (fitting_lines == 0 || paragraph_is_unbreakable(block, measure))
-        {
+        if blocked_by_float && (fitting_lines == 0 || paragraph_is_unbreakable(block, measure)) {
             paginator.advance_for_overflow();
             continue;
         }
         let remaining_after = lines.len() - (current_line_index + fitting_lines);
         let mut pushed_widow = false;
         let mut pushed_keep = false;
-        if widow_control && remaining_after > 0 && !blocked_by_split_table {
+        if widow_control && remaining_after > 0 && !blocked_by_float {
             if current_line_index == 0 && fitting_lines == 1 {
                 let trailing = trailing_leading(block, &lines[1]);
                 let capacity = paginator.get_column_capacity_with_trailing(trailing);
@@ -2417,6 +2552,10 @@ fn layout_paragraph(
         );
 
         let fragment = Fragment::Paragraph(ParagraphFragment {
+            line_number_section: (!section_mark
+                && block.attrs.as_ref().and_then(|a| a.suppress_line_numbers) != Some(true))
+            .then(|| paginator.region_section_index()),
+            line_numbers: None,
             horizontal_frame: None,
             block_id: block.id.clone(),
             x: paginator.get_column_x(column_index),
@@ -2464,7 +2603,7 @@ fn layout_paragraph(
                 paragraph_min_trailing_slice(block, measure) + after + trailing,
                 trailing,
             );
-        } else if pushed_widow || pushed_keep || blocked_by_split_table {
+        } else if pushed_widow || pushed_keep || blocked_by_float {
             paginator.advance_for_overflow();
         } else if current_line_index < lines.len() {
             paginator.ensure_fits_with_trailing(
@@ -2476,6 +2615,164 @@ fn layout_paragraph(
     }
 
     Ok(())
+}
+
+/// In modern layout the editable anchor mark of a column-wide text float
+/// can sit in its top gap. Spacing after that mark is absorbed by the
+/// table, so the following paragraph starts just below the wrap band.
+fn place_text_float_mark(
+    prior: &[MeasuredBlock],
+    block: &ParagraphBlock,
+    measure: &ParagraphExtent,
+    paginator: &mut Paginator,
+) -> Option<()> {
+    let [line] = measure.lines.as_slice() else {
+        return None;
+    };
+    let idx = paginator.get_current();
+    let state = paginator.state(idx);
+    let fragments = &paginator.pages[state.page_index].fragments;
+    let (source, placed, above) = match (prior, fragments.as_slice()) {
+        ([.., source], [.., Fragment::Table(t)]) => (source, t, true),
+        ([.., source, _], [.., Fragment::Table(t), Fragment::Paragraph(p)])
+            if p.y + p.height <= t.y =>
+        {
+            (source, t, false)
+        }
+        _ => return None,
+    };
+    let LayoutBlock::Table(table) = &source.block else {
+        return None;
+    };
+    let f = table.floating.as_ref()?;
+    let offset = f.tblp_y.filter(|n| *n > 0.0)?;
+    let origin = placed.y - offset;
+    let bottom = placed.y + placed.height + f.bottom_from_text.unwrap_or(0.0);
+    if table.layout_era() != crate::types::WordLayoutEra::Word2013
+        || f.vert_anchor.as_deref().unwrap_or("text") != "text"
+        || placed.block_id != table.id
+        || placed.is_floating != Some(true)
+        || placed.carried_from_prev.is_some()
+        || placed.carried_to_next.is_some()
+        || (state.pen_y - bottom).abs() > 1e-6
+        || origin < state.content_top - 1e-6
+        || line.float_skip_before.unwrap_or(0.0) != 0.0
+        || line.line_height <= 0.0
+        || block.attrs.as_ref().is_some_and(|a| {
+            a.has_source_content == Some(true)
+                || a.keep_next == Some(true)
+                || a.borders.is_some()
+                || a.shading.is_some()
+                || a.list_marker.is_some()
+                || !a.horizontal_rules.is_empty()
+                || a.leading_inline_box.is_some()
+        })
+    {
+        return None;
+    }
+    let before = get_spacing_before(block);
+    let lead = paginator
+        .leading_spacing(before)
+        .max(state.deferred_spacing);
+    let top = state.content_top;
+    let available = state.content_limit - state.pen_y - lead;
+    if !can_drop_lead_skip(paginator) {
+        return None;
+    }
+    let trailing = if above {
+        if lead + line.line_height > offset - f.top_from_text.unwrap_or(0.0) {
+            return None;
+        }
+        paginator.set_pen_y(idx, origin.max(top));
+        0.0
+    } else {
+        // Only auto leading may overhang the page edge. The font box
+        // must fit and the mark keeps its full measured caret height.
+        let spacing = block.attrs.as_ref()?.spacing.as_ref()?;
+        let font_height = line.ascent + line.descent;
+        if spacing.line_rule.as_deref() != Some("auto")
+            || spacing.line_unit.as_deref() != Some("multiplier")
+            || !(font_height > 0.0 && font_height <= available && available < line.line_height)
+        {
+            return None;
+        }
+        line.line_height - font_height
+    };
+    let mark = Fragment::Paragraph(ParagraphFragment {
+        line_number_section: (block.attrs.as_ref().and_then(|a| a.suppress_line_numbers)
+            != Some(true))
+        .then(|| paginator.region_section_index()),
+        line_numbers: None,
+        horizontal_frame: None,
+        block_id: block.id.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: paginator.get_content_width(),
+        height: line.line_height,
+        from_line: 0,
+        to_line: 1,
+        pm_start: block.pm_start,
+        pm_end: block.pm_end,
+        carried_from_prev: Some(false),
+        carried_to_next: Some(false),
+        resolved_lines: Some(build_resolved_lines(block, measure, 0, 1)),
+    });
+    let after = if above { 0.0 } else { get_spacing_after(block) };
+    paginator.add_fragment_with_trailing(mark, line.line_height, before, after, trailing);
+    if above {
+        paginator.set_pen_y(idx, bottom);
+    }
+    Some(())
+}
+
+/// A text-anchored table that closes the column has already moved the pen
+/// past its full band. First-line measurement may have reserved the same
+/// band. Count it only once when both placement and measurement agree.
+fn prior_table_clearance(
+    prior: &[MeasuredBlock],
+    next: &MeasuredBlock,
+    paginator: &mut Paginator,
+) -> Option<f64> {
+    let BlockExtent::Paragraph(paragraph) = &next.measure else {
+        return None;
+    };
+    let skip = paragraph
+        .lines
+        .first()?
+        .float_skip_before
+        .filter(|n| *n > 0.0)?;
+    if let LayoutBlock::Paragraph(block) = &next.block
+        && block
+            .attrs
+            .as_ref()
+            .is_some_and(|attrs| attrs.borders.is_some() || attrs.shading.is_some())
+    {
+        // Painting offsets the fragment for a discarded skip. A decorated
+        // paragraph must retain the origin used for its fill and border.
+        return None;
+    }
+    let LayoutBlock::Table(table) = &prior.last()?.block else {
+        return None;
+    };
+    let floating = table.floating.as_ref()?;
+    if floating.vert_anchor.as_deref().unwrap_or("text") != "text" {
+        return None;
+    }
+    let idx = paginator.get_current();
+    let state = paginator.state(idx);
+    let Fragment::Table(placed) = paginator.pages[state.page_index].fragments.last()? else {
+        return None;
+    };
+    let bottom = placed.y + placed.height + floating.bottom_from_text.unwrap_or(0.0);
+    let band =
+        placed.height + floating.bottom_from_text.unwrap_or(0.0) + floating.tblp_y.unwrap_or(0.0);
+    (placed.block_id == table.id
+        && placed.is_floating == Some(true)
+        && placed.carried_to_next.is_none()
+        && placed.carried_from_prev.is_none()
+        && (bottom - state.pen_y).abs() < 1e-6
+        && (band - skip).abs() < 1e-3)
+        .then_some(skip)
 }
 
 fn can_drop_lead_skip(paginator: &mut Paginator) -> bool {
@@ -2654,7 +2951,13 @@ fn layout_reserved(block: &ReservedBlock, measure: &ImageExtent, paginator: &mut
 /// Places anchored shapes at page coordinates.
 fn layout_shape(block: &ShapeBlock, measure: &ShapeExtent, paginator: &mut Paginator) {
     if block.position.is_some() {
-        if block.scene.is_some()
+        // WordprocessingShape text boxes can carry text directly without a
+        // drawing scene. A wrapped box still needs room on its anchor page.
+        if (block.scene.is_some()
+            || matches!(
+                block.wrap_type.as_deref(),
+                Some("square" | "tight" | "through" | "topAndBottom")
+            ))
             && shape_has_text(block)
             && let Some(position) = &block.position
             && !position.use_simple_pos.unwrap_or(false)
@@ -3444,6 +3747,35 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn an_empty_heading_chain_retains_inherited_spacing_when_moved() {
+        let heading = |id| {
+            let mut value = paragraph(
+                id,
+                1,
+                20.0,
+                json!({
+                    "styleId":"Heading1","keepNext":true,"keepLines":true,
+                    "spacing":{"before":12,"after":4}
+                }),
+            );
+            value["block"]["runs"] = json!([]);
+            value["measure"]["lines"][0]["tailChar"] = json!(0);
+            value
+        };
+        let result = layout(vec![
+            paragraph(0, 1, 40.0, json!({})),
+            heading(1),
+            heading(2),
+            paragraph(3, 1, 10.0, json!({})),
+        ]);
+        assert_eq!(result.pages.len(), 2);
+        let Fragment::Paragraph(anchor) = &result.pages[1].fragments[2] else {
+            panic!("expected follower");
+        };
+        assert_eq!(anchor.y, 10.0 + 2.0 * (12.0 + 20.0) + 4.0);
+    }
+
+    #[test]
     fn long_keep_runs_visit_members_linearly_with_page_bounded_witnesses() {
         for split_every_tenth in [false, true] {
             let mut counts = Vec::new();
@@ -3456,14 +3788,18 @@ mod pagination_rule_tests {
                 let expected_work = if split_every_tenth {
                     13 * count - 9
                 } else {
-                    14 * count - 11
+                    2 * count + 11
                 };
                 assert_eq!(work, expected_work);
                 counts.push(work);
                 reference_counts.push(reference_work);
             }
             assert!(counts[1] * 10 <= counts[0] * 22, "{counts:?}");
-            assert!(reference_counts[1] * 10 >= reference_counts[0] * 37);
+            if split_every_tenth {
+                assert!(reference_counts[1] * 10 >= reference_counts[0] * 37);
+            } else {
+                assert_eq!(reference_counts, [600, 1200]);
+            }
         }
     }
 
@@ -4264,6 +4600,49 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn section_break_spends_only_the_gap_shared_by_adjacent_paragraphs() {
+        let top = |after: f64, blank: bool, attrs: serde_json::Value| {
+            let mut tail = paragraph(
+                1,
+                usize::from(!blank),
+                10.0,
+                json!({"spacing":{"after":after}}),
+            );
+            if blank {
+                tail["block"]["runs"] = json!([]);
+            }
+            let result = layout(vec![
+                paragraph(0, 1, 10.0, json!({})),
+                tail,
+                json!({"block":{"kind":"sectionBreak","id":"sec","type":"nextPage"},
+                       "measure":{"kind":"sectionBreak"}}),
+                paragraph(2, 1, 10.0, attrs),
+                paragraph(3, 1, 10.0, json!({"spacing":{"before":8}})),
+            ]);
+            assert_eq!(result.pages.len(), 2);
+            let [Fragment::Paragraph(first), Fragment::Paragraph(second)] =
+                result.pages[1].fragments.as_slice()
+            else {
+                panic!()
+            };
+            assert_eq!(second.y, first.y + 18.0);
+            first.y
+        };
+        for blank in [false, true] {
+            let attrs = json!({"spacing":{"before":18}});
+            assert_eq!(top(0.0, blank, attrs.clone()), 28.0);
+            assert_eq!(top(6.0, blank, attrs.clone()), 22.0);
+            assert_eq!(top(24.0, blank, attrs), 10.0);
+            for key in ["pageBreakBefore", "pageBreakBeforeRun"] {
+                assert_eq!(
+                    top(24.0, blank, json!({"spacing":{"before":18},(key):true})),
+                    28.0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_automatic_page_break_discards_leading_spacing() {
         for attrs in [
             json!({"spacing":{"before":20}}),
@@ -4565,6 +4944,34 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn a_text_anchored_table_reserves_its_band_once() {
+        for (width, skip, expected) in [(180, 45.0, 55.0), (50, 45.0, 55.0), (180, 20.0, 75.0)] {
+            let mut table = positioned_floating_table();
+            table["block"]["floating"] = json!({
+                "horzAnchor": "text", "tblpX": 0,
+                "vertAnchor": "text", "tblpY": 3, "bottomFromText": 2
+            });
+            table["block"]["columnWidths"] = json!([width]);
+            table["measure"]["columnWidths"] = json!([width]);
+            table["measure"]["totalWidth"] = json!(width);
+            let result = layout(vec![
+                table,
+                below_float(1, 10.0, skip),
+                paragraph(2, 1, 10.0, json!({})),
+            ]);
+            let [
+                Fragment::Table(_),
+                Fragment::Paragraph(first),
+                Fragment::Paragraph(second),
+            ] = &result.pages[0].fragments[..]
+            else {
+                panic!("the text and its floating table share a page");
+            };
+            assert_eq!((first.y + skip, second.y), (expected, expected + 10.0));
+        }
+    }
+
+    #[test]
     fn a_floating_table_on_the_destination_page_guards_its_lead_skip() {
         let floating = json!({
             "block": {
@@ -4590,6 +4997,23 @@ mod pagination_rule_tests {
             panic!("the floating table and its paragraph share the destination page")
         };
         assert_eq!((table.y, moved.y, moved.height), (10.0, 10.0, 50.0));
+    }
+
+    #[test]
+    fn wrapped_text_box_without_a_scene_moves_with_its_anchor() {
+        for (wrap, pages) in [("square", 2), ("none", 1)] {
+            let mut shape = caption(wrap, 0.0, 20.0);
+            shape["block"]["innerText"] = json!([paragraph(0, 1, 10.0, json!({}))["block"]]);
+            let result = layout(vec![
+                paragraph(1, 1, 90.0, json!({})),
+                shape,
+                paragraph(2, 1, 8.0, json!({})),
+            ]);
+            assert_eq!(result.pages.len(), pages);
+            let fragments = &result.pages[pages - 1].fragments;
+            assert!(matches!(fragments[fragments.len() - 2], Fragment::Shape(_)));
+            assert!(matches!(fragments.last(), Some(Fragment::Paragraph(_))));
+        }
     }
 
     #[test]
@@ -4978,6 +5402,40 @@ mod pagination_rule_tests {
                 assert!(incremental.placed_blocks < full.placed_blocks);
                 assert_eq!(shape_pages(&incremental.layout, "a"), [1]);
             }
+        }
+    }
+
+    #[test]
+    fn a_fixed_shape_at_the_foot_of_one_column_leaves_the_next_column_free() {
+        for (anchor, width, split) in [
+            ("margin", 85, true),
+            ("margin", 35, false),
+            ("paragraph", 85, false),
+        ] {
+            let shape = json!({
+                "block": {
+                    "kind":"shape", "id":"a", "shapeType":"rect", "wrapType":"square",
+                    "width":width, "height":40, "geometryPath":[], "children":[],
+                    "position":{
+                        "horizontal":{"relativeTo":"margin","posOffset":0},
+                        "vertical":{"relativeTo":anchor,"posOffset":60}
+                    }
+                },
+                "measure":{"kind":"shape","width":width,"height":40}
+            });
+            let mut value = input(vec![
+                paragraph(0, 5, 20.0, json!({})),
+                shape,
+                paragraph(1, 1, 10.0, json!({})),
+            ]);
+            value.options.columns = serde_json::from_value(json!({"count":2,"gap":0})).unwrap();
+            let layout = layout_document(&mut value).unwrap();
+            let expected = if split {
+                vec![(0, 0, 3), (0, 3, 5)]
+            } else {
+                vec![(0, 0, 5)]
+            };
+            assert_eq!(paragraph_slices(&layout, 0.0), expected);
         }
     }
 
@@ -6212,6 +6670,7 @@ mod pagination_rule_tests {
                 false,
                 0.0,
                 (index == 1).then_some((20.0, 0.0)),
+                None,
             )
             .unwrap();
         }
@@ -6251,7 +6710,7 @@ mod pagination_rule_tests {
         else {
             panic!("expected paragraph");
         };
-        layout_paragraph(block, measure, &mut paginator, false, 0.0, None).unwrap();
+        layout_paragraph(block, measure, &mut paginator, false, 0.0, None, None).unwrap();
         let resumed = place::<u64>(
             &value.measured,
             &plan,
@@ -6568,6 +7027,56 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn inline_tables_fit_beside_a_float_or_clear_its_bottom() {
+        let table = |id, width| {
+            json!({
+                "block": {"kind": "table", "id": id, "columnWidths": [width], "compatibilityMode":15,
+                    "rows":[{"id": 1, "cells":[]}]},
+                "measure": {"kind":"table", "totalWidth":width, "totalHeight":20,
+                    "columnWidths": [width], "rows":[{"height":20,"cells":[]}]}
+            })
+        };
+        for (x, width, expected) in [
+            (0, 90, (90.0, 10.0)),
+            (110, 90, (10.0, 10.0)),
+            (0, 110, (10.0, 30.0)),
+        ] {
+            let mut float = table(1, 70);
+            float["block"]["floating"] = json!({
+                "vertAnchor":"text", "horzAnchor":"text", "tblpX":x, "tblpY":0,
+                "leftFromText":10, "rightFromText":10
+            });
+            let result = layout(vec![float, table(2, width)]);
+            let Fragment::Table(inline) = &result.pages[0].fragments[1] else {
+                panic!("expected inline table");
+            };
+            assert_eq!((inline.x, inline.y), expected);
+            assert_ne!(inline.is_floating, Some(true));
+        }
+    }
+
+    #[test]
+    fn a_text_anchored_table_spends_paragraph_spacing_once() {
+        let float = json!({
+            "block": {"kind":"table", "id":9, "columnWidths":[180],
+                "rows":[{"id":1,"cells":[]}], "floating":{"vertAnchor":"text","tblpY":0}},
+            "measure": {"kind":"table", "columnWidths":[180], "totalWidth":180,
+                "totalHeight":20,"rows":[{"height":20,"cells":[]}]}
+        });
+        let result = layout(vec![
+            paragraph(1, 1, 10.0, json!({"spacing":{"after":8}})),
+            float,
+            paragraph(2, 1, 10.0, json!({})),
+        ]);
+        let [_, Fragment::Table(float), Fragment::Paragraph(follower)] =
+            result.pages[0].fragments.as_slice()
+        else {
+            panic!("expected paragraph, float, paragraph");
+        };
+        assert_eq!((float.y, follower.y), (28.0, 48.0));
+    }
+
+    #[test]
     fn a_float_taller_than_the_page_keeps_its_offset_and_splits_like_word() {
         let table = |vert_anchor: &str| {
             json!({
@@ -6764,6 +7273,35 @@ mod pagination_rule_tests {
             },
             "measure": { "kind": "image", "width": 50, "height": 20 }
         })
+    }
+
+    #[test]
+    fn split_rows_restore_cell_insets_on_each_sheet() {
+        let mut table = oversized_cant_split_table();
+        table["block"]["rows"][0]["cells"][0]["padding"] =
+            json!({"top":6,"bottom":8,"left":0,"right":0});
+        table["measure"]["totalHeight"] = json!(214);
+        table["measure"]["rows"][0]["height"] = json!(214);
+        table["measure"]["rows"][0]["cells"][0]["height"] = json!(214);
+        let result = layout(vec![table]);
+        let rows: Vec<_> = result
+            .pages
+            .iter()
+            .map(|page| {
+                let [Fragment::Table(row)] = page.fragments.as_slice() else {
+                    panic!("a single table slice per sheet")
+                };
+                (row.height, row.clip_top, row.clip_bottom)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (94.0, None, Some(86.0)),
+                (94.0, Some(86.0), Some(166.0)),
+                (54.0, Some(166.0), None),
+            ]
+        );
     }
 
     #[test]
@@ -6964,6 +7502,43 @@ mod pagination_rule_tests {
     }
 
     #[test]
+    fn oversized_nested_rows_use_space_below_a_leading_paragraph() {
+        let lead = paragraph(1, 1, 20.0, json!({}));
+        for lines in [5, 9] {
+            let mut inner = oversized_cant_split_table();
+            let height = lines * 20;
+            inner["measure"]["totalHeight"] = json!(height);
+            inner["measure"]["rows"][0]["height"] = json!(height);
+            let cell = &mut inner["measure"]["rows"][0]["cells"][0];
+            cell["height"] = json!(height);
+            cell["blocks"] = json!([paragraph(10, lines, 20.0, json!({}))["measure"]]);
+            let outer = json!({
+                "block": {
+                    "kind":"table", "id":3, "columnWidths":[100],
+                    "rows":[{"id":21,"cells":[{"id":31,"blocks":[lead["block"], inner["block"]]}]}],
+                },
+                "measure":{
+                    "kind":"table","columnWidths":[100],"totalWidth":100,"totalHeight":height+20,
+                    "rows":[{"height":height+20,"cells":[{"width":100,"height":height+20,
+                        "blocks":[lead["measure"],inner["measure"]]}]}],
+                }
+            });
+            let result = layout(vec![outer]);
+            assert_eq!(result.pages.len(), 2);
+            let Fragment::Table(first) = &result.pages[0].fragments[0] else {
+                panic!()
+            };
+            let Fragment::Table(second) = &result.pages[1].fragments[0] else {
+                panic!()
+            };
+            // An inner row that fits on a fresh page still moves intact.
+            let cut = if lines == 5 { 20.0 } else { 100.0 };
+            assert_eq!(first.clip_bottom, Some(cut));
+            assert_eq!(second.clip_top, Some(cut));
+        }
+    }
+
+    #[test]
     fn unavoidable_oversized_cant_split_row_terminates_as_visible_safe_slices() {
         let result = layout(vec![oversized_cant_split_table()]);
         assert_eq!(result.pages.len(), 2);
@@ -6979,6 +7554,70 @@ mod pagination_rule_tests {
         assert_eq!(fragments.len(), 2);
         assert_eq!(fragments[0].clip_bottom, Some(100.0));
         assert_eq!(fragments[1].clip_top, Some(100.0));
+    }
+
+    #[test]
+    fn a_centered_line_in_a_minimum_height_row_fits_its_first_slice() {
+        let lead = paragraph(1, 1, 70.0, json!({}));
+        let a = paragraph(2, 1, 20.0, json!({}));
+        let b = paragraph(3, 1, 20.0, json!({}));
+        let c = paragraph(4, 1, 20.0, json!({}));
+        let table = json!({
+            "block":{"kind":"table","id":"t","columnWidths":[80,80],"rows":[
+              {"id":"tr0","height":70,"heightRule":"exact","cells":[
+                {"id":1,"colSpan":2,"blocks":[lead["block"]]}]},
+              {"id":"tr1","height":24,"cells":[
+                {"id":2,"verticalAlign":"center","blocks":[a["block"],b["block"]]},
+                {"id":3,"verticalAlign":"center","blocks":[c["block"]]}]}
+            ]},
+            "measure":{"kind":"table","columnWidths":[80,80],"totalWidth":160,"totalHeight":110,
+            "rows":[
+              {"height":70,"cells":[{"height":70,"width":160,"blocks":[lead["measure"]]}]},
+              {"height":40,"cells":[
+                {"height":40,"width":80,"blocks":[a["measure"],b["measure"]]},
+                {"height":20,"width":80,"blocks":[c["measure"]]}]}
+            ]}
+        });
+        // A continued row also keeps its minimum in modern Word layout,
+        // including rows with ordinary top-aligned cells.
+        let mut modern = table.clone();
+        modern["block"]["compatibilityMode"] = json!(15);
+        for c in modern["block"]["rows"][1]["cells"].as_array_mut().unwrap() {
+            c["verticalAlign"] = json!("top");
+        }
+        let continued = layout(vec![modern.clone()]);
+        let Fragment::Table(last) = &continued.pages[1].fragments[0] else {
+            panic!()
+        };
+        assert_eq!(last.height, 24.0);
+        modern["block"]["rows"][1]["height"] = json!(36);
+        let deferred = layout(vec![modern]);
+        let Fragment::Table(start) = &deferred.pages[0].fragments[0] else {
+            panic!()
+        };
+        assert_eq!(start.height, 70.0);
+
+        let mut too_tall = table.clone();
+        too_tall["block"]["rows"][1]["height"] = json!(36);
+        let moved = layout(vec![too_tall]);
+        assert_eq!(moved.pages.len(), 2);
+        let Fragment::Table(lead) = &moved.pages[0].fragments[0] else {
+            panic!()
+        };
+        assert_eq!((lead.height, lead.clip_bottom), (70.0, None));
+
+        let result = layout(vec![table]);
+        assert_eq!(result.pages.len(), 2);
+        let Fragment::Table(first) = &result.pages[0].fragments[0] else {
+            panic!()
+        };
+        let Fragment::Table(rest) = &result.pages[1].fragments[0] else {
+            panic!()
+        };
+        // Preserve the 24px physical minimum without losing 4px of the
+        // next line by moving its logical cut.
+        assert_eq!((first.height, first.clip_bottom), (94.0, Some(20.0)));
+        assert_eq!(rest.clip_top, Some(20.0));
     }
 
     #[test]
@@ -7045,6 +7684,91 @@ mod pagination_rule_tests {
         ]);
         value.options.body_break_type = body;
         layout_document(&mut value).unwrap()
+    }
+
+    #[test]
+    fn terminal_columns_fill_in_order_without_a_closing_continuous_break() {
+        let mut value = input(vec![paragraph(1, 6, 10.0, json!({}))]);
+        value.options.columns = Some(serde_json::from_value(json!({"count":2,"gap":10})).unwrap());
+        let result = layout_document(&mut value).unwrap();
+        assert_eq!(paragraph_slices(&result, 1.0), vec![(0, 0, 6)]);
+    }
+
+    #[test]
+    fn columns_balance_at_a_shared_continuous_boundary_but_fill_before_new_sheets() {
+        let case = |kind, resize| {
+            let mut first = section_break("first", None);
+            first["block"]["columns"] = json!({"count":2,"gap":10});
+            let mut value = input(vec![
+                paragraph(1, 6, 10.0, json!({})),
+                first,
+                paragraph(2, 1, 10.0, json!({})),
+            ]);
+            value.options.body_break_type = kind;
+            if resize {
+                value.options.final_page_size = Some(crate::types::Size { w: 600.0, h: 350.0 });
+            }
+            paragraph_slices(&layout_document(&mut value).unwrap(), 1.0)
+        };
+        for kind in [
+            None,
+            Some(SectionBreakType::NextPage),
+            Some(SectionBreakType::OddPage),
+            Some(SectionBreakType::EvenPage),
+        ] {
+            assert_eq!(case(kind, false), vec![(0, 0, 6)]);
+        }
+        assert_eq!(
+            case(Some(SectionBreakType::Continuous), true),
+            vec![(0, 0, 6)]
+        );
+        assert_eq!(
+            case(Some(SectionBreakType::Continuous), false),
+            vec![(0, 0, 3), (0, 3, 6)]
+        );
+    }
+
+    #[test]
+    fn a_continuation_balances_only_the_last_page_before_a_shared_section_break() {
+        let blocks = |lines, unequal| {
+            let mut first = section_break("first", None);
+            first["block"]["columns"] = if unequal {
+                json!({"count": 2, "gap": 10, "equalWidth": false,
+                    "columns":[{"width":80, "space":10}, {"width":90}]})
+            } else {
+                json!({"count":2, "gap":10})
+            };
+            vec![
+                paragraph(1, 22, 10.0, json!({})),
+                paragraph(2, lines, 10.0, json!({})),
+                first,
+                paragraph(3, 1, 10.0, json!({})),
+            ]
+        };
+        for (kind, unequal, expected) in [
+            (
+                SectionBreakType::Continuous,
+                true,
+                vec![(1, 0, 2), (1, 2, 6)],
+            ),
+            (SectionBreakType::Continuous, false, vec![(1, 0, 6)]),
+            (SectionBreakType::NextPage, true, vec![(1, 0, 6)]),
+        ] {
+            let mut value = input(blocks(6, unequal));
+            value.options.body_break_type = Some(kind);
+            let layout = layout_document(&mut value).unwrap();
+            assert_eq!(
+                paragraph_slices(&layout, 1.0),
+                vec![(0, 0, 10), (0, 10, 20), (1, 20, 22)]
+            );
+            assert_eq!(paragraph_slices(&layout, 2.0), expected);
+        }
+        incremental_matches_full_with(
+            "continued unequal columns",
+            blocks(6, true),
+            blocks(8, true),
+            continuous_body,
+        );
     }
 
     #[test]

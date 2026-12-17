@@ -6,7 +6,10 @@ use std::process::ExitCode;
 use betteroffice_docx::{Document, PdfOptions, PdfWarningKind};
 use serde_json::json;
 
-fn open(bytes: &[u8]) -> betteroffice_docx::Result<Document> {
+fn open(bytes: &[u8], default_fonts: bool) -> betteroffice_docx::Result<Document> {
+    if default_fonts {
+        return Document::open(bytes);
+    }
     #[cfg(feature = "fonts")]
     {
         Document::open_with_options(
@@ -75,13 +78,15 @@ fn collect(
 }
 
 fn main() -> ExitCode {
-    let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut args = env::args_os().skip(1).peekable();
+    let default_fonts = args.next_if(|arg| arg == "--default-fonts").is_some();
+    let args: Vec<PathBuf> = args.map(PathBuf::from).collect();
     let Some((output, inputs)) = args.split_first() else {
-        eprintln!("usage: pdf_agreement OUTPUT_DIRECTORY INPUT_DIRECTORY...");
+        eprintln!("usage: pdf_agreement [--default-fonts] OUTPUT_DIRECTORY INPUT_DIRECTORY...");
         return ExitCode::from(2);
     };
     if inputs.is_empty() {
-        eprintln!("usage: pdf_agreement OUTPUT_DIRECTORY INPUT_DIRECTORY...");
+        eprintln!("usage: pdf_agreement [--default-fonts] OUTPUT_DIRECTORY INPUT_DIRECTORY...");
         return ExitCode::from(2);
     }
     if let Err(error) = fs::create_dir_all(output) {
@@ -105,7 +110,7 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        let document = match open(&bytes) {
+        let document = match open(&bytes, default_fonts) {
             Ok(document) => document,
             Err(error) => {
                 eprintln!("{name}: open failed: {error}");

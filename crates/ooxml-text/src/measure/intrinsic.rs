@@ -2,7 +2,6 @@ use crate::font_store::FontStore;
 use crate::line_break::word_break_opportunities_for_runs;
 
 use super::input;
-use super::line_filler::span_width;
 use super::prepare::{PreparedRun, PreparedText, prepare_runs};
 use super::{MAX_RUNS, MeasureError, MeasureRequest, list_marker, tabs};
 
@@ -53,22 +52,61 @@ impl Widths {
     }
 }
 
-fn text_widths(texts: &[(&str, &PreparedText)], widths: &mut Widths) {
-    let runs = texts.iter().map(|(text, _)| *text);
+fn text_widths(texts: &[(&str, &PreparedText, Option<&str>)], widths: &mut Widths) {
+    let runs = texts.iter().map(|(text, _, _)| *text);
     let text: String = runs.clone().collect();
     let mut previous = 0;
     let mut offset = 0;
-    let boundaries: Vec<usize> = word_break_opportunities_for_runs(&text, runs)
+    let mut breaks = vec![false; text.len() + 1];
+    for boundary in word_break_opportunities_for_runs(&text, runs) {
+        breaks[boundary.byte_index] = true;
+    }
+    let mut start = 0;
+    for (run, _, lang) in texts {
+        for (idx, ch) in run.char_indices() {
+            let at = start + idx;
+            match ch {
+                '–' | '—' => {
+                    breaks[at] = false;
+                    breaks[at + ch.len_utf8()] = true;
+                }
+                '·' | ':'
+                    if lang.is_none_or(|s| {
+                        s.starts_with("zh") || s.starts_with("ja") || s.starts_with("ko")
+                    }) =>
+                {
+                    let glue_after = ch == '·' && !matches!(*lang, Some("zh-TW" | "zh-HK"));
+                    let left = text[..at].trim_end_matches(' ').len();
+                    let end = at + ch.len_utf8();
+                    let right = if glue_after {
+                        text.len() - text[end..].trim_start_matches(' ').len()
+                    } else {
+                        at
+                    };
+                    breaks[left..=right].fill(false);
+                }
+                'ー' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ァ'
+                | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' => {
+                    breaks[at] = true
+                }
+                _ => {}
+            }
+        }
+        start += run.len();
+    }
+    let boundaries: Vec<usize> = breaks
         .into_iter()
-        .map(|boundary| {
-            offset += text[previous..boundary.byte_index].encode_utf16().count();
-            previous = boundary.byte_index;
+        .enumerate()
+        .filter_map(|(at, allowed)| allowed.then_some(at))
+        .map(|at| {
+            offset += text[previous..at].encode_utf16().count();
+            previous = at;
             offset
         })
         .collect();
     let mut boundary = 0;
     let mut run_start = 0;
-    for (_, text) in texts {
+    for (_, text, _) in texts {
         for cluster in &text.chars {
             while boundaries
                 .get(boundary)
@@ -82,23 +120,12 @@ fn text_widths(texts: &[(&str, &PreparedText)], widths: &mut Widths) {
                 advance,
                 !cluster.is_fit_space && (advance > 0.0 || text.letter_spacing < 0.0),
             );
+            // A gap between scripts disappears when they occupy separate lines.
+            widths.visible_word -= cluster.auto_space_after;
         }
         run_start += text.utf16_len as usize;
     }
     widths.end_word();
-}
-
-fn following_width(runs: &[PreparedRun]) -> f32 {
-    runs.iter()
-        .take_while(|run| !matches!(run, PreparedRun::Tab(_) | PreparedRun::LineBreak))
-        .map(|run| match run {
-            PreparedRun::Text(text) => span_width(&text.chars, text.letter_spacing),
-            PreparedRun::Field(field) => field.width,
-            PreparedRun::InlineImage(image) | PreparedRun::OwnLineImage(image) => image.width,
-            PreparedRun::SkippedImage { width, .. } => *width,
-            _ => 0.0,
-        })
-        .sum()
 }
 
 /// Minimum unbreakable and maximum unwrapped paragraph widths, in pixels.
@@ -159,6 +186,10 @@ pub fn measure_intrinsic_widths(
                         PreparedRun::Text(text) => texts.push((
                             request.block.runs[index].text.as_deref().unwrap_or(""),
                             text,
+                            request.block.runs[index]
+                                .language
+                                .as_ref()
+                                .and_then(|l| l.east_asia.as_deref()),
                         )),
                         PreparedRun::Hidden { .. } | PreparedRun::SkippedImage { .. } => {}
                         _ => break,
@@ -175,7 +206,7 @@ pub fn measure_intrinsic_widths(
                     left + widths.line + widths.first_line,
                     stops,
                     tabs::px_to_twips(left),
-                    following_width(&prepared[index + 1..]),
+                    &prepared[index + 1..],
                     f32::MAX,
                     default_tab_twips,
                 )

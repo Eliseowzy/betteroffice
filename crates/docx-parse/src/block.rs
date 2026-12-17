@@ -341,6 +341,8 @@ impl StoryParser<'_, '_> {
             .and_then(|_| limit.map(LegacyBodyCut::new));
 
         let children = transparent_children(parent, false);
+        let mut section_end = 0;
+        let mut section_xml = None;
         for child in &children {
             if read_limit.is_some_and(|limit| read >= limit) {
                 break;
@@ -414,7 +416,31 @@ impl StoryParser<'_, '_> {
             }
             self.budget.charge_block(self.part)?;
             let mut parsed = match child.local_name() {
-                "p" => self.parse_story_paragraph(child, depth, context)?,
+                "p" => self.parse_story_paragraph(child, depth, context, &mut || {
+                    // A section is described at its end. Only look ahead when a
+                    // relative VML group needs the dimensions, once per section.
+                    if !parent.matches_name("w", "body") {
+                        return None;
+                    }
+                    if read > section_end {
+                        section_end = children.len();
+                        section_xml =
+                            children
+                                .iter()
+                                .enumerate()
+                                .skip(read - 1)
+                                .find_map(|(i, node)| {
+                                    let section = if node.matches_name("w", "sectPr") {
+                                        *node
+                                    } else {
+                                        node.child("w", "pPr")?.child("w", "sectPr")?
+                                    };
+                                    section_end = i + 1;
+                                    Some(section)
+                                });
+                    }
+                    section_xml.map(|node| crate::section::parse_section_properties(Some(node)))
+                })?,
                 "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
                 "sdt" => {
                     BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?))
@@ -474,6 +500,7 @@ impl StoryParser<'_, '_> {
         child: &XmlElement,
         depth: usize,
         context: StoryContext,
+        section: &mut dyn FnMut() -> Option<crate::section::SectionProperties>,
     ) -> Result<BlockContent, ParseError> {
         let mut drawing = DrawingContext {
             media: self.media,
@@ -494,7 +521,7 @@ impl StoryParser<'_, '_> {
             context,
             depth,
         )?;
-        self.enrich_paragraph_text_boxes(&mut paragraph, child, depth)?;
+        self.enrich_paragraph_text_boxes(&mut paragraph, child, depth, section)?;
         Ok(BlockContent::Paragraph(Arc::new(paragraph)))
     }
 
@@ -563,6 +590,13 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
+        if let Some(margins) = crate::table::parse_cell_margins(
+            element
+                .child("w", "tblPrEx")
+                .and_then(|ex| ex.child("w", "tblCellMar")),
+        ) {
+            formatting.get_or_insert_default().cell_margin_exceptions = Some(margins);
+        }
         if let Some(formatting) = formatting
             .as_mut()
             .filter(|value| value.hidden == Some(true))
@@ -635,6 +669,7 @@ impl StoryParser<'_, '_> {
         paragraph: &mut Paragraph,
         source: &XmlElement,
         depth: usize,
+        section: &mut dyn FnMut() -> Option<crate::section::SectionProperties>,
     ) -> Result<(), ParseError> {
         let runs = self.budget.take_paragraph_runs();
         if paragraph.content.is_empty() {
@@ -648,10 +683,9 @@ impl StoryParser<'_, '_> {
             let target = runs.get(run_index).copied().flatten().unwrap_or(run_index);
             for child in run.child_elements() {
                 match child.local_name() {
-                    "drawing" => {
-                        self.enrich_text_box_drawing(paragraph, child, child, target, depth)?
-                    }
-                    "pict" => self.enrich_vml_text_box(paragraph, child, depth)?,
+                    "drawing" => self
+                        .enrich_text_box_drawing(paragraph, child, child, target, depth, section)?,
+                    "pict" => self.enrich_vml_text_box(paragraph, child, depth, section)?,
                     "AlternateContent" => {
                         let shared = crate::text_box::shares_a_bookmarked_branch(child);
                         if shared
@@ -679,8 +713,11 @@ impl StoryParser<'_, '_> {
                                         if shared { item } else { child },
                                         target,
                                         depth,
+                                        section,
                                     )?,
-                                    "pict" => self.enrich_vml_text_box(paragraph, item, depth)?,
+                                    "pict" => {
+                                        self.enrich_vml_text_box(paragraph, item, depth, section)?
+                                    }
                                     _ => {}
                                 }
                             }
@@ -701,6 +738,7 @@ impl StoryParser<'_, '_> {
         source: &XmlElement,
         run_index: usize,
         depth: usize,
+        section: &mut dyn FnMut() -> Option<crate::section::SectionProperties>,
     ) -> Result<(), ParseError> {
         let Some(mut shape) = crate::text_box::text_box_shape(drawing, Vec::new()) else {
             return Ok(());
@@ -712,6 +750,9 @@ impl StoryParser<'_, '_> {
         } else {
             Vec::new()
         };
+        if let Some(height) = crate::text_box::relative_vertical_height(drawing, &shape, section) {
+            shape.size.height = height;
+        }
         shape.text_body.as_mut().unwrap().content = content;
         crate::text_box::capture_bookmark_source(&mut shape, source);
         let mut target = run_index;
@@ -751,13 +792,8 @@ impl StoryParser<'_, '_> {
         paragraph: &mut Paragraph,
         pict: &XmlElement,
         depth: usize,
+        section: &mut dyn FnMut() -> Option<crate::section::SectionProperties>,
     ) -> Result<(), ParseError> {
-        let Some(mut text_box) = crate::vml::parse_vml_text_box(pict) else {
-            return Ok(());
-        };
-        let Some(container) = crate::vml::vml_text_box_content_element(pict) else {
-            return Ok(());
-        };
         let pict_xml = crate::text_box::source_xml(pict);
         let slot = paragraph
             .content
@@ -788,50 +824,58 @@ impl StoryParser<'_, '_> {
         let ids = self.ids.clone();
         let budget = self.budget.clone();
         self.budget.connector_story = None;
-        let content = self.parse_text_box_content(container, depth);
+        let geometry = pict
+            .child("v", "group")
+            .and_then(|group| group.attribute(None, "style"))
+            .filter(|style| style.contains("-percent"))
+            .and_then(|_| section());
+        let scene =
+            crate::vml::text_box_scene(pict, geometry.as_ref(), |mut text_box, container| {
+                let content = self.parse_text_box_content(container, depth).ok()?;
+                let mut shape = Shape::empty("textBox".to_owned(), text_box.size);
+                shape.text_box = Some(true);
+                shape.id = text_box.id;
+                shape.name = text_box.name;
+                shape.hidden = text_box
+                    .position
+                    .as_ref()
+                    .and_then(|position| position.hidden);
+                shape.position = text_box.position;
+                shape.wrap = text_box.wrap;
+                shape.fill = text_box.fill;
+                shape.outline = text_box.outline;
+                let rotation = text_box
+                    .body_properties
+                    .as_mut()
+                    .and_then(|body| body.rotation.take());
+                shape.transform = rotation.map(|rotation| crate::drawingml::Transform2D {
+                    rotation: Some(rotation),
+                    flip_h: None,
+                    flip_v: None,
+                });
+                let body: Option<ShapeTextBodyProperties> =
+                    text_box.body_properties.map(Into::into);
+                shape.text_body = Some(ShapeTextBody {
+                    vertical: None,
+                    rotation: None,
+                    anchor: body.as_ref().and_then(|body| body.anchor.clone()),
+                    anchor_center: None,
+                    auto_fit: None,
+                    margins: text_box.margins.map(|margins| RelativeRect {
+                        left: margins.left,
+                        top: margins.top,
+                        right: margins.right,
+                        bottom: margins.bottom,
+                    }),
+                    content,
+                });
+                shape.text_body_properties = body;
+                Some(shape)
+            });
         *self.ids = ids;
         *self.budget = budget;
-        let Ok(content) = content else {
-            return Ok(());
-        };
-        let mut shape = Shape::empty("textBox".to_owned(), text_box.size);
-        shape.text_box = Some(true);
-        shape.id = text_box.id;
-        shape.name = text_box.name;
-        shape.hidden = text_box
-            .position
-            .as_ref()
-            .and_then(|position| position.hidden);
-        shape.position = text_box.position;
-        shape.wrap = text_box.wrap;
-        shape.fill = text_box.fill;
-        shape.outline = text_box.outline;
-        let rotation = text_box
-            .body_properties
-            .as_mut()
-            .and_then(|body| body.rotation.take());
-        shape.transform = rotation.map(|rotation| crate::drawingml::Transform2D {
-            rotation: Some(rotation),
-            flip_h: None,
-            flip_v: None,
-        });
-        let body: Option<ShapeTextBodyProperties> = text_box.body_properties.map(Into::into);
-        shape.text_body = Some(ShapeTextBody {
-            vertical: None,
-            rotation: None,
-            anchor: body.as_ref().and_then(|body| body.anchor.clone()),
-            anchor_center: None,
-            auto_fit: None,
-            margins: text_box.margins.map(|margins| RelativeRect {
-                left: margins.left,
-                top: margins.top,
-                right: margins.right,
-                bottom: margins.bottom,
-            }),
-            content,
-        });
-        shape.text_body_properties = body;
-        *slot = Some(Box::new(shape));
+        *slot = scene.map(Box::new);
+
         Ok(())
     }
 }

@@ -8,12 +8,10 @@ use crate::numbering::{
     ListLevel, ListRendering, NumberingDefinitions, NumberingMap, compute_list_rendering,
     get_bullet_character, is_bullet_level, parse_numbering, render_list_marker,
 };
-use crate::settings::parse_settings;
 use crate::styles::{
     Style, StyleDefinitions, StyleMap, get_default_character_style, get_default_paragraph_style,
-    get_default_table_style, parse_style_definitions,
+    get_default_table_style,
 };
-use crate::theme::{apply_theme_font_lang, parse_theme};
 use crate::xml::{ParseBudget, ParseError, ParseLimits};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,21 +65,12 @@ pub fn parse_docx_s3_projection(data: &[u8]) -> Result<S3Projection, ParseError>
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    let settings = parse_settings(
+    let (_, _, styles) = crate::styles::parse_style_parts(
         find_part(&parts, "word/settings.xml"),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = parse_theme(
         find_part(&parts, "word/theme/theme1.xml"),
-        "word/theme/theme1.xml",
+        find_part(&parts, "word/styles.xml").map(|xml| ("word/styles.xml", xml)),
         &mut budget,
     )?;
-    apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-
-    let styles = find_part(&parts, "word/styles.xml")
-        .map(|xml| parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget))
-        .transpose()?;
     let style_map = styles
         .as_ref()
         .map(style_map_from_definitions)

@@ -4,12 +4,11 @@
       "scripts": [
         "cjk-jp",
         "tifinagh",
-        "malayalam",
+        "kannada",
         "telugu",
-        "myanmar",
         "mongolian"
       ],
-      "text": "⵿ㇿഀ౿ꨀꩿ𑙠"
+      "text": "ⴰㇰ೿౿꩟ꪀ𑙠"
     },
     {
       "scripts": [
@@ -21,14 +20,16 @@
       "text": "꥿؀ಀ᧟ݐיִ﹯"
     },
     {
-      "scripts": [],
-      "text": "꭯ "
+      "scripts": [
+        "cherokee"
+      ],
+      "text": "ꭰ "
     },
     {
       "scripts": [
         "arabic"
       ],
-      "text": "ᢰﭐݿ䷀ݐ"
+      "text": "ᢰ﷿ݿ䷿ݐ"
     },
     {
       "scripts": [],
@@ -37,26 +38,25 @@
     {
       "scripts": [
         "cjk-jp",
-        "thai",
-        "georgian"
+        "thai"
       ],
-      "text": "฀Ა　ｦ"
+      "text": "฀᲏　ﾟ"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
         "arabic",
-        "thai"
+        "sinhala"
       ],
-      "text": "﫿ﹰ฀ㇿꥠ"
+      "text": "ﬀ﻿෿ㇰ꥿"
     },
     {
       "scripts": [
         "telugu",
         "khmer"
       ],
-      "text": "︯౿᧿"
+      "text": "︯౿᧠"
     },
     {
       "scripts": [
@@ -66,27 +66,28 @@
     },
     {
       "scripts": [
-        "cjk-jp",
-        "tifinagh",
+        "cjk-sc",
+        "georgian",
         "khmer"
       ],
-      "text": "぀𑭠ⴰ𑫿᧿ក"
+      "text": "〿𑭠⴯𑫿᧠ក"
     },
     {
       "scripts": [
+        "cjk-kr",
         "kannada",
-        "ethiopic",
         "devanagari",
         "cherokee",
         "tibetan"
       ],
-      "text": "ಀ﬜ሀ꣠᏿︯𒀀ༀ"
+      "text": "ಀ﬜ᇿꣿᎠ︯𞟟ༀ"
     },
     {
       "scripts": [
-        "cjk-kr"
+        "cjk-kr",
+        "mongolian"
       ],
-      "text": "꥿ᇿ𑙟"
+      "text": "ꦀᇿ𑙠"
     },
     {
       "scripts": [
@@ -94,63 +95,61 @@
         "myanmar",
         "tifinagh"
       ],
-      "text": "ᢰﬓꩠ⵿"
+      "text": "ᢰﬓꩿⴰ"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "mongolian"
+        "cjk-kr",
+        "khmer"
       ],
-      "text": "𿿿꯿᠀"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
-        "cherokee",
-        "syriac"
-      ],
-      "text": "Ꭰࡠ･"
-    },
-    {
-      "scripts": [
-        "hebrew",
-        "tamil"
-      ],
-      "text": "஀׿"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
-        "tamil",
-        "khmer",
-        "ethiopic"
-      ],
-      "text": "񀀀௿៿　﫿𞟿"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
-        "myanmar",
-        "tibetan"
-      ],
-      "text": "㐀ꩿ︀񀀀ༀ𑜀"
+      "text": "𿿿가៿"
     },
     {
       "scripts": [
         "cjk-jp",
-        "cjk-kr",
-        "thaana"
+        "ethiopic",
+        "syriac"
       ],
-      "text": "㇯ㇰ𿿿퟿ހ"
+      "text": "᎟ࡠｦ"
     },
     {
       "scripts": [
+        "hebrew",
+        "oriya"
+      ],
+      "text": "୿׿"
+    },
+    {
+      "scripts": [
+        "tamil",
+        "khmer",
+        "ethiopic"
+      ],
+      "text": "񀀀௿ក⿿ﬀ𞟿"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "tibetan"
+      ],
+      "text": "䶿ꪀ︯񀀀ༀ𑜀"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "thaana"
+      ],
+      "text": "㆐㇯𿿿ހ"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
         "georgian",
         "myanmar",
         "syriac",
         "devanagari"
       ],
-      "text": "ჿ㏿ꧠ࡯ॿꪀ"
+      "text": "ჿ㈀꧿࡯ॿ꫿"
     },
     {
       "scripts": [
@@ -171,22 +170,24 @@
     },
     {
       "scripts": [
-        "myanmar"
+        "tibetan"
       ],
-      "text": "က"
+      "text": "࿿"
     },
     {
       "scripts": [
+        "hebrew",
+        "ethiopic",
         "myanmar"
       ],
-      "text": "ⷠꬰ꧿႟﬜"
+      "text": "⷟꭯ꨀကיִ"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
         "thai"
       ],
-      "text": "䶿฀㄰䷿"
+      "text": "䷀฀ㄯ一"
     },
     {
       "scripts": [
@@ -195,16 +196,17 @@
         "tifinagh",
         "myanmar"
       ],
-      "text": "﻿ⴰ䶿ꩠ؀"
+      "text": "＀ⴰ䷀ꩿ؀"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-kr",
         "tamil",
-        "sinhala",
-        "cherokee"
+        "mongolian",
+        "cherokee",
+        "khmer"
       ],
-      "text": "𑿀ᢰ𑇿꥟\u0000𠀀ꭰᨀ"
+      "text": "𑿀᢯𑈀ꥠ\u0000𠀀ꮿ᧿"
     },
     {
       "scripts": [
@@ -217,10 +219,13 @@
     },
     {
       "scripts": [
-        "georgian",
-        "kannada"
+        "cjk-sc",
+        "ethiopic",
+        "cherokee",
+        "myanmar",
+        "telugu"
       ],
-      "text": "ⷠㄯ񀀀᐀Ⴀಀ"
+      "text": "⷟㄀񀀀᏿႟౿"
     },
     {
       "scripts": [
@@ -230,47 +235,46 @@
         "devanagari",
         "tibetan"
       ],
-      "text": "ॿﭏༀ\u0000ﹰⷠヿ"
-    },
-    {
-      "scripts": [
-        "armenian",
-        "cherokee"
-      ],
-      "text": "ﬗ֏ꮿ𞠀"
-    },
-    {
-      "scripts": [
-        "khmer"
-      ],
-      "text": "᧠ㄯ"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
-        "georgian"
-      ],
-      "text": "⳿ⷠ⴯︀𑈀ヿ"
-    },
-    {
-      "scripts": [
-        "hebrew",
-        "kannada"
-      ],
-      "text": "೿ﭏ𑇟"
+      "text": "ॿﭏༀ\u0000﻿ⷠ぀"
     },
     {
       "scripts": [
         "armenian"
       ],
-      "text": "ﬗ"
+      "text": "ﬗ֏ꯀ𞠀"
     },
     {
       "scripts": [
+        "cjk-sc"
+      ],
+      "text": "᧟㄀"
+    },
+    {
+      "scripts": [
+        "cjk-jp",
+        "ethiopic",
+        "georgian"
+      ],
+      "text": "᳀⷟ⴀ︀𑙟぀"
+    },
+    {
+      "scripts": [
+        "arabic",
+        "kannada"
+      ],
+      "text": "೿ﭐ𑇟"
+    },
+    {
+      "scripts": [],
+      "text": "﬘"
+    },
+    {
+      "scripts": [
+        "cjk-kr",
         "devanagari",
         "bengali"
       ],
-      "text": "꯿𑬀᲏㏿ॿঀ"
+      "text": "가𑬀ᨀ㈀ॿঀ"
     },
     {
       "scripts": [
@@ -280,41 +284,45 @@
         "ethiopic",
         "thaana"
       ],
-      "text": "Ꭰॿࡠ⷟ހꨀ"
+      "text": "Ꭰऀࡠⶀހꨀ"
     },
     {
       "scripts": [
+        "cjk-sc",
         "arabic",
         "devanagari"
       ],
-      "text": "𑬀︯ԯ𑭟ݿ"
-    },
-    {
-      "scripts": [],
-      "text": ""
+      "text": "𑬀︰ԯ𑭟ݿ"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "devanagari",
-        "ethiopic"
+        "cjk-sc"
       ],
-      "text": "　﬒꣠꬯"
+      "text": "豈"
     },
     {
       "scripts": [
         "cjk-sc",
+        "armenian",
+        "devanagari"
+      ],
+      "text": "　ﬓ꣠ꬰ"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "hebrew",
         "sinhala",
         "gujarati"
       ],
-      "text": "෿﬜𑛏૿𑫿︰　񀀀"
+      "text": "෿יִ𑛏૿𑫿﹏⿿񀀀"
     },
     {
       "scripts": [
         "cjk-sc",
         "gurmukhi"
       ],
-      "text": "੿𠀀"
+      "text": "਀𠀀"
     },
     {
       "scripts": [
@@ -324,16 +332,16 @@
     },
     {
       "scripts": [],
-      "text": "ꀀ"
+      "text": "꣟"
     },
     {
       "scripts": [
         "cjk-jp",
         "hebrew",
-        "lao",
+        "thai",
         "ethiopic"
       ],
-      "text": "יִ຀꬀ヿ"
+      "text": "יִ๿꬯぀"
     },
     {
       "scripts": [
@@ -342,27 +350,30 @@
         "syriac",
         "tamil"
       ],
-      "text": "꬯ꦀԯ࡯𑿀豈"
+      "text": "꬯꧟ԯ࡯𑿀豈"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr",
-        "tamil",
+        "oriya",
         "sinhala"
       ],
-      "text": "߀ꥠ䶿㈀஀𑇠　"
+      "text": "߀꥿䷀ㇿ୿𑇠⿿"
     },
     {
       "scripts": [
+        "ethiopic",
         "cherokee"
       ],
-      "text": "︀꫿𑾿Ꭰ"
+      "text": "︀꬀𑾿Ꭰ"
     },
     {
       "scripts": [
+        "cjk-sc",
         "devanagari"
       ],
-      "text": "ॿ㏿"
+      "text": "ऀ㈀"
     },
     {
       "scripts": [
@@ -373,50 +384,46 @@
     },
     {
       "scripts": [
-        "arabic",
         "telugu"
       ],
-      "text": "﷿౿"
+      "text": "︀౿"
     },
     {
       "scripts": [
         "cjk-kr",
         "devanagari"
       ],
-      "text": "가ऀ᧟ꦀ㐀\u0000⳿"
+      "text": "퟿ऀᢰ꧟䶿\u0000⳿"
     },
     {
       "scripts": [
         "cjk-sc",
-        "armenian",
-        "myanmar",
-        "gurmukhi"
+        "gurmukhi",
+        "myanmar"
       ],
-      "text": "ﬗ1ꩿ੿𠀀𑛐㐀က"
+      "text": "﬘1ꪀ੿𠀀𑛐䶿က"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
-        "ethiopic",
         "khmer",
         "georgian"
       ],
-      "text": "﬜﷿ㇰ꬯៿ﭐჿ"
+      "text": "﬜︀㇯ꬰកﭐႠ"
     },
     {
       "scripts": [
-        "georgian"
+        "myanmar"
       ],
-      "text": "Ⴀ"
+      "text": "႟"
     },
     {
       "scripts": [
         "cjk-kr",
-        "hebrew",
-        "ethiopic"
+        "hebrew"
       ],
-      "text": "ꨀￜ֐𑫿ሀꥠ"
+      "text": "ꨀￜ֐𑫿ᇿꥠ"
     },
     {
       "scripts": [],
@@ -427,15 +434,16 @@
         "cjk-sc",
         "sinhala"
       ],
-      "text": "෿䶿𑈀𑭠᧟ㄯ"
+      "text": "඀䷀𑙟𑭠ᢰ㄀"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "arabic",
-        "georgian"
+        "georgian",
+        "devanagari"
       ],
-      "text": "߀ჿ⳿〿㄀꣟ﭐ䷀"
+      "text": "߀Ⴀ᳀　ヿ꣠﷿䷿"
     },
     {
       "scripts": [
@@ -444,7 +452,7 @@
         "georgian",
         "malayalam"
       ],
-      "text": "୿ꯀⴀ一ൿ᳀"
+      "text": "୿꯿ⴀ鿿ൿ᳀"
     },
     {
       "scripts": [
@@ -458,7 +466,7 @@
         "arabic",
         "armenian"
       ],
-      "text": "ﬓۿ﷿㐀𿿿"
+      "text": "ﬓۿ︀䶿𿿿"
     },
     {
       "scripts": [
@@ -468,67 +476,68 @@
         "bengali",
         "syriac"
       ],
-      "text": "ऀ㏿𞟟　︰ﬓঀݏ"
+      "text": "ऀ㈀𞟟⿿﹏ﬗঀݏ"
+    },
+    {
+      "scripts": [
+        "telugu",
+        "lao"
+      ],
+      "text": "ఀ︀𞠀຀"
     },
     {
       "scripts": [
         "cjk-kr",
-        "telugu",
-        "lao"
-      ],
-      "text": "ఀ︀𞠀퟿຀"
-    },
-    {
-      "scripts": [
+        "cherokee",
         "armenian"
       ],
-      "text": "᐀𑚀㆐ﬗ"
-    },
-    {
-      "scripts": [
-        "arabic",
-        "sinhala",
-        "myanmar",
-        "bengali"
-      ],
-      "text": "ﬀ﷿ㄯ𑇿ꩿ৿"
+      "text": "᏿𑛏㆏ﬗ"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
-        "devanagari"
+        "bengali"
       ],
-      "text": "﻿ꦀ￝鿿ऀ"
-    },
-    {
-      "scripts": [],
-      "text": "ꀀ꥟́"
+      "text": "ﬀ﷿㄀𑈀ꪀ৿"
     },
     {
       "scripts": [
-        "arabic",
-        "sinhala",
-        "ethiopic",
-        "mongolian"
+        "cjk-sc",
+        "arabic"
       ],
-      "text": "𑇠ㄯﭐⶀ𑙠"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
-        "cjk-kr",
-        "arabic",
-        "cherokee",
-        "malayalam"
-      ],
-      "text": "ࣿﾟꭰꥠൿ"
+      "text": "＀꧟𑇟ꀀࣿ"
     },
     {
       "scripts": [
         "cjk-kr"
       ],
-      "text": "〿ￜ"
+      "text": "꣟ꥠ́"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "arabic",
+        "sinhala",
+        "tifinagh",
+        "mongolian"
+      ],
+      "text": "𑇿㄀﷿⵿𑙠"
+    },
+    {
+      "scripts": [
+        "cjk-kr",
+        "arabic",
+        "cherokee",
+        "malayalam"
+      ],
+      "text": "ࣿﾠꮿ꥿ഀ"
+    },
+    {
+      "scripts": [
+        "cjk-kr"
+      ],
+      "text": "　ￜ"
     },
     {
       "scripts": [
@@ -538,7 +547,7 @@
         "devanagari",
         "mongolian"
       ],
-      "text": "ݏ𞟠𑜀﻿ॿ᠀"
+      "text": "ݏ𞟠𑫿﻿ॿ᠀"
     },
     {
       "scripts": [],
@@ -551,15 +560,17 @@
         "ethiopic",
         "myanmar"
       ],
-      "text": "᲏ሀﹰ𠀀႟‍ꧠ\u0000"
+      "text": "ᨀሀﹰ𠀀႟‍꧿\u0000"
     },
     {
       "scripts": [
         "cjk-kr",
         "tamil",
-        "ethiopic"
+        "cherokee",
+        "ethiopic",
+        "myanmar"
       ],
-      "text": "𑿿꭯꬯꧟ﾠ䶿︰𠀀"
+      "text": "𑿿ꭰ꬯ꧠￜ䷀︰𠀀"
     },
     {
       "scripts": [
@@ -570,73 +581,77 @@
         "sinhala",
         "tifinagh"
       ],
-      "text": "៿⷟︀ヿ꣠񀀀𑇠⵿"
+      "text": "កⶀ︯぀ꣿ񀀀𑇠ⴰ"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "devanagari",
+        "bengali",
+        "georgian",
+        "telugu"
+      ],
+      "text": "𑬀৿Ⴀ౿㇯"
     },
     {
       "scripts": [
         "cjk-jp",
-        "devanagari",
-        "gurmukhi",
-        "georgian",
-        "kannada"
-      ],
-      "text": "𑬀਀ჿಀㇰ"
-    },
-    {
-      "scripts": [
-        "myanmar",
+        "tibetan",
         "armenian"
       ],
-      "text": "ꨀကﬗ㈀"
-    },
-    {
-      "scripts": [],
-      "text": "᳀"
+      "text": "꩟࿿ﬗㇿ"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "georgian"
+      ],
+      "text": "Ჿ"
+    },
+    {
+      "scripts": [
         "arabic",
         "tamil",
         "myanmar"
       ],
-      "text": "ￜࡰ𑿀𑛐꥿"
+      "text": "￝ࡰ𑿀𑛐ꦀ"
     },
     {
       "scripts": [
         "cjk-jp",
         "devanagari"
       ],
-      "text": "꣠ﾟㇰ"
+      "text": "ꣿﾟ㇯"
     },
     {
       "scripts": [],
-      "text": "᲏"
+      "text": "ᨀ"
     },
     {
       "scripts": [
         "sinhala",
-        "myanmar"
+        "ethiopic"
       ],
-      "text": "𑛏඀𑫿𑇟𑛿ⷠ"
+      "text": "𑛏඀𑫿𑇠𑜀⷟"
     },
     {
       "scripts": [
+        "cjk-sc",
         "arabic",
         "sinhala",
+        "mongolian",
         "tamil",
-        "lao"
+        "thai"
       ],
-      "text": "𑇠ᢰ௿؀຀䷿﻿᝿"
+      "text": "𑇠᢯௿؀๿一﻿᐀"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "thai",
-        "tibetan",
+        "lao",
         "sinhala"
       ],
-      "text": "䷿᲏๿ༀ඀ㇰ\u0000"
+      "text": "一ᨀ฀໿඀㇯\u0000"
     },
     {
       "scripts": [
@@ -646,66 +661,66 @@
     },
     {
       "scripts": [
+        "cjk-jp",
+        "ethiopic",
         "myanmar",
         "gurmukhi"
       ],
-      "text": "ꩿ꫿႟﬘੿⳿㈀"
+      "text": "ꪀ꬀႟﬜੿᳀ㇿ"
     },
     {
-      "scripts": [
-        "armenian"
-      ],
-      "text": "ﬗꀀ"
+      "scripts": [],
+      "text": "﬘꣟"
     },
     {
       "scripts": [
         "mongolian",
-        "oriya",
-        "georgian"
+        "gujarati"
       ],
-      "text": "𑙿଀Ა"
+      "text": "𑙿૿᲏"
     },
     {
       "scripts": [
         "cjk-jp",
+        "cjk-kr",
         "arabic",
         "armenian",
-        "tifinagh"
+        "georgian"
       ],
-      "text": "ﬓ一ݿヿⴰﾟ1"
+      "text": "ﬓ鿿ݿ぀⴯ﾠ1"
     },
     {
       "scripts": [],
-      "text": "꤀𞠀"
+      "text": "꥟𞠀"
     },
     {
       "scripts": [
         "cjk-jp",
-        "myanmar",
-        "gurmukhi"
+        "gurmukhi",
+        "myanmar"
       ],
-      "text": "𑛿･਀぀꩟･"
+      "text": "𑜀･਀〿ꩠｦ"
     },
     {
       "scripts": [
-        "cjk-jp"
+        "cjk-sc"
       ],
-      "text": "぀"
+      "text": "〿"
     },
     {
       "scripts": [
         "arabic"
       ],
-      "text": "⿿ݿ"
+      "text": "ⷠݿ"
     },
     {
       "scripts": [
-        "khmer",
+        "cjk-kr",
         "devanagari",
         "sinhala",
         "myanmar"
       ],
-      "text": "កꣿ꥟𑬀඀က"
+      "text": "᝿ꣿꥠ𑬀඀က"
     },
     {
       "scripts": [],
@@ -713,11 +728,10 @@
     },
     {
       "scripts": [
-        "cjk-kr",
-        "kannada",
-        "tifinagh"
+        "georgian",
+        "kannada"
       ],
-      "text": "a𑫿ᄀಀⴰ"
+      "text": "a𑫿ჿಀ⴯"
     },
     {
       "scripts": [
@@ -730,28 +744,27 @@
     {
       "scripts": [
         "cjk-jp",
+        "cjk-kr",
         "sinhala",
-        "khmer",
         "myanmar"
       ],
-      "text": "𑇿ꦀﾟ᧠𑛐𞠀㆐"
+      "text": "𑇿꧟ﾟ᧟𑛐𞠀㆏"
     },
     {
       "scripts": [
-        "arabic",
+        "cjk-sc",
         "tamil",
         "mongolian",
         "khmer"
       ],
-      "text": "1஀﻿ԯ𑙠៿"
+      "text": "1஀＀ԯ𑙠ក"
     },
     {
       "scripts": [
-        "cjk-jp",
         "cjk-kr",
         "khmer"
       ],
-      "text": "ﾠ﹏﬘぀᧿ꦀ࡟"
+      "text": "ￜ﹏﬘〿᧿꧟࡟"
     },
     {
       "scripts": [
@@ -759,38 +772,37 @@
         "cjk-kr",
         "lao"
       ],
-      "text": "㆏ㇿ໿"
+      "text": "㄰ㇰ຀"
     },
     {
       "scripts": [
-        "khmer",
         "telugu",
         "ethiopic"
       ],
-      "text": "᧠౿ꀀ᎟ꀀ"
+      "text": "᧟ఀ꣟ሀ꣟"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
         "thaana",
-        "oriya",
-        "myanmar"
+        "oriya"
       ],
-      "text": "鿿䷿ㇰ޿ۿ଀ꩿ"
+      "text": "ꀀ一㇯޿ۿ଀ꪀ"
     },
     {
       "scripts": [
         "georgian"
       ],
-      "text": "Ჿ"
+      "text": "Ა"
     },
     {
       "scripts": [
         "gurmukhi",
-        "lao"
+        "thai",
+        "ethiopic"
       ],
-      "text": "੿຀ⷠ"
+      "text": "੿๿⷟"
     },
     {
       "scripts": [
@@ -798,90 +810,87 @@
         "syriac",
         "devanagari"
       ],
-      "text": "᲏･࡯꣠"
+      "text": "ᨀ･࡯ꣿ"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "georgian",
+        "cjk-kr",
         "armenian"
       ],
-      "text": "Ა꥟⿿\u0000᐀﫿԰"
+      "text": "᲏ꥠ⿿\u0000᐀ﬀ԰"
     },
     {
       "scripts": [
-        "cjk-sc",
         "arabic",
         "mongolian",
-        "armenian",
         "lao"
       ],
-      "text": "𑙿﻿䶿ﬗ໿ꨀ"
+      "text": "𑙿﻿䷀﬘຀ꨀ"
+    },
+    {
+      "scripts": [],
+      "text": "ꯀ"
     },
     {
       "scripts": [
-        "cherokee"
-      ],
-      "text": "ꮿ"
-    },
-    {
-      "scripts": [
+        "arabic",
         "bengali",
-        "myanmar",
-        "devanagari"
+        "myanmar"
       ],
-      "text": "ঀꧠ1﬘ऀ᧟\u0000"
+      "text": "ঀꧠ1﬘ࣿᢰ\u0000"
     },
     {
       "scripts": [
-        "cjk-jp",
         "cjk-kr",
         "lao",
         "myanmar"
       ],
-      "text": "ꬰꥠ຀㇯𑛐぀"
+      "text": "꭯꥿຀㆐𑛐〿"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "malayalam",
-        "devanagari"
+        "cjk-kr",
+        "malayalam"
       ],
-      "text": "ൿ㆐ꣿ𠀀〿"
+      "text": "ഀ㆏꤀𠀀　"
     },
     {
       "scripts": [
+        "cjk-kr",
+        "mongolian",
         "sinhala"
       ],
-      "text": "㆐ᢰ𑛏𑭠𑇠⳿"
+      "text": "㆏᢯𑛏𑭠𑇠᳀"
     },
     {
       "scripts": [
         "cherokee"
       ],
-      "text": "⳿᏿́"
+      "text": "᳀Ꭰ́"
     },
     {
       "scripts": [
         "cjk-sc",
         "gujarati"
       ],
-      "text": "࡟一૿"
+      "text": "߀鿿૿"
     },
     {
       "scripts": [
         "cjk-kr",
         "arabic",
         "tamil",
-        "devanagari"
+        "ethiopic",
+        "myanmar"
       ],
-      "text": "௿ⷠ꧟𠀀ᄀﹰऀ"
+      "text": "௿⷟ꧠ𠀀ᄀﹰࣿ"
     },
     {
       "scripts": [
+        "cjk-sc",
         "sinhala"
       ],
-      "text": "𑇠ㄯ"
+      "text": "𑇠㄀"
     },
     {
       "scripts": [
@@ -891,33 +900,32 @@
     },
     {
       "scripts": [
-        "cjk-jp"
+        "cjk-sc"
       ],
-      "text": "぀ 𠀀𞠀"
+      "text": "〿 𠀀𞠀"
     },
     {
       "scripts": [
         "cjk-kr",
         "khmer",
-        "armenian",
         "cherokee"
       ],
-      "text": "ក＀㆏ﬗ᏿"
+      "text": "ក＀㄰﬘Ꭰ"
     },
     {
       "scripts": [
         "arabic",
         "bengali"
       ],
-      "text": "ঀ⳿ݿ﹐᐀"
+      "text": "ঀ⳿ݿ﹯᐀"
     },
     {
       "scripts": [
-        "thai",
+        "sinhala",
         "ethiopic",
         "tamil"
       ],
-      "text": "฀𞟠𑿿ꨀ"
+      "text": "෿𞟠𑿿꩟"
     },
     {
       "scripts": [
@@ -928,28 +936,29 @@
     {
       "scripts": [
         "thai",
-        "mongolian",
+        "khmer",
         "sinhala",
         "tamil"
       ],
-      "text": "\u0000๿᠀඀ꯀ𑿿"
+      "text": "\u0000๿៿඀꯿𑿿"
     },
     {
       "scripts": [
-        "arabic",
         "armenian",
-        "georgian",
-        "khmer"
+        "khmer",
+        "myanmar",
+        "georgian"
       ],
-      "text": "֏﷿ᨀ࡟ ꧟Ჿក"
+      "text": "֏︀᧿࡟ ꧠᲐ᝿"
     },
     {
       "scripts": [
         "cjk-jp",
-        "ethiopic",
-        "gujarati"
+        "tifinagh",
+        "gujarati",
+        "sinhala"
       ],
-      "text": "︀ԯⶀ᧟ヿ૿ꪀ𑇟"
+      "text": "︯ԯ⵿᧟぀૿꫿𑇠"
     },
     {
       "scripts": [
@@ -960,87 +969,79 @@
     {
       "scripts": [
         "arabic",
-        "lao"
+        "thai"
       ],
-      "text": "؀຀"
+      "text": "؀๿"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic"
       ],
-      "text": "぀ۿ "
+      "text": "〿ۿ "
     },
     {
       "scripts": [
+        "cjk-sc",
         "telugu"
       ],
-      "text": "㏿ᢰ1౿"
+      "text": "㈀ᢰ1ఀ"
     },
     {
-      "scripts": [
-        "armenian"
-      ],
-      "text": "ﬗ"
+      "scripts": [],
+      "text": "﬘"
     },
     {
       "scripts": [
         "cjk-kr",
         "tamil",
         "mongolian",
-        "devanagari",
         "ethiopic"
       ],
-      "text": "ꀀ௿𑙿︀ꣿ⷟ￜ"
+      "text": "꣟௿𑙿︀꤀ⶀￜ"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "arabic",
         "malayalam",
         "kannada"
       ],
-      "text": "ㇰ࡟꥟ࣿഀ꤀ಀ"
+      "text": "㇯࡟ꥠࡰഀ꥟ಀ"
+    },
+    {
+      "scripts": [],
+      "text": "⳿ꯀ"
     },
     {
       "scripts": [
-        "georgian",
-        "cherokee"
-      ],
-      "text": "ⴀꮿ"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
         "hebrew",
         "sinhala",
         "myanmar"
       ],
-      "text": "぀𑇠יִꩠﹰݿ﬒"
+      "text": "〿𑇠ﭏꩿﹰݿ﬒"
     },
     {
       "scripts": [
-        "cjk-kr",
-        "ethiopic",
         "syriac",
-        "telugu",
         "tamil"
       ],
-      "text": "꬯퟿𑜀ࡠఀ1஀𞟟"
+      "text": "ꬰ𑜀ࡠ௿1஀𞟟"
     },
     {
       "scripts": [
-        "cjk-kr",
-        "bengali"
+        "cjk-sc",
+        "devanagari"
       ],
-      "text": "߀䷿ঀ퟿ⷠ𒀀"
+      "text": "߀一ॿⷠ𒀀"
     },
     {
       "scripts": [
         "khmer"
       ],
-      "text": "៿"
+      "text": "ក"
     },
     {
       "scripts": [
@@ -1048,21 +1049,21 @@
         "mongolian",
         "georgian"
       ],
-      "text": "᢯᧟䶿꯿ჿ᲏〿"
+      "text": "᠀ᢰ䷀꯿Ⴀᨀ　"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr",
         "georgian"
       ],
-      "text": "㈀ꥠႠ"
+      "text": "ㇿꥠႠ"
     },
     {
       "scripts": [
-        "sinhala",
-        "ethiopic"
+        "malayalam"
       ],
-      "text": "඀꬯"
+      "text": "ൿꬰ"
     },
     {
       "scripts": [
@@ -1071,66 +1072,66 @@
         "tifinagh",
         "ethiopic"
       ],
-      "text": "﻿豈⵿́ࣿ𞟿"
+      "text": "＀﫿ⴰ́ࡰ𞟿"
     },
     {
       "scripts": [
         "cjk-jp",
-        "devanagari",
-        "mongolian"
+        "khmer"
       ],
-      "text": "ꣿ᝿᠀ㇿ﹐"
+      "text": "꤀᝿៿ㇰ﹯"
     },
     {
       "scripts": [
-        "khmer",
         "cherokee",
         "myanmar",
         "georgian"
       ],
-      "text": "កꮿက⴯"
+      "text": "᝿ꮿကⴀ"
     },
     {
       "scripts": [
         "cjk-kr",
-        "gujarati"
+        "gujarati",
+        "myanmar"
       ],
-      "text": "︯઀1‍㄰ꯀ᧟꩟"
+      "text": "︯઀1‍㄰꯿᧟ꩠ"
     },
     {
       "scripts": [
         "ethiopic"
       ],
-      "text": "ሀሀ꬀"
+      "text": "ሀሀ꬯"
     },
     {
       "scripts": [
         "cjk-kr",
         "thaana",
         "mongolian",
+        "khmer",
         "armenian"
       ],
-      "text": "ހ𑙿᠀ﾠﬗ＀䷀"
+      "text": "ހ𑙿៿ￜﬗ･䷿"
     },
     {
       "scripts": [
-        "tamil"
+        "oriya"
       ],
-      "text": "஀"
+      "text": "୿"
     },
     {
       "scripts": [
         "cherokee"
       ],
-      "text": "ꭰ"
+      "text": "ꮿ"
     },
     {
       "scripts": [
         "cjk-kr",
-        "khmer",
+        "ethiopic",
         "thai"
       ],
-      "text": "ᄀꬰ꫿᧠ꀀ๿"
+      "text": "ᄀꬰ꬀᧟꣟๿"
     },
     {
       "scripts": [
@@ -1143,66 +1144,70 @@
         "cjk-sc",
         "georgian"
       ],
-      "text": "￝⿿一ჿ﹯"
+      "text": "𑇟ⷠ鿿Ⴀ﹯"
     },
     {
       "scripts": [
+        "cjk-kr",
         "arabic",
         "oriya",
         "ethiopic",
         "georgian",
         "devanagari"
       ],
-      "text": "୿᎟ჿ꥟᎟𑙟ࣿऀ"
+      "text": "୿᎟Ⴀꥠሀ𑙟ࣿऀ"
     },
     {
       "scripts": [
+        "cjk-kr",
         "khmer",
         "myanmar",
-        "ethiopic",
         "lao"
       ],
-      "text": "᲏៿႟䷀ሀ໿㏿́"
+      "text": "᲏៿က䷿ᇿ໿㈀‍"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
-        "sinhala",
+        "malayalam",
         "ethiopic",
+        "cherokee",
         "tamil",
         "gurmukhi"
       ],
-      "text": "඀𞟿ﹰꦀ꭯𑿀𠀀੿"
+      "text": "ൿ𞟿﻿꧟ꭰ𑿀𠀀੿"
     },
     {
       "scripts": [
+        "hebrew",
+        "myanmar",
         "georgian"
       ],
-      "text": "ᢰ﬘Ⴀ︀᳀﬜"
+      "text": "ᢰ﬘႟︀Ჿיִ"
     },
     {
       "scripts": [
         "hebrew",
         "myanmar"
       ],
-      "text": "ﭏꩠ𑛿"
+      "text": "ﭏꩿ𑜀"
     },
     {
       "scripts": [
-        "gurmukhi",
+        "bengali",
         "tamil",
         "khmer"
       ],
-      "text": "਀௿៿"
+      "text": "৿௿៿"
     },
     {
       "scripts": [
         "arabic",
-        "cherokee",
+        "ethiopic",
         "georgian"
       ],
-      "text": "ꬰ𞠀ᎠﹰᲿ"
+      "text": "꭯𞠀᎟﻿Ა"
     },
     {
       "scripts": [
@@ -1210,7 +1215,7 @@
         "devanagari",
         "tibetan"
       ],
-      "text": "܀꣠ԯ࿿"
+      "text": "܀ꣿԯ࿿"
     },
     {
       "scripts": [
@@ -1219,16 +1224,15 @@
         "mongolian",
         "georgian"
       ],
-      "text": "᢯ࡰ퟿ꥠⴀ"
+      "text": "᠀ࡰ꥿ⴀ"
     },
     {
       "scripts": [
         "cjk-sc",
         "oriya",
-        "ethiopic",
         "myanmar"
       ],
-      "text": "񀀀଀𞠀꬯　ꩠ"
+      "text": "񀀀଀𞠀ꬰ　ꩿ"
     },
     {
       "scripts": [
@@ -1241,7 +1245,7 @@
         "armenian",
         "myanmar"
       ],
-      "text": "ﬓꧠ"
+      "text": "ﬓ꧿"
     },
     {
       "scripts": [
@@ -1249,77 +1253,77 @@
         "gujarati",
         "tibetan"
       ],
-      "text": "ｦ૿ༀ﫿ｦ"
+      "text": "ﾟ૿ༀﬀｦ"
     },
     {
       "scripts": [
-        "cjk-kr",
-        "georgian"
+        "cjk-kr"
       ],
-      "text": "ⴀￜ́"
+      "text": "⳿ￜ́"
     },
     {
       "scripts": [
         "hebrew",
-        "ethiopic",
+        "tifinagh",
         "sinhala",
         "myanmar",
         "mongolian"
       ],
-      "text": "ⶀ඀ﭏꩠ᢯﹯"
+      "text": "⵿඀ﭏꩿ᠀﹯"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr",
-        "gujarati"
+        "gujarati",
+        "devanagari"
       ],
-      "text": "﫿가㄀઀𑜀꣟"
+      "text": "ﬀ퟿ヿ઀𑜀꣠"
     },
     {
       "scripts": [
         "cjk-sc",
         "mongolian",
-        "gurmukhi",
-        "myanmar"
+        "gurmukhi"
       ],
-      "text": "᢯＀੿꧿ㄯ"
+      "text": "᢯＀਀ꨀ㄀"
     },
     {
       "scripts": [
+        "cjk-kr",
         "arabic",
         "georgian",
         "ethiopic",
         "tamil",
         "devanagari"
       ],
-      "text": "Ა𞟠᎟㆐𑿿ԯ꣠؀"
+      "text": "Ა𞟠ሀ㆏𑿿ԯꣿ؀"
     },
     {
       "scripts": [
         "cjk-kr",
         "syriac",
-        "armenian",
         "tibetan",
         "ethiopic"
       ],
-      "text": "𿿿ࡠᇿ䷿ﬗ࿿꬀ࡠ"
+      "text": "𿿿ࡠᄀ一﬘ༀ꬀ࡠ"
     },
     {
       "scripts": [
+        "cjk-kr",
         "syriac",
         "mongolian",
         "lao"
       ],
-      "text": "ࡠ𑫿𑙠㄀໿㆐"
+      "text": "ࡠ𑫿𑙠㄀໿㆏"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "lao",
+        "thai",
         "georgian",
         "kannada"
       ],
-      "text": "຀Ჿ೿鿿"
+      "text": "๿Ჿ೿ꀀ"
     },
     {
       "scripts": [
@@ -1332,10 +1336,9 @@
     },
     {
       "scripts": [
-        "cjk-jp",
-        "devanagari"
+        "cjk-jp"
       ],
-      "text": "𒀀𑭟𑜀䷀‍1ヿ"
+      "text": "𒀀𑭠𑜀䷿‍1぀"
     },
     {
       "scripts": [
@@ -1345,6 +1348,7 @@
     },
     {
       "scripts": [
+        "cjk-sc",
         "telugu",
         "lao",
         "tamil",
@@ -1352,10 +1356,11 @@
         "tibetan",
         "ethiopic"
       ],
-      "text": "౿㇯ᨀ໿௿𑙠࿿᎟"
+      "text": "ఀ㆐ᨀ຀஀𑙠ༀ᎟"
     },
     {
       "scripts": [
+        "cjk-sc",
         "gujarati",
         "khmer"
       ],
@@ -1363,31 +1368,30 @@
     },
     {
       "scripts": [
-        "cjk-kr",
         "arabic",
         "georgian",
         "gurmukhi"
       ],
-      "text": "Ა꥿ݿ੿"
+      "text": "Აꦀݿ੿"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "syriac",
         "ethiopic",
-        "devanagari",
-        "cherokee"
+        "devanagari"
       ],
-      "text": "䷀ݏㇰ⷟꣠ꮿ𒀀"
+      "text": "䷿ݏ㇯ⶀꣿꯀ𒀀"
     },
     {
       "scripts": [
         "cjk-kr",
         "arabic",
         "mongolian",
-        "ethiopic"
+        "cherokee",
+        "tifinagh"
       ],
-      "text": "ݿ㆏豈𑙠᐀ￜaⶀ"
+      "text": "ݿ㄰﫿𑙿᏿ￜa⵿"
     },
     {
       "scripts": [],
@@ -1395,44 +1399,44 @@
     },
     {
       "scripts": [
+        "cjk-kr",
         "ethiopic",
         "georgian",
         "syriac",
         "telugu"
       ],
-      "text": "䷀꬀︯Ა ݏఀ㆐"
+      "text": "䷿꬯︰Ა ݏఀ㆏"
     },
     {
       "scripts": [
         "cjk-kr",
         "sinhala"
       ],
-      "text": "꤀𞟟𒀀⳿𑇠ﾠ"
+      "text": "꥟𞟟𒀀⳿𑇠ￜ"
     },
     {
       "scripts": [
         "cjk-jp"
       ],
-      "text": "ヿ"
+      "text": "぀"
     },
     {
       "scripts": [
         "cjk-jp",
-        "cjk-kr",
+        "arabic",
         "devanagari"
       ],
-      "text": "﹯🿿⳿꣠ﾟ꥿꯿"
+      "text": "ﹰ🿿᳀ꣿﾟꦀ꯿"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
         "ethiopic",
         "sinhala",
         "devanagari",
-        "tamil",
         "myanmar"
       ],
-      "text": "᎟඀꣠ￜ䷿𑿿ꩠ"
+      "text": "᎟඀ꣿ￝一𒀀ꩿ"
     },
     {
       "scripts": [
@@ -1445,54 +1449,53 @@
         "malayalam",
         "armenian"
       ],
-      "text": "ഀ⳿԰"
+      "text": "ഀ᳀԰"
     },
     {
       "scripts": [
+        "cjk-sc",
         "thaana",
         "bengali"
       ],
-      "text": "޿䷀㄀৿ꯀ"
+      "text": "޿䷿㄀৿ꯀ"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
         "arabic",
-        "ethiopic",
         "khmer"
       ],
-      "text": "1ｦ꬯가᧿ݿ㏿㐀"
+      "text": "1ｦꬰ퟿᧿ݿ㈀䶿"
     },
     {
       "scripts": [
-        "cjk-sc",
         "kannada",
         "devanagari"
       ],
-      "text": "೿ॿ䶿"
+      "text": "೿ॿ䷀"
     },
     {
       "scripts": [
         "ethiopic"
       ],
-      "text": "꬀"
+      "text": "꬯"
     },
     {
       "scripts": [
         "cjk-kr",
         "arabic"
       ],
-      "text": "㆏𑙟ۿ\u0000"
+      "text": "㄰𑙟ۿ\u0000"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
-        "devanagari",
-        "armenian"
+        "myanmar",
+        "devanagari"
       ],
-      "text": "꩟aㇰ𑭟𑫿ﬗݿݿ"
+      "text": "ꩠa㇯𑭟𑬀﬘ݿݿ"
     },
     {
       "scripts": [
@@ -1500,23 +1503,23 @@
         "hebrew",
         "tamil"
       ],
-      "text": "𑫿﹐𑿀؀֐"
+      "text": "𑫿﹯𑿀؀֐"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "ethiopic",
         "thai",
         "sinhala"
       ],
-      "text": "･𞟿〿฀᝿＀䷿𑇠"
+      "text": "ｦ𞟿　฀᐀･一𑇿"
     },
     {
       "scripts": [
-        "kannada",
+        "telugu",
         "mongolian"
       ],
-      "text": "ಀ᢯᧟"
+      "text": "౿᢯ᢰ"
     },
     {
       "scripts": [
@@ -1530,25 +1533,26 @@
         "lao",
         "devanagari"
       ],
-      "text": "໿ㇿꣿ𞟟㇯1𑇟"
+      "text": "໿ㇰꣿ𞟟㆐1𑇟"
     },
     {
       "scripts": [
+        "devanagari",
         "myanmar"
       ],
-      "text": "꣟᝿ꩿ 𑛐"
+      "text": "꣠᐀ꩿ́𑛿"
     },
     {
       "scripts": [
-        "arabic"
+        "hebrew"
       ],
-      "text": "؀"
+      "text": "׿"
     },
     {
       "scripts": [
         "cherokee"
       ],
-      "text": "ꮿ𑇟ﬀ"
+      "text": "ꮿ𑇟﬒"
     },
     {
       "scripts": [
@@ -1556,15 +1560,15 @@
         "mongolian",
         "tifinagh"
       ],
-      "text": "𑙿⵿﫿"
+      "text": "𑙿ⴰ﫿"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "myanmar",
         "sinhala",
         "malayalam"
       ],
-      "text": "꧟𑫿𑇠ൿ﫿"
+      "text": "ꧠ𑫿𑇠ഀﬀ"
     },
     {
       "scripts": [],
@@ -1572,10 +1576,9 @@
     },
     {
       "scripts": [
-        "arabic",
-        "georgian"
+        "arabic"
       ],
-      "text": "ⴀ𑫿߀؀䷀﹐𑚀"
+      "text": "⳿𑫿߀؀䷿﹐𑚀"
     },
     {
       "scripts": [
@@ -1585,10 +1588,9 @@
     },
     {
       "scripts": [
-        "cjk-sc",
         "thaana"
       ],
-      "text": "ހ﫿"
+      "text": "ހﬀ"
     },
     {
       "scripts": [
@@ -1597,22 +1599,23 @@
         "myanmar",
         "gurmukhi"
       ],
-      "text": "豈ꭰ﹏𑛿਀"
+      "text": "豈ꮿ﹏𑛿਀"
     },
     {
       "scripts": [
         "cjk-kr"
       ],
-      "text": "ﾠ"
+      "text": "ￜ"
     },
     {
       "scripts": [
         "cjk-kr",
         "thai",
         "gurmukhi",
-        "tamil"
+        "tamil",
+        "devanagari"
       ],
-      "text": "฀੿஀︀ￜ〿꣟𑿀"
+      "text": "฀੿஀︯ￜ　꣠𑿿"
     },
     {
       "scripts": [
@@ -1620,15 +1623,15 @@
         "ethiopic",
         "tibetan"
       ],
-      "text": "೿꬀࿿🿿𑚀"
+      "text": "೿꬯ༀ🿿𑚀"
     },
     {
       "scripts": [
-        "oriya",
+        "gujarati",
         "syriac",
         "thai"
       ],
-      "text": "଀񀀀ࡠ꤀฀﬜"
+      "text": "૿񀀀ࡠ꥟฀﬜"
     },
     {
       "scripts": [
@@ -1637,59 +1640,59 @@
         "mongolian",
         "armenian"
       ],
-      "text": "ݏ𑛏񀀀ﹰ᢯԰ﬓ"
+      "text": "ݏ𑛏񀀀ﹰ᠀԰ﬗ"
     },
     {
       "scripts": [
+        "cjk-sc",
         "cherokee",
         "lao",
         "devanagari"
       ],
-      "text": "ꭰ໿㇯𑬀"
+      "text": "ꭰ໿㆐𑬀"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
         "tamil",
-        "kannada",
+        "telugu",
         "armenian"
       ],
-      "text": "퟿஀ಀ一԰"
+      "text": "஀౿鿿԰"
     },
     {
       "scripts": [
         "cjk-kr",
         "arabic",
-        "lao",
+        "thai",
         "myanmar",
         "telugu",
         "mongolian"
       ],
-      "text": "ࣿ㆏຀𑛿౿᠀"
+      "text": "ࣿ㄰๿𑛿ఀ᠀"
     },
     {
       "scripts": [
         "cjk-sc",
         "myanmar",
+        "cherokee",
         "malayalam",
         "syriac"
       ],
-      "text": "ꪀ᝿ꩠ᐀﫿᲏ൿ࡯"
+      "text": "꫿᐀ꩿ᏿﫿ᨀഀ࡯"
     },
     {
       "scripts": [
-        "cjk-sc",
         "myanmar",
         "tamil"
       ],
-      "text": "࡟᲏႟﹏஀"
+      "text": "࡟ᨀက﹐஀"
     },
     {
       "scripts": [
-        "cjk-jp",
-        "cjk-kr"
+        "cjk-jp"
       ],
-      "text": "㄰ㇿ𑭠"
+      "text": "ㄯㇰ𑾿"
     },
     {
       "scripts": [
@@ -1697,31 +1700,31 @@
         "ethiopic",
         "sinhala"
       ],
-      "text": "㆏𞟿﫿෿ꥠ﹏⿿𑙟"
+      "text": "㄰𞟿ﬀ෿꥿﹏ⷠ𑙟"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "hebrew",
         "myanmar",
         "tamil"
       ],
-      "text": "׿･ꧠ́･︯௿"
+      "text": "׿ｦꧠ́･︰௿"
     },
     {
       "scripts": [
+        "cjk-sc",
         "arabic",
-        "myanmar",
         "thaana"
       ],
-      "text": "꧿᧟޿؀⿿﻿"
+      "text": "ꨀᢰ޿؀ⷠ＀"
     },
     {
       "scripts": [
         "cjk-jp",
         "syriac"
       ],
-      "text": "぀܀ㇿ￝𞠀＀ｦ꤀"
+      "text": "〿܀ㇰ￝🿿･ﾟ꥟"
     },
     {
       "scripts": [
@@ -1730,22 +1733,21 @@
         "tamil",
         "sinhala"
       ],
-      "text": "ￜ𠀀஀ꪀￜ𑇠ヿ〿"
+      "text": "￝𠀀஀꫿ￜ𑇿぀　"
     },
     {
-      "scripts": [
-        "cjk-sc"
-      ],
-      "text": "﫿"
+      "scripts": [],
+      "text": "ﬀ"
     },
     {
       "scripts": [
         "cjk-sc",
         "sinhala",
-        "bengali",
+        "myanmar",
+        "devanagari",
         "cherokee"
       ],
-      "text": "﫿㏿𑇿꩟ঀꭰ𑫿"
+      "text": "﫿㈀𑇿ꩠॿꮿ𑫿"
     },
     {
       "scripts": [
@@ -1761,11 +1763,12 @@
     },
     {
       "scripts": [
+        "cjk-kr",
         "ethiopic",
         "syriac",
         "gurmukhi"
       ],
-      "text": "𑫿𞟿㆐񀀀ݏ਀"
+      "text": "𑫿𞟿㆏񀀀ݏ਀"
     },
     {
       "scripts": [
@@ -1775,16 +1778,17 @@
         "gujarati",
         "cherokee"
       ],
-      "text": "Ჿ৿઀ㇿꭰ䶿"
+      "text": "Ჿ৿઀ㇰꮿ䷀"
     },
     {
       "scripts": [
         "cjk-jp",
-        "kannada",
+        "telugu",
         "ethiopic",
-        "myanmar"
+        "kannada",
+        "tibetan"
       ],
-      "text": "ಀ⷟೿豈ကㇿꀀ"
+      "text": "౿ⶀ೿﫿࿿ㇰ꣟"
     },
     {
       "scripts": [
@@ -1792,13 +1796,13 @@
         "khmer",
         "georgian"
       ],
-      "text": "ﬗ᧿𑈀Ჿ"
+      "text": "ﬗ᧠𑈀Ჿ"
     },
     {
       "scripts": [
         "cjk-sc"
       ],
-      "text": "〿"
+      "text": "　"
     },
     {
       "scripts": [
@@ -1806,27 +1810,26 @@
         "myanmar",
         "tibetan"
       ],
-      "text": "𑛐ࡰ࿿"
+      "text": "𑛐ࡰༀ"
     },
     {
       "scripts": [
         "cjk-sc",
         "armenian",
         "kannada",
-        "devanagari",
         "georgian"
       ],
-      "text": "֏ಀ𑇟＀𑭟ⴀ⿿"
+      "text": "֏ಀ𑇟＀𑭠ⴀⷠ"
     },
     {
       "scripts": [
-        "tibetan",
+        "lao",
+        "ethiopic",
         "thai",
         "myanmar",
-        "syriac",
-        "armenian"
+        "syriac"
       ],
-      "text": "ༀ⳿ⷠ฀ꧠࡠ𑫿ﬗ"
+      "text": "໿᳀⷟฀꧿ࡠ𑫿﬘"
     },
     {
       "scripts": [
@@ -1834,17 +1837,17 @@
         "georgian",
         "ethiopic",
         "armenian",
-        "mongolian",
-        "malayalam"
+        "khmer",
+        "kannada"
       ],
-      "text": "⴯ㇿ⷟԰︯᠀꫿ഀ"
+      "text": "⴯ㇰⶀ԰︯៿꬀೿"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "syriac"
       ],
-      "text": "ﬀ＀܀꤀﬘㈀"
+      "text": "ﬀ･܀꥟﬜ㇿ"
     },
     {
       "scripts": [
@@ -1855,28 +1858,26 @@
     },
     {
       "scripts": [
-        "cjk-sc",
         "myanmar",
         "tamil",
         "tifinagh",
-        "bengali"
+        "georgian",
+        "devanagari"
       ],
-      "text": " ႟𑿿ⴰ﹯᳀ঀ鿿"
+      "text": " ႟𑿿ⴰ﹯Ჿॿꀀ"
     },
     {
       "scripts": [
         "sinhala"
       ],
-      "text": "𑈀䷀෿"
+      "text": "𑈀䷿඀"
     },
     {
       "scripts": [
-        "cjk-sc",
         "arabic",
-        "tamil",
-        "gujarati"
+        "gurmukhi"
       ],
-      "text": "𑿿𞠀ࣿ　ݿ઀1ᢰ"
+      "text": "𒀀𞠀ࡰ⿿ݿ੿1ᢰ"
     },
     {
       "scripts": [
@@ -1884,158 +1885,159 @@
         "arabic",
         "lao"
       ],
-      "text": "ݿ𒀀ﾠ໿ࣿ꤀퟿"
+      "text": "ݿ𞟟ﾠ໿ࣿ꥟"
     },
     {
       "scripts": [
         "cjk-jp",
         "armenian"
       ],
-      "text": "ﬓヿa￝䷿"
+      "text": "ﬗ぀a￝一"
     },
     {
       "scripts": [
-        "georgian",
+        "cjk-sc",
         "devanagari"
       ],
-      "text": "ԯ㆐ꯀꦀᲐ ᲏ॿ"
+      "text": "ԯ㆐ꯀ꧟᲏ ᨀॿ"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "ethiopic",
-        "mongolian",
-        "tamil"
+        "khmer"
       ],
-      "text": "𑜀𞟠꫿᠀𑿿぀𒀀︯"
+      "text": "𑜀𞟠꬀៿𒀀〿𒀀︰"
     },
     {
       "scripts": [
         "cjk-kr",
         "ethiopic",
         "bengali",
-        "tifinagh"
+        "georgian"
       ],
-      "text": "가꬀🿿ⷠ৿ⴰ"
+      "text": "가꬯🿿⷟৿⴯"
     },
     {
       "scripts": [
         "cjk-kr",
         "oriya",
         "myanmar",
-        "gurmukhi",
+        "georgian",
+        "bengali",
         "syriac"
       ],
-      "text": "㆏ￜ୿ꩠᄀ ਀܀"
+      "text": "㄰ￜ୿ꩿჿ ৿܀"
     },
     {
       "scripts": [
         "cjk-kr",
         "gurmukhi",
-        "ethiopic",
-        "georgian",
-        "cherokee",
+        "tifinagh",
         "sinhala"
       ],
-      "text": "਀ⶀ･ﾠᲐꮿ䷀𑇠"
+      "text": "਀⵿･ﾠ᲏ꯀ䷀𑇠"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "syriac",
+        "myanmar"
+      ],
+      "text": "ݏက𑭠ꨀ𑛐〿"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "malayalam",
+        "kannada"
+      ],
+      "text": "ഀ񀀀\u0000︰೿豈"
+    },
+    {
+      "scripts": [
+        "georgian",
+        "cherokee",
+        "devanagari"
+      ],
+      "text": "ⴀ𞠀ꦀꭰ𑭟︯"
     },
     {
       "scripts": [
         "cjk-jp",
-        "syriac",
-        "myanmar",
-        "devanagari"
-      ],
-      "text": "ݏ႟𑭟꧿𑛐぀"
-    },
-    {
-      "scripts": [
-        "malayalam",
-        "kannada"
-      ],
-      "text": "ഀ񀀀\u0000︯೿"
-    },
-    {
-      "scripts": [
-        "georgian",
-        "devanagari"
-      ],
-      "text": "ⴀ𞠀ꦀ꭯𑭟︯"
-    },
-    {
-      "scripts": [
         "cjk-kr",
         "tamil",
         "myanmar"
       ],
-      "text": "㈀ꥠ𑿀豈‍𑛐"
+      "text": "ㇿ꥿𑿀豈‍𑛐"
     },
     {
       "scripts": [
-        "cjk-kr",
         "arabic",
-        "syriac"
+        "georgian"
       ],
-      "text": "᐀ᄀﭐ܀"
+      "text": "᐀ჿ﷿ۿ"
     },
     {
       "scripts": [
-        "devanagari",
-        "myanmar"
+        "devanagari"
       ],
-      "text": "ॿ꧿"
+      "text": "ॿꨀ"
     },
     {
       "scripts": [
+        "cjk-sc",
         "armenian",
         "bengali"
       ],
-      "text": "﹐԰㏿᳀ঀ"
+      "text": "﹐԰㈀᳀ঀ"
     },
     {
       "scripts": [
-        "arabic"
+        "arabic",
+        "hebrew"
       ],
-      "text": "﬜ݐ"
+      "text": "יִݐ"
     },
     {
       "scripts": [
         "cjk-jp",
         "ethiopic",
         "sinhala",
-        "thai",
         "georgian",
         "devanagari"
       ],
-      "text": "ሀ඀฀ヿ⴯𑬀𞠀"
+      "text": "ሀ඀෿぀ⴀ𑬀𞠀"
     },
     {
       "scripts": [
         "cjk-sc",
         "tamil",
-        "bengali",
-        "ethiopic"
+        "bengali"
       ],
-      "text": "一𑿀ঀ𑈀꬯"
+      "text": "鿿𑿀ঀ𑈀ꬰ"
     },
     {
       "scripts": [
+        "mongolian",
         "georgian"
       ],
-      "text": "ᢰ1Ჿ"
+      "text": "᢯1Ა"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "kannada"
       ],
-      "text": "ㇰ＀೿"
+      "text": "㇯＀೿"
     },
     {
       "scripts": [
+        "ethiopic",
+        "myanmar",
         "khmer"
       ],
-      "text": "ⷠ𑚀꧟񀀀៿"
+      "text": "⷟𑚀ꧠ񀀀ក"
     },
     {
       "scripts": [
@@ -2049,9 +2051,10 @@
         "cjk-kr",
         "malayalam",
         "mongolian",
+        "khmer",
         "syriac"
       ],
-      "text": "⿿ꥠൿ𑭠𑙠᢯᠀܀"
+      "text": "⿿ꥠഀ𑭠𑙠᢯៿܀"
     },
     {
       "scripts": [
@@ -2059,7 +2062,7 @@
         "kannada",
         "myanmar"
       ],
-      "text": "೿1ꨀ가𑛿"
+      "text": "೿1꩟퟿𑛿"
     },
     {
       "scripts": [
@@ -2067,19 +2070,21 @@
         "tamil",
         "devanagari"
       ],
-      "text": "𑿀࡟𑬀ꥠ𠀀ﬀ"
+      "text": "𑿀߀𑬀꥿𠀀﬒"
     },
     {
       "scripts": [
+        "arabic",
         "thai",
-        "ethiopic",
-        "devanagari"
+        "ethiopic"
       ],
-      "text": "฀꬀ऀ"
+      "text": "฀꬯ࣿ"
     },
     {
-      "scripts": [],
-      "text": "㆐︀𑈀𑈀"
+      "scripts": [
+        "cjk-kr"
+      ],
+      "text": "㆏︯𑙟𑈀"
     },
     {
       "scripts": [
@@ -2087,15 +2092,15 @@
         "arabic",
         "telugu"
       ],
-      "text": "𿿿𑭠＀1﷿﹯౿"
+      "text": "𿿿𑭠＀1︀ﹰ౿"
     },
     {
       "scripts": [
         "cjk-jp",
-        "hebrew",
+        "arabic",
         "syriac"
       ],
-      "text": "ﭏ࡯𑇟ㇿ"
+      "text": "ﭐࡠ𑇟ㇰ"
     },
     {
       "scripts": [
@@ -2103,23 +2108,24 @@
         "lao",
         "kannada"
       ],
-      "text": "໿ݐݿꯀ೿"
+      "text": "໿ݐݿ꯿೿"
     },
     {
       "scripts": [
         "cjk-sc",
         "syriac"
       ],
-      "text": "一࡯"
+      "text": "鿿ࡠ"
     },
     {
       "scripts": [
+        "cjk-kr",
         "arabic",
         "georgian",
         "malayalam",
         "myanmar"
       ],
-      "text": "꥟ჿൿݐ𑫿⳿ꧠ"
+      "text": "ꥠႠഀݐ𑫿᳀꧿"
     },
     {
       "scripts": [
@@ -2127,17 +2133,17 @@
         "tamil",
         "ethiopic",
         "khmer",
-        "myanmar",
+        "tibetan",
         "armenian"
       ],
-      "text": "ࣿ௿𞟠᧿︯က֏"
+      "text": "ࣿ஀𞟠᧠︯࿿԰"
     },
     {
       "scripts": [
         "arabic",
         "ethiopic"
       ],
-      "text": "꬯ⷠۿ"
+      "text": "ꬰ⷟ۿ"
     },
     {
       "scripts": [
@@ -2146,9 +2152,9 @@
         "khmer",
         "telugu",
         "syriac",
-        "myanmar"
+        "tibetan"
       ],
-      "text": "　⷟៿ఀ𿿿܀ԯက"
+      "text": "⿿ⶀ៿ఀ𿿿܀ԯ࿿"
     },
     {
       "scripts": [
@@ -2156,16 +2162,16 @@
         "arabic",
         "bengali",
         "sinhala",
-        "gujarati"
+        "gurmukhi"
       ],
-      "text": "퟿৿඀𠀀︀઀﬜ࣿ"
+      "text": "퟿ঀ඀𠀀︯੿﬜ࡰ"
     },
     {
       "scripts": [
-        "armenian",
-        "devanagari"
+        "arabic",
+        "armenian"
       ],
-      "text": "԰ऀ"
+      "text": "԰ࣿ"
     },
     {
       "scripts": [
@@ -2173,7 +2179,7 @@
         "tamil",
         "khmer"
       ],
-      "text": "஀ᄀ꯿ក"
+      "text": "஀ᄀ가ក"
     },
     {
       "scripts": [
@@ -2185,39 +2191,41 @@
       "scripts": [
         "myanmar"
       ],
-      "text": "⿿꧿񀀀񀀀"
+      "text": "ⷠ꧿񀀀񀀀"
     },
     {
       "scripts": [
         "cjk-sc",
-        "syriac",
-        "ethiopic"
+        "arabic",
+        "syriac"
       ],
-      "text": "ݏ　﹯ㄯ꬯𑈀"
+      "text": "ݏ⿿ﹰ㄀ꬰ𑙟"
     },
     {
       "scripts": [
+        "cjk-sc",
         "tifinagh"
       ],
-      "text": "㏿񀀀𑚀⵿"
+      "text": "㈀񀀀𑚀ⴰ"
     },
     {
       "scripts": [
         "cjk-kr",
         "malayalam",
-        "georgian"
+        "ethiopic"
       ],
-      "text": "ഀ𒀀꥟ⴀ꫿퟿"
+      "text": "ഀ𒀀ꥠ⳿꬀퟿"
     },
     {
       "scripts": [
         "arabic",
-        "devanagari",
+        "syriac",
         "telugu",
         "lao",
+        "devanagari",
         "georgian"
       ],
-      "text": "ࡰऀ౿໿ꀀऀ᧟ჿ"
+      "text": "࡯ࣿఀ໿꣟ऀ᧟ჿ"
     },
     {
       "scripts": [
@@ -2225,24 +2233,25 @@
         "arabic",
         "hebrew"
       ],
-      "text": "ԯﾟ׿䷿ﭐ"
+      "text": "ԯﾟ׿一﷿"
     },
     {
       "scripts": [
-        "hebrew"
+        "hebrew",
+        "ethiopic"
       ],
-      "text": "ⷠꀀ֐"
+      "text": "⷟꣟֐"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
+        "hebrew",
         "khmer",
-        "mongolian",
         "georgian",
         "lao"
       ],
-      "text": "ㇿ가ក﬜𑙿⴯໿"
+      "text": "ㇰ가កיִ𑚀ⴀ຀"
     },
     {
       "scripts": [
@@ -2253,20 +2262,21 @@
         "myanmar",
         "georgian"
       ],
-      "text": "ༀ׿৿⵿က⴯"
+      "text": "ༀ׿ঀⴰကⴀ"
     },
     {
       "scripts": [
-        "tibetan"
+        "georgian",
+        "lao"
       ],
-      "text": "᳀ༀ"
+      "text": "Ჿ໿"
     },
     {
       "scripts": [
         "oriya",
         "armenian"
       ],
-      "text": "﬜‍଀֏᧟"
+      "text": "﬜‍଀֏ᢰ"
     },
     {
       "scripts": [
@@ -2274,39 +2284,38 @@
         "arabic",
         "oriya"
       ],
-      "text": "＀ࡰ୿꤀"
+      "text": "＀ࡰ୿꥟"
     },
     {
       "scripts": [
         "arabic",
         "lao",
-        "thai",
-        "mongolian"
+        "thai"
       ],
-      "text": "໿๿𑙿ࡰ"
+      "text": "໿฀𑚀ࡰ"
     },
     {
       "scripts": [
         "cjk-kr",
         "tamil",
-        "tibetan"
+        "lao"
       ],
-      "text": "஀㆏ༀ﬒"
+      "text": "஀㄰໿﬒"
     },
     {
       "scripts": [
-        "georgian"
+        "cjk-sc"
       ],
-      "text": "﬒ⴀㄯ"
+      "text": "﬒⳿㄀"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "hebrew",
         "lao",
         "cherokee"
       ],
-      "text": "໿᏿ﾟיִ"
+      "text": "໿Ꭰﾠיִ"
     },
     {
       "scripts": [
@@ -2314,7 +2323,7 @@
         "tifinagh",
         "myanmar"
       ],
-      "text": "⵿꣠𑛿﹯"
+      "text": "ꣿⴰ𑛿﹯"
     },
     {
       "scripts": [
@@ -2322,14 +2331,14 @@
         "syriac",
         "oriya"
       ],
-      "text": "﹐޿ࡠ୿䷀"
+      "text": "﹐޿ࡠ୿䷿"
     },
     {
       "scripts": [
         "cjk-kr",
         "devanagari"
       ],
-      "text": "㄰ऀ꤀"
+      "text": "㄰ऀ꥟"
     },
     {
       "scripts": [
@@ -2339,60 +2348,59 @@
     },
     {
       "scripts": [
-        "hebrew",
+        "arabic",
         "devanagari"
       ],
-      "text": "ﭏ𑬀"
+      "text": "ﭐ𑭟"
     },
     {
       "scripts": [
+        "cjk-kr",
         "tibetan",
         "tamil",
         "thai"
       ],
-      "text": "ༀ𑿀꯿﬜๿𑿀"
+      "text": "ༀ𑿀가﬜฀𑿀"
     },
     {
       "scripts": [
         "oriya"
       ],
-      "text": "߀⳿୿"
+      "text": "߀᳀୿"
+    },
+    {
+      "scripts": [
+        "mongolian",
+        "cherokee",
+        "georgian"
+      ],
+      "text": "᠀᏿ჿ"
+    },
+    {
+      "scripts": [],
+      "text": "᲏꯿"
     },
     {
       "scripts": [
         "cjk-kr",
-        "mongolian"
-      ],
-      "text": "᢯᐀ᄀ"
-    },
-    {
-      "scripts": [
+        "arabic",
+        "khmer",
         "georgian"
       ],
-      "text": "Ა꯿"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
-        "arabic",
-        "mongolian",
-        "tifinagh"
-      ],
-      "text": "﫿ۿ᠀豈ⴰ㆐㐀"
+      "text": "ﬀۿ៿﫿⴯㆏䶿"
     },
     {
       "scripts": [
         "khmer",
-        "lao"
+        "thai"
       ],
-      "text": "᧿຀"
+      "text": "᧿๿"
     },
     {
       "scripts": [
-        "cjk-kr",
         "tamil"
       ],
-      "text": "꥿𞠀𑿿"
+      "text": "ꦀ𞠀𑿿"
     },
     {
       "scripts": [
@@ -2401,111 +2409,114 @@
         "tamil",
         "thai"
       ],
-      "text": "᢯஀ 〿𑫿๿"
-    },
-    {
-      "scripts": [
-        "sinhala",
-        "myanmar",
-        "ethiopic"
-      ],
-      "text": "𑇿ꧠሀ"
+      "text": "᢯஀ 　𑫿๿"
     },
     {
       "scripts": [
         "cjk-kr",
+        "sinhala",
+        "myanmar"
+      ],
+      "text": "𑇿ꧠᇿ"
+    },
+    {
+      "scripts": [
+        "cjk-kr",
+        "myanmar",
         "georgian"
       ],
-      "text": "꩟㆏￝Ა"
+      "text": "ꩠ㄰￝Ა"
     },
     {
       "scripts": [
         "cjk-sc",
         "syriac",
-        "tibetan",
+        "lao",
         "mongolian"
       ],
-      "text": "𒀀﹐ݏༀ𑙠＀"
+      "text": "𒀀﹐ݏ໿𑙠･"
     },
     {
       "scripts": [
         "cjk-sc",
+        "ethiopic",
         "bengali",
         "syriac",
         "georgian"
       ],
-      "text": "꫿一৿㇯ࡠჿ𑫿"
+      "text": "꬀鿿৿㆐ࡠჿ𑫿"
     },
     {
       "scripts": [
         "cjk-kr"
       ],
-      "text": "a﬜𑜀㆏"
+      "text": "1﬜𑜀㆏"
     },
     {
       "scripts": [
         "cjk-jp",
+        "cjk-kr",
         "oriya",
-        "mongolian",
-        "tamil"
+        "mongolian"
       ],
-      "text": "㇯୿ﾟ񀀀𑙿஀ヿ"
+      "text": "㆐଀ﾠ񀀀𑙿୿぀"
     },
     {
       "scripts": [
-        "cjk-sc",
         "mongolian",
         "gujarati",
-        "armenian",
         "malayalam"
       ],
-      "text": "᠀઀ﬗ鿿ൿ﬘"
+      "text": "᠀઀﬘ꀀഀ﬜"
     },
     {
       "scripts": [
+        "ethiopic",
         "tamil",
         "devanagari"
       ],
-      "text": "﹐𞟟𑿿\u0000꣟ॿ"
+      "text": "﹐𞟠𑿿\u0000꣠ॿ"
     },
     {
       "scripts": [
-        "cjk-sc",
         "malayalam",
-        "ethiopic"
+        "ethiopic",
+        "kannada",
+        "khmer"
       ],
-      "text": "䶿ൿ𑙟𞟿1ഀᨀ"
+      "text": "䷀ഀ𑙟𞟿1೿᧿"
     },
     {
       "scripts": [
         "cjk-jp"
       ],
-      "text": "㈀ㇿ"
+      "text": "ㇿㇰ"
     },
     {
       "scripts": [
-        "gurmukhi"
+        "bengali"
       ],
-      "text": "਀"
+      "text": "৿"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cherokee"
       ],
-      "text": "㄀ ᏿𑈀⳿"
+      "text": "ヿ Ꭰ𑈀᳀"
     },
     {
       "scripts": [
         "cjk-kr",
         "myanmar"
       ],
-      "text": "ￜ﬒꧿ꧠ﬘　𿿿"
+      "text": "ￜ﬒ꨀ꧿﬜⿿񀀀"
     },
     {
       "scripts": [
-        "lao"
+        "thai"
       ],
-      "text": "຀"
+      "text": "๿"
     },
     {
       "scripts": [
@@ -2522,11 +2533,11 @@
         "khmer",
         "thai"
       ],
-      "text": "ㇿꨀꩠ𑚀౿꬀៿฀"
+      "text": "ㇰ꩟ꩿ𑛏ఀ꬯ក฀"
     },
     {
       "scripts": [],
-      "text": "᝿"
+      "text": "᐀"
     },
     {
       "scripts": [
@@ -2540,22 +2551,22 @@
         "malayalam",
         "khmer"
       ],
-      "text": "﬘ꧠൿ៿𑛐"
+      "text": "﬜꧿ൿក𑛐"
     },
     {
       "scripts": [
+        "sinhala",
         "lao",
         "syriac"
       ],
-      "text": "𑇟຀꭯ꯀ࡯"
+      "text": "𑇠຀꭯ꯀ࡯"
     },
     {
       "scripts": [
         "cjk-jp",
-        "cjk-kr",
         "khmer"
       ],
-      "text": "⿿ꪀ꥿ㇿ᧿"
+      "text": "⿿꫿ꦀㇰ᧠"
     },
     {
       "scripts": [
@@ -2565,22 +2576,23 @@
     },
     {
       "scripts": [
-        "tifinagh",
+        "cjk-kr",
+        "devanagari",
+        "georgian",
         "mongolian",
-        "ethiopic",
-        "bengali"
+        "ethiopic"
       ],
-      "text": "꣟ⴰ᠀᎟ঀሀ"
+      "text": "꣠⴯᠀᎟ॿᇿ"
     },
     {
       "scripts": [
+        "cjk-kr",
         "georgian",
-        "ethiopic",
         "gurmukhi",
         "devanagari",
         "khmer"
       ],
-      "text": "㆐ჿሀ﬘੿𑭟៿"
+      "text": "㆏ჿᇿ﬘੿𑭟ក"
     },
     {
       "scripts": [
@@ -2588,14 +2600,14 @@
         "ethiopic",
         "tibetan"
       ],
-      "text": "𑿿⷟࿿"
+      "text": "𑿿ⶀ࿿"
     },
     {
       "scripts": [
         "arabic",
         "myanmar"
       ],
-      "text": "﬜𑛿ݿ"
+      "text": "﬜𑛿ݐ"
     },
     {
       "scripts": [
@@ -2603,13 +2615,13 @@
         "arabic",
         "syriac"
       ],
-      "text": "܀﷿꥿･࡟ࣿ"
+      "text": "܀︀꥿･࡟ࣿ"
     },
     {
       "scripts": [
         "cjk-sc"
       ],
-      "text": "豈"
+      "text": "﫿"
     },
     {
       "scripts": [
@@ -2620,26 +2632,27 @@
     },
     {
       "scripts": [
+        "cjk-sc",
         "arabic",
         "devanagari",
         "thaana"
       ],
-      "text": "𑜀𑬀㇯ࣿހ"
+      "text": "𑜀𑬀㆐ࡰހ"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr"
       ],
-      "text": "ㇿᇿ"
+      "text": "ㇰᇿ"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-jp",
         "malayalam",
         "gujarati"
       ],
-      "text": "𠀀㈀㄰ꯀ񀀀 ഀ૿"
+      "text": "𠀀ㇿㄯꯀ񀀀 ഀ઀"
     },
     {
       "scripts": [
@@ -2656,9 +2669,9 @@
         "tibetan",
         "cherokee",
         "sinhala",
-        "mongolian"
+        "khmer"
       ],
-      "text": "࿿᲏᏿ﬀ඀䷀᠀"
+      "text": "࿿᲏᏿ﬀ඀䷿៿"
     },
     {
       "scripts": [
@@ -2673,7 +2686,7 @@
         "cherokee",
         "myanmar"
       ],
-      "text": "鿿Ꭰ́䶿𑜀𑛿𑛿𠀀"
+      "text": "ꀀᎠ́䷀𑫿𑛿𑛿𠀀"
     },
     {
       "scripts": [
@@ -2683,7 +2696,7 @@
         "thai",
         "devanagari"
       ],
-      "text": "꯿࿿𞟿฀＀꣠"
+      "text": "꯿࿿𞟿฀＀ꣿ"
     },
     {
       "scripts": [
@@ -2692,14 +2705,14 @@
         "khmer",
         "cherokee"
       ],
-      "text": "1޿៿᏿぀㐀񀀀᧿"
+      "text": "1޿៿Ꭰ぀䶿񀀀᧠"
     },
     {
       "scripts": [
         "arabic",
         "hebrew"
       ],
-      "text": "꤀֐ۿ"
+      "text": "꥟֐ۿ"
     },
     {
       "scripts": [
@@ -2707,48 +2720,51 @@
         "arabic",
         "hebrew"
       ],
-      "text": "﻿﬜ｦ一぀יִ"
+      "text": "﻿﬜ｦ鿿〿יִ"
     },
     {
       "scripts": [
         "cjk-sc",
+        "arabic",
         "georgian",
         "cherokee"
       ],
-      "text": "㏿﹯‍＀ ⴯᏿"
+      "text": "㈀ﹰ‍＀豈 ⴀᎠ"
     },
     {
       "scripts": [
         "cjk-jp",
         "ethiopic",
         "syriac",
-        "khmer",
-        "cherokee"
+        "khmer"
       ],
-      "text": "＀𞟿ｦݏ⳿៿ꮿ𑾿"
+      "text": "･𞟿ﾟݏ᳀កꯀ𑾿"
     },
     {
       "scripts": [
         "arabic",
         "mongolian",
+        "armenian",
+        "cherokee",
         "gurmukhi"
       ],
-      "text": "᢯﬒ꦀ᐀ۿ੿"
+      "text": "᠀ﬓ꧟᏿ۿ੿"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
+        "thaana",
         "gurmukhi"
       ],
-      "text": "߀߀가਀ﾟ"
+      "text": "޿߀퟿਀ﾟ"
     },
     {
       "scripts": [
         "cjk-sc",
         "myanmar"
       ],
-      "text": "𿿿߀႟　𑛿"
+      "text": "𿿿߀က⿿𑜀"
     },
     {
       "scripts": [
@@ -2759,48 +2775,48 @@
     },
     {
       "scripts": [
-        "myanmar",
+        "tibetan",
         "khmer"
       ],
-      "text": "ကកԯ᧠"
+      "text": "࿿᝿ԯ᧠"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
-        "malayalam",
+        "kannada",
+        "cherokee",
         "armenian"
       ],
-      "text": "ഀ᐀᲏㐀؀֏"
+      "text": "೿᏿ᨀ䶿؀԰"
     },
     {
       "scripts": [
-        "cjk-sc",
-        "georgian",
+        "cjk-jp",
         "khmer"
       ],
-      "text": "񀀀Ა一៿‍㈀"
+      "text": "񀀀᲏鿿ក‍ㇿ"
     },
     {
       "scripts": [
         "cjk-kr",
         "arabic",
-        "myanmar"
+        "myanmar",
+        "georgian"
       ],
-      "text": "﷿ꩠ䶿㆏﷿᳀"
+      "text": "︀ꩿ䷀㄰﷿Ჿ"
     },
     {
       "scripts": [
-        "cjk-sc",
         "khmer"
       ],
-      "text": "鿿𞠀៿"
+      "text": "ꀀ𞠀ក"
     },
     {
       "scripts": [
-        "gujarati"
+        "gurmukhi"
       ],
-      "text": "઀"
+      "text": "੿"
     },
     {
       "scripts": [
@@ -2809,49 +2825,46 @@
         "cherokee",
         "syriac"
       ],
-      "text": "𑛐ꭰ𑈀ࡠݐ"
+      "text": "𑛐ꮿ𑙟ࡠݐ"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "arabic",
         "tifinagh"
       ],
-      "text": "⵿ﹰ﹯ﾟ"
+      "text": "⵿ﹰﹰﾠ"
     },
     {
       "scripts": [
         "cjk-kr",
         "oriya",
-        "devanagari",
-        "khmer"
+        "devanagari"
       ],
-      "text": "୿𑭟꣠᧠ￜ　𿿿"
+      "text": "଀𑭟ꣿ᧟ￜ⿿𿿿"
     },
     {
       "scripts": [
-        "georgian",
         "ethiopic",
-        "tibetan",
-        "devanagari",
+        "lao",
         "oriya"
       ],
-      "text": "Ა⷟᲏﹐ༀꣿ୿"
+      "text": "᲏ⶀᨀ﹐໿꤀୿"
     },
     {
       "scripts": [
         "cjk-jp",
         "ethiopic"
       ],
-      "text": "ㇿ񀀀᎟"
+      "text": "ㇰ񀀀ሀ"
     },
     {
       "scripts": [
         "cjk-sc",
-        "georgian",
-        "tamil"
+        "tamil",
+        "mongolian"
       ],
-      "text": "𿿿㐀ⴀ௿𑙟\u0000"
+      "text": "𿿿䶿⳿௿𑙠\u0000"
     },
     {
       "scripts": [
@@ -2859,76 +2872,73 @@
         "bengali",
         "ethiopic",
         "gurmukhi",
-        "cherokee",
         "myanmar"
       ],
-      "text": "৿᎟਀ꮿ﹐က꧿֐"
+      "text": "ঀ᎟਀ꯀ﹯ကꨀ֐"
     },
     {
       "scripts": [
-        "cjk-jp",
         "cjk-kr",
         "sinhala",
         "tamil",
         "devanagari",
-        "tibetan"
+        "lao"
       ],
-      "text": "඀௿ॿᇿㇰ一ༀ"
+      "text": "඀௿ॿᄀ㇯鿿໿"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "syriac",
         "myanmar"
       ],
-      "text": "ㇰݏ𑫿㆐႟꤀꤀"
+      "text": "㇯ݏ𑫿㆏႟꥟꥟"
     },
     {
       "scripts": [
+        "cjk-kr",
         "devanagari",
-        "lao",
+        "thai",
         "armenian",
         "malayalam",
         "ethiopic"
       ],
-      "text": "꥟𑬀຀ﬗഀ⷟"
+      "text": "ꥠ𑬀๿ﬗഀⶀ"
     },
     {
       "scripts": [
         "cjk-jp",
         "cherokee"
       ],
-      "text": "㏿ㇿ𑛏᏿𞟟"
+      "text": "㈀ㇰ𑛏᏿𞟟"
     },
     {
       "scripts": [
-        "cjk-kr",
-        "ethiopic"
+        "cjk-kr"
       ],
-      "text": "ꦀᇿ꬯"
+      "text": "꧟ᄀꬰ"
     },
     {
       "scripts": [
         "cjk-sc",
+        "myanmar",
         "ethiopic",
-        "mongolian",
-        "myanmar"
+        "mongolian"
       ],
-      "text": "꧟ሀ𑜀‍᢯񀀀一𑛐"
+      "text": "ꧠሀ𑜀‍᠀񀀀鿿𑛿"
     },
     {
       "scripts": [
         "tifinagh"
       ],
-      "text": "𑜀⵿"
+      "text": "𑫿⵿"
     },
     {
       "scripts": [
         "mongolian",
-        "tamil",
         "ethiopic"
       ],
-      "text": "𑙠𑿿⷟"
+      "text": "𑙿𒀀ⶀ"
     },
     {
       "scripts": [
@@ -2939,52 +2949,57 @@
         "tibetan",
         "devanagari"
       ],
-      "text": "᢯᧿㐀ﹰ࿿⳿᲏𑭟"
+      "text": "᠀᧿䶿ﹰ࿿᳀ᨀ𑭟"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "devanagari"
+      ],
+      "text": "᳀᳀︀𠀀ऀ㇯ᢰ"
     },
     {
       "scripts": [
         "cjk-jp",
-        "devanagari"
-      ],
-      "text": "᳀᳀︀𠀀ऀㇰ᧟"
-    },
-    {
-      "scripts": [
+        "cjk-kr",
         "arabic",
         "mongolian",
         "myanmar",
         "armenian"
       ],
-      "text": "﻿㄀᠀꯿ꩠﬓ"
+      "text": "﻿ヿ᠀가ꩿﬓ"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "hebrew",
         "tifinagh",
-        "thai"
+        "thai",
+        "armenian"
       ],
-      "text": "񀀀⵿᧟יִ぀๿﬒䷀"
+      "text": "񀀀⵿ᢰיִ〿฀ﬓ䷿"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
+        "mongolian",
         "lao",
         "cherokee"
       ],
-      "text": "⿿ᢰ຀Ꭰㇰ"
+      "text": "ⷠ᢯຀Ꭰ㇯"
     },
     {
       "scripts": [],
-      "text": "᝿"
+      "text": "᐀"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "syriac",
+        "mongolian",
         "myanmar"
       ],
-      "text": "ݏㇰㄯᢰ𞟟ㄯꩿ"
+      "text": "ݏ㇯㄀᢯𞟟ㄯꩿ"
     },
     {
       "scripts": [
@@ -2996,27 +3011,26 @@
       "scripts": [
         "cjk-sc",
         "sinhala",
-        "lao"
+        "lao",
+        "myanmar"
       ],
-      "text": "﫿𑇠຀꧟𑙟㐀"
+      "text": "ﬀ𑇠຀ꧠ𑙟䶿"
     },
     {
       "scripts": [
-        "cjk-kr",
         "myanmar",
         "tamil",
         "malayalam"
       ],
-      "text": "꥿႟ꀀ𑿿ഀ"
+      "text": "ꦀက꣟𑿿ഀ"
     },
     {
       "scripts": [
-        "cjk-kr",
-        "khmer",
+        "cjk-jp",
         "gujarati",
         "kannada"
       ],
-      "text": "꥿᧠૿ꦀﬀ･ಀ᧠"
+      "text": "ꦀ᧟૿꧟﬒ｦಀ᧟"
     },
     {
       "scripts": [],
@@ -3028,15 +3042,16 @@
         "mongolian",
         "syriac"
       ],
-      "text": "᲏᐀￝᢯࡯ݐ︯"
+      "text": "ᨀ᐀𑇟᠀࡯ݐ︯"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-jp",
+        "hebrew",
         "armenian",
         "mongolian"
       ],
-      "text": "㄰㈀֏﬜᢯𞠀"
+      "text": "ㄯㇿ֏יִ᢯🿿"
     },
     {
       "scripts": [
@@ -3046,24 +3061,24 @@
         "oriya",
         "lao"
       ],
-      "text": "޿ऀ୿𑭠׿׿຀ऀ"
+      "text": "ހऀ଀𑾿׿׿຀ऀ"
     },
     {
       "scripts": [
         "cjk-jp",
+        "cjk-kr",
         "arabic",
         "myanmar"
       ],
-      "text": "ࣿ꥟𑙟ㇿ𑛐"
+      "text": "ࣿꥠ𑙟ㇰ𑛐"
     },
     {
       "scripts": [
+        "cjk-kr",
         "lao",
-        "georgian",
-        "thaana",
-        "ethiopic"
+        "thaana"
       ],
-      "text": "꧟໿Აހሀ"
+      "text": "꧟໿᲏ހᇿ"
     },
     {
       "scripts": [
@@ -3072,31 +3087,33 @@
         "tibetan",
         "tamil"
       ],
-      "text": "઀ༀ௿〿ꀀ"
+      "text": "઀ༀ஀　꣟"
     },
     {
       "scripts": [
         "arabic",
+        "hebrew",
         "khmer",
         "thai"
       ],
-      "text": "᧠ﹰ๿﬜𞠀𑭠"
+      "text": "᧠﻿฀יִ𞠀𑾿"
     },
     {
       "scripts": [
-        "mongolian",
+        "khmer",
         "gurmukhi",
         "sinhala"
       ],
-      "text": "᠀਀𑚀඀"
+      "text": "៿਀𑚀඀"
     },
     {
       "scripts": [
         "cjk-sc",
         "cherokee",
-        "tifinagh"
+        "tifinagh",
+        "mongolian"
       ],
-      "text": "㇯ꭰ　⵿ᢰ𑾿一"
+      "text": "㆐ꮿ　⵿᢯𑾿鿿"
     },
     {
       "scripts": [
@@ -3105,44 +3122,49 @@
         "thaana",
         "devanagari"
       ],
-      "text": "񀀀〿ㄯ฀𠀀޿ऀ𑙟"
+      "text": "񀀀　㄀฀𠀀޿ऀ𑙟"
     },
     {
       "scripts": [
         "cjk-jp",
+        "arabic",
         "tifinagh",
-        "gurmukhi"
+        "bengali"
       ],
-      "text": "⵿ヿ਀﹯"
+      "text": "⵿぀৿ﹰ"
     },
     {
       "scripts": [
-        "sinhala",
+        "cjk-sc",
         "syriac",
         "thai"
       ],
-      "text": "𑇿񀀀ݏꦀ฀"
+      "text": "𑈀񀀀ݏ꧟豈฀"
     },
     {
       "scripts": [
+        "cjk-jp",
         "sinhala",
         "georgian",
-        "myanmar",
         "cherokee",
         "ethiopic"
       ],
-      "text": "𑇿Ჿ𑛿ꭰሀ㈀1"
-    },
-    {
-      "scripts": [],
-      "text": "ㄯᢰ"
+      "text": "𑇿Ა𑜀ꮿሀㇿ1"
     },
     {
       "scripts": [
+        "cjk-sc",
+        "mongolian"
+      ],
+      "text": "㄀᢯"
+    },
+    {
+      "scripts": [
+        "cjk-kr",
         "ethiopic",
         "armenian"
       ],
-      "text": "﬒﹐꬀ﬓ꥟"
+      "text": "﬒﹯꬯ﬗꥠ"
     },
     {
       "scripts": [
@@ -3150,79 +3172,78 @@
         "mongolian",
         "devanagari"
       ],
-      "text": "𑙿ꦀꣿᢰヿ🿿"
+      "text": "𑙿ꦀꣿᢰ぀🿿"
     },
     {
       "scripts": [
         "cjk-kr",
+        "arabic",
         "ethiopic",
-        "thaana",
         "myanmar"
       ],
-      "text": "꬀⷟ހ𑫿𑛿ꥠ⿿𠀀"
+      "text": "꬯⷟ݿ𑫿𑛿꥿⿿𠀀"
     },
     {
       "scripts": [
         "cjk-sc",
-        "mongolian",
         "georgian"
       ],
-      "text": "᲏𑙿𑭠〿ჿꯀ﬜🿿"
+      "text": "ᨀ𑚀𑾿　Ⴀ꯿﬜🿿"
     },
     {
-      "scripts": [],
-      "text": "𑇟ꪀ‍"
+      "scripts": [
+        "sinhala"
+      ],
+      "text": "𑇠꫿‍"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "myanmar",
+        "telugu"
+      ],
+      "text": "ㄯက౿"
     },
     {
       "scripts": [
         "cjk-kr",
-        "myanmar",
-        "kannada"
-      ],
-      "text": "㄰ကಀ"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
         "syriac"
       ],
-      "text": "㐀ݏ㆐‍"
+      "text": "䶿ݏ㆏‍"
     },
     {
       "scripts": [
+        "cjk-kr",
         "mongolian",
-        "cherokee",
-        "ethiopic",
         "armenian",
         "kannada"
       ],
-      "text": "ԯ𑙿ꮿሀꬰ֏ಀꯀ"
+      "text": "ԯ𑙿ꯀᇿꬰ֏ಀ꯿"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
         "ethiopic",
-        "tamil",
+        "tifinagh",
         "devanagari"
       ],
-      "text": "﫿𞟠؀ⶀ𑿿ऀ"
+      "text": "﫿𞟠؀⵿𒀀ऀ"
     },
     {
       "scripts": [
         "hebrew",
         "georgian",
-        "armenian",
-        "myanmar"
+        "armenian"
       ],
-      "text": "֐Ჿﬓ꯿꧿"
+      "text": "֐Ჿﬓ꯿ꨀ"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "thaana"
       ],
-      "text": "･޿"
+      "text": "ｦ޿"
     },
     {
       "scripts": [
@@ -3233,23 +3254,23 @@
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
         "myanmar"
       ],
-      "text": "႟꤀㄰"
+      "text": "႟꥟ㄯ"
     },
     {
       "scripts": [
         "cjk-jp"
       ],
-      "text": " ䷿aｦ䷿"
+      "text": " 一aﾟ一"
     },
     {
       "scripts": [
         "arabic",
-        "ethiopic"
+        "tifinagh"
       ],
-      "text": "ⶀۿ￝"
+      "text": "⵿ۿ𑇟"
     },
     {
       "scripts": [
@@ -3258,15 +3279,14 @@
         "cherokee",
         "myanmar"
       ],
-      "text": "𑬀ꭰ𑛿＀㏿𞟟"
+      "text": "𑬀ꮿ𑛿＀㈀𞟟"
     },
     {
       "scripts": [
         "devanagari",
-        "khmer",
         "sinhala"
       ],
-      "text": "𑭟⳿ក𑇠𑾿"
+      "text": "𑭟᳀᝿𑇿𑾿"
     },
     {
       "scripts": [
@@ -3275,29 +3295,30 @@
         "khmer",
         "syriac"
       ],
-      "text": "႟豈᧿〿ݏ"
+      "text": "က﫿᧿　ݏ"
     },
     {
       "scripts": [
-        "tifinagh"
+        "georgian"
       ],
-      "text": "ⴰ"
+      "text": "⴯"
     },
     {
       "scripts": [
         "arabic",
         "ethiopic",
-        "mongolian"
+        "khmer"
       ],
-      "text": "꬀᠀﷿﷿"
+      "text": "꬀៿﷿︀"
     },
     {
       "scripts": [
         "cjk-kr",
         "sinhala",
-        "devanagari"
+        "devanagari",
+        "georgian"
       ],
-      "text": "𑇿一ॿ᳀가"
+      "text": "𑇿鿿ऀᲿ퟿"
     },
     {
       "scripts": [
@@ -3316,7 +3337,7 @@
         "syriac",
         "gujarati"
       ],
-      "text": "᳀鿿ൿ܀𿿿꯿𞟟઀"
+      "text": "᳀ꀀഀ܀𿿿꯿𞟟઀"
     },
     {
       "scripts": [
@@ -3331,62 +3352,62 @@
         "arabic",
         "myanmar"
       ],
-      "text": "᳀ꧠԯ･ㄯۿݐ〿"
+      "text": "᳀꧿ԯ･㄀ۿݐ　"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr",
         "arabic",
         "tamil"
       ],
-      "text": "́ㄯ㄀가ݐ௿㈀豈"
+      "text": "́㄀ヿ가ݐ௿ㇿ﫿"
     },
     {
       "scripts": [
-        "cjk-sc",
         "arabic",
-        "georgian",
+        "devanagari",
         "tifinagh"
       ],
-      "text": "꣟　ⴀ⵿\u0000ݿ"
+      "text": "꣠⿿⳿ⴰ\u0000ݿ"
     },
     {
       "scripts": [
         "georgian",
         "syriac",
-        "lao",
-        "ethiopic"
+        "thai"
       ],
-      "text": "́ꬰ⴯Ჿ᳀܀຀꬯"
+      "text": "́꭯ⴀᲐᲿ܀๿ꬰ"
     },
     {
       "scripts": [
         "cjk-sc"
       ],
-      "text": "︰ꀀ "
+      "text": "︰꣟́"
     },
     {
       "scripts": [
         "cjk-kr",
         "ethiopic"
       ],
-      "text": "𞟿ꪀ𑾿￝ￜ"
+      "text": "𞟿꫿𑾿￝ￜ"
     },
     {
       "scripts": [
         "cjk-sc"
       ],
-      "text": "︰"
+      "text": "﹏"
     },
     {
       "scripts": [
         "arabic",
         "devanagari",
         "georgian",
+        "mongolian",
         "armenian",
         "ethiopic"
       ],
-      "text": "ऀ⴯ݐᢰ֏᎟"
+      "text": "ऀⴀݐ᢯֏ሀ"
     },
     {
       "scripts": [
@@ -3394,44 +3415,46 @@
         "arabic",
         "malayalam"
       ],
-      "text": "a㏿㐀ഀ⳿ۿ᲏"
+      "text": "a㈀䶿ഀ᳀ۿᨀ"
     },
     {
       "scripts": [
-        "arabic",
+        "cjk-sc",
         "georgian",
         "ethiopic",
         "lao"
       ],
-      "text": "Ჿ᎟຀𑾿﻿﬒"
+      "text": "Ჿሀ຀𑾿＀﬒"
     },
     {
       "scripts": [
-        "cjk-kr",
         "sinhala",
-        "ethiopic"
+        "ethiopic",
+        "mongolian"
       ],
-      "text": "꥿෿᝿꬀𑙟"
+      "text": "ꦀ෿᐀꬀𑙠"
     },
     {
       "scripts": [
         "arabic",
-        "tifinagh"
+        "tifinagh",
+        "syriac"
       ],
-      "text": "꤀ۿ⵿ࡰ"
+      "text": "꥟ۿ⵿࡯"
     },
     {
       "scripts": [
         "arabic",
         "myanmar"
       ],
-      "text": "ࣿ1᲏ကﹰ"
+      "text": "ࣿ1᲏က﻿"
     },
     {
       "scripts": [
+        "georgian",
         "khmer"
       ],
-      "text": "ꬰ꥟ꪀ᳀᧿"
+      "text": "꭯꥟꫿Ჿ᧠"
     },
     {
       "scripts": [
@@ -3445,13 +3468,13 @@
         "khmer",
         "kannada"
       ],
-      "text": "᧿೿︯＀"
+      "text": "᧿೿︯･"
     },
     {
       "scripts": [
         "myanmar"
       ],
-      "text": "ꩠ﬜"
+      "text": "ꩿ﬜"
     },
     {
       "scripts": [
@@ -3461,28 +3484,27 @@
     },
     {
       "scripts": [
-        "cjk-kr",
-        "ethiopic",
         "oriya",
         "mongolian",
         "cherokee",
         "malayalam"
       ],
-      "text": "𑚀퟿꬯଀᢯ꯀ᏿ഀ"
+      "text": "𑚀ꬰ଀᢯꯿᏿ഀ"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
-        "arabic"
+        "syriac"
       ],
-      "text": "ࡰ一ԯㇿ一𑇟ᄀ⿿"
+      "text": "࡯鿿ԯㇰ一𑇟ᄀ⿿"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr"
       ],
-      "text": "㇯가︯㈀"
+      "text": "㆐가︯ㇿ"
     },
     {
       "scripts": [
@@ -3490,7 +3512,7 @@
         "syriac",
         "malayalam"
       ],
-      "text": "ࡠൿ￝𒀀יִ"
+      "text": "ࡠൿ𑇟𒀀ﭏ"
     },
     {
       "scripts": [
@@ -3498,86 +3520,81 @@
         "oriya",
         "tamil"
       ],
-      "text": "୿𑚀஀￝一‍"
+      "text": "଀𑚀஀￝鿿‍"
     },
     {
       "scripts": [
         "cjk-jp",
-        "cjk-kr",
         "oriya",
         "kannada"
       ],
-      "text": "ㇿ୿೿꥿ㇿꦀ"
+      "text": "ㇿ୿೿ꦀㇰ꧟"
     },
     {
       "scripts": [
         "ethiopic",
         "myanmar"
       ],
-      "text": "⷟꧿ꯀ"
+      "text": "ⶀ꧿꯿"
     },
     {
       "scripts": [
-        "hebrew"
+        "arabic"
       ],
-      "text": "᝿ﭏ"
+      "text": "᐀ﭐ"
     },
     {
       "scripts": [
-        "cjk-kr",
         "arabic",
         "tifinagh",
         "khmer",
         "myanmar",
-        "lao"
+        "lao",
+        "georgian"
       ],
-      "text": "⵿ⷠ᧿ꧠ﹐຀ᄀﭐ"
-    },
-    {
-      "scripts": [
-        "syriac"
-      ],
-      "text": "꥟ࡠ"
+      "text": "ⷠⴰ᧠꧿﹯຀ჿ﷿"
     },
     {
       "scripts": [],
-      "text": "꩟䷀"
+      "text": "꥟࡟"
+    },
+    {
+      "scripts": [
+        "myanmar"
+      ],
+      "text": "ꩠ䷿"
     },
     {
       "scripts": [
         "ethiopic",
-        "tibetan",
+        "lao",
         "oriya"
       ],
-      "text": "ሀ𑜀ༀ୿"
+      "text": "ሀ𑫿໿୿"
     },
     {
       "scripts": [
-        "cjk-sc",
         "ethiopic",
-        "sinhala",
         "thai"
       ],
-      "text": "࡟ⶀ񀀀𞟿﹏𑇿฀"
+      "text": "࡟ⶀ񀀀𞟿﹐𑈀฀"
     },
     {
       "scripts": [
         "arabic",
         "ethiopic"
       ],
-      "text": "⷟ࡰ䷀᳀\u0000𞟠؀"
+      "text": "ⶀࡰ䷿᳀\u0000𞟿؀"
     },
     {
       "scripts": [
         "cjk-sc"
       ],
-      "text": "︰"
+      "text": "﹏"
     },
     {
-      "scripts": [
-        "mongolian"
-      ],
-      "text": "𑙿꤀"
+      "scripts": [],
+      "text": "𑚀꥟"
     },
     {
       "scripts": [
@@ -3592,63 +3609,61 @@
         "mongolian",
         "lao"
       ],
-      "text": "𑙠ﬀꥠ຀ￜ"
-    },
-    {
-      "scripts": [
-        "arabic",
-        "hebrew",
-        "georgian",
-        "sinhala",
-        "tifinagh",
-        "myanmar"
-      ],
-      "text": "ⴀ𑇿⵿﻿￝יִ႟ "
-    },
-    {
-      "scripts": [
-        "cjk-kr",
-        "georgian",
-        "devanagari",
-        "malayalam"
-      ],
-      "text": "Ჿ一꥿＀꣠ൿ"
-    },
-    {
-      "scripts": [
-        "thaana",
-        "armenian"
-      ],
-      "text": "﬜޿ﬗ᲏"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
-        "lao"
-      ],
-      "text": "ᨀㇰ鿿﹐໿︯"
+      "text": "𑙿﬒꥿຀￝"
     },
     {
       "scripts": [
         "cjk-sc",
         "hebrew",
-        "ethiopic"
+        "tifinagh",
+        "myanmar"
       ],
-      "text": "ꯀሀ֐꩟鿿࡟࡟"
+      "text": "⳿𑈀ⴰ＀𑇟יִ႟ "
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
+        "georgian",
+        "devanagari",
+        "malayalam"
+      ],
+      "text": "Ა鿿ꦀ＀ꣿഀ"
+    },
+    {
+      "scripts": [
+        "thaana"
+      ],
+      "text": "﬜ހ﬘᲏"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "khmer",
+        "lao"
+      ],
+      "text": "᧿㇯ꀀ﹯໿︯"
+    },
+    {
+      "scripts": [
+        "hebrew",
+        "ethiopic",
+        "myanmar"
+      ],
+      "text": "꯿ሀ֐ꩠꀀ࡟࡟"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
         "arabic",
         "gurmukhi",
         "ethiopic",
         "mongolian"
       ],
-      "text": "਀豈〿꬀ۿ꥿𑙠〿"
+      "text": "਀豈　꬯؀ꦀ𑙿　"
     },
     {
       "scripts": [],
-      "text": "䷀"
+      "text": "䷿"
     },
     {
       "scripts": [
@@ -3658,22 +3673,27 @@
       "text": "ჿഀ𑫿"
     },
     {
-      "scripts": [],
-      "text": "᐀"
+      "scripts": [
+        "cherokee"
+      ],
+      "text": "᏿"
     },
     {
       "scripts": [
         "mongolian",
         "lao",
         "tibetan",
-        "malayalam",
-        "cherokee"
+        "kannada",
+        "ethiopic"
       ],
-      "text": "𑙠຀࿿ഀᎠ𑈀"
+      "text": "𑙿຀ༀ೿᎟𑙟"
     },
     {
-      "scripts": [],
-      "text": "꯿﹯"
+      "scripts": [
+        "cjk-kr",
+        "arabic"
+      ],
+      "text": "가ﹰ"
     },
     {
       "scripts": [
@@ -3688,42 +3708,44 @@
         "hebrew",
         "bengali"
       ],
-      "text": "𿿿׿ヿﾠﾟঀ"
+      "text": "𿿿׿぀ￜﾠঀ"
     },
     {
       "scripts": [
-        "gurmukhi",
-        "tibetan"
+        "cjk-jp",
+        "bengali",
+        "lao"
       ],
-      "text": "㄀਀ༀ"
+      "text": "ヿ৿໿"
     },
     {
       "scripts": [
-        "arabic",
-        "sinhala",
-        "myanmar"
+        "cjk-sc",
+        "myanmar",
+        "mongolian"
       ],
-      "text": "𑇿﻿႟ᢰ񀀀"
+      "text": "𑈀＀႟᢯񀀀"
     },
     {
       "scripts": [
         "gujarati",
         "armenian"
       ],
-      "text": "઀﹯ﬓ"
+      "text": "઀﹯ﬗ"
     },
     {
       "scripts": [
         "cjk-kr",
         "cherokee"
       ],
-      "text": "ꭰ가"
+      "text": "ꮿ퟿"
     },
     {
       "scripts": [
-        "cjk-sc"
+        "cjk-sc",
+        "ethiopic"
       ],
-      "text": "꫿･︯"
+      "text": "꬀･︯"
     },
     {
       "scripts": [
@@ -3745,27 +3767,26 @@
     {
       "scripts": [
         "cjk-jp",
-        "cherokee",
+        "ethiopic",
         "lao",
         "georgian"
       ],
-      "text": "･Ꭰ໿Ა豈🿿ヿ"
+      "text": "･᎟຀Ა豈🿿぀"
     },
     {
       "scripts": [
         "cjk-sc",
-        "myanmar",
         "lao",
-        "devanagari",
+        "myanmar",
         "gurmukhi"
       ],
-      "text": "ꩿ໿﫿ꣿ𑛿਀ꯀ"
+      "text": "ꪀ຀﫿꤀𑛿਀ꯀ"
     },
     {
       "scripts": [
-        "ethiopic"
+        "cjk-kr"
       ],
-      "text": "⳿ሀ"
+      "text": "᳀ᇿ"
     },
     {
       "scripts": [
@@ -3773,7 +3794,7 @@
         "thai",
         "georgian"
       ],
-      "text": "ݿݐ๿ჿ࡟񀀀"
+      "text": "ݿݐ฀Ⴀ߀񀀀"
     },
     {
       "scripts": [
@@ -3781,13 +3802,13 @@
         "arabic",
         "armenian"
       ],
-      "text": "𞟟꩟ﬗꥠݿ"
+      "text": "𞟟꩟ﬗ꥿ݿ"
     },
     {
       "scripts": [
-        "ethiopic"
+        "tifinagh"
       ],
-      "text": "᲏ ﬒ ⶀ𑇟︯"
+      "text": "ᨀ ﬒ ⵿𑇟︯"
     },
     {
       "scripts": [
@@ -3799,40 +3820,39 @@
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
         "ethiopic"
       ],
-      "text": "꬀𞟟ݐ﹐ㇰ"
+      "text": "꬯𞟟ݐ﹐㇯"
     },
     {
       "scripts": [
-        "cjk-sc",
+        "cjk-jp",
         "hebrew",
         "gujarati",
-        "mongolian"
+        "khmer"
       ],
-      "text": "﫿֐㄀૿᠀߀𑚀"
+      "text": "ﬀ֐ヿ૿៿߀𑚀"
     },
     {
       "scripts": [
         "cjk-jp",
         "cjk-kr",
-        "syriac",
-        "georgian"
+        "syriac"
       ],
-      "text": "࡯ヿ1ⴀ　가"
+      "text": "࡯぀1⳿⿿퟿"
     },
     {
       "scripts": [],
-      "text": "ꪀ񀀀\u0000 "
+      "text": "꫿񀀀\u0000 "
     },
     {
       "scripts": [
-        "kannada",
+        "telugu",
         "mongolian"
       ],
-      "text": "𒀀߀ಀ𑙠"
+      "text": "𒀀߀౿𑙠"
     },
     {
       "scripts": [
@@ -3844,35 +3864,37 @@
     },
     {
       "scripts": [
+        "cjk-jp",
         "khmer",
         "armenian",
         "ethiopic",
         "myanmar"
       ],
-      "text": "a㄀៿ﬓ𞟠က꫿ㄯ"
+      "text": "aヿ៿ﬓ𞟠က꬀㄀"
     },
     {
       "scripts": [],
-      "text": "꤀"
+      "text": "꥟"
     },
     {
       "scripts": [
         "ethiopic",
         "myanmar"
       ],
-      "text": "꬀𑛐𑛏𑾿"
+      "text": "꬯𑛐𑛏𑾿"
     },
     {
       "scripts": [],
-      "text": "𑫿᲏"
+      "text": "𑫿ᨀ"
     },
     {
       "scripts": [
         "cjk-sc",
+        "devanagari",
         "ethiopic",
-        "mongolian"
+        "khmer"
       ],
-      "text": "𞟟꣟᎟䷿᠀＀𿿿"
+      "text": "𞟟꣠ሀ一៿＀𿿿"
     },
     {
       "scripts": [
@@ -3883,22 +3905,22 @@
         "bengali",
         "georgian"
       ],
-      "text": "႟ꭰ෿႟᐀৿⴯︰"
+      "text": "႟ꮿ෿႟᐀৿ⴀ︰"
     },
     {
       "scripts": [
         "arabic",
         "devanagari",
-        "thaana",
-        "khmer"
+        "thaana"
       ],
-      "text": "𑚀ݿ᧟𑬀ހក"
+      "text": "𑚀ݿ᧟𑭟ހ᝿"
     },
     {
       "scripts": [
+        "cjk-sc",
         "hebrew"
       ],
-      "text": "ㄯ֐́"
+      "text": "㄀֐́"
     },
     {
       "scripts": [],
@@ -3906,83 +3928,85 @@
     },
     {
       "scripts": [
+        "cjk-sc",
+        "mongolian",
         "sinhala"
       ],
-      "text": "𑙟ꨀ෿ㄯ"
+      "text": "𑙠꩟෿㄀"
+    },
+    {
+      "scripts": [],
+      "text": "ꪀ꭯"
     },
     {
       "scripts": [
-        "myanmar"
+        "cjk-sc",
+        "thai",
+        "tifinagh"
       ],
-      "text": "ꩿꬰ"
-    },
-    {
-      "scripts": [
-        "lao",
-        "ethiopic",
-        "devanagari"
-      ],
-      "text": "ԯ຀ㄯⶀꣿ"
+      "text": "ԯ๿㄀⵿꤀"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
+        "hebrew",
         "mongolian",
         "devanagari"
       ],
-      "text": "𑇟ࣿ﫿𑙠㐀﬜𑬀﬜"
+      "text": "𑇟ࣿﬀ𑙠䶿יִ𑬀יִ"
     },
     {
       "scripts": [
         "cjk-sc",
         "georgian"
       ],
-      "text": "ﬀ﹏︰Ა"
+      "text": "﬒﹐﹏Ა"
     },
     {
       "scripts": [
-        "hebrew",
+        "arabic",
         "tamil",
         "thai",
-        "ethiopic",
+        "tifinagh",
         "georgian",
         "cherokee",
         "devanagari"
       ],
-      "text": "𑿀๿ﭏⶀᲿꭰ꣠ꭰ"
+      "text": "𑿀๿ﭐ⵿Აꮿꣿꮿ"
     },
     {
       "scripts": [
-        "cjk-kr",
         "arabic",
         "telugu",
         "ethiopic"
       ],
-      "text": "鿿퟿ࡰఀ⷟ࣿ"
+      "text": "ꀀࡰఀⶀࣿ"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
+        "myanmar",
         "malayalam",
-        "tamil"
-      ],
-      "text": "⿿꧟ഀۿݐۿ஀𿿿"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
         "oriya"
       ],
-      "text": "୿𑈀\u0000぀"
+      "text": "ⷠꧠഀ؀ݐۿ୿𿿿"
     },
     {
       "scripts": [
         "cjk-sc",
-        "sinhala"
+        "oriya"
       ],
-      "text": "⿿﬒一꭯඀"
+      "text": "଀𑈀\u0000〿"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "armenian",
+        "malayalam"
+      ],
+      "text": "ⷠﬓ鿿꭯ൿ"
     },
     {
       "scripts": [
@@ -3990,7 +4014,7 @@
         "hebrew",
         "myanmar"
       ],
-      "text": "׿ﾠꩿꯀ"
+      "text": "׿ﾠꩿ꯿"
     },
     {
       "scripts": [
@@ -4000,18 +4024,18 @@
     },
     {
       "scripts": [
-        "cjk-kr"
+        "georgian"
       ],
-      "text": "ꀀᄀ𑜀"
+      "text": "꣟ჿ𑜀"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-sc",
         "arabic",
-        "hebrew",
-        "myanmar"
+        "myanmar",
+        "cherokee"
       ],
-      "text": "ꩠ᐀ﹰㇰﭏ﹏"
+      "text": "ꩿ᏿ﹰ㇯ﭐ﹏"
     },
     {
       "scripts": [
@@ -4019,47 +4043,45 @@
         "thai",
         "tifinagh"
       ],
-      "text": "Ჿ񀀀๿ᢰ⵿"
+      "text": "Ა񀀀๿ᢰⴰ"
     },
     {
       "scripts": [
         "cjk-sc",
-        "tamil",
+        "oriya",
         "devanagari"
       ],
-      "text": "豈஀𑬀"
+      "text": "豈୿𑭟"
     },
     {
       "scripts": [
-        "cjk-jp",
-        "cjk-kr",
+        "cjk-sc",
         "tamil",
         "devanagari",
         "tibetan"
       ],
-      "text": "︀぀퟿𑾿௿𑬀﹯࿿"
+      "text": "︀〿𑾿௿𑬀﹯ༀ"
     },
     {
       "scripts": [
-        "tibetan"
+        "lao"
       ],
-      "text": "ༀ᲏"
+      "text": "໿᲏"
     },
     {
       "scripts": [
-        "cjk-sc",
         "tibetan",
         "mongolian"
       ],
-      "text": "࿿𑙿䶿"
+      "text": "ༀ𑙿䷀"
     },
     {
       "scripts": [
         "cjk-jp",
-        "myanmar",
-        "ethiopic"
+        "ethiopic",
+        "myanmar"
       ],
-      "text": "𑛿᎟႟ヿ"
+      "text": "𑜀᎟က぀"
     },
     {
       "scripts": [],
@@ -4069,39 +4091,40 @@
       "scripts": [
         "cjk-jp"
       ],
-      "text": "𞠀䶿︯񀀀ｦ𑙟"
+      "text": "𞠀䷀︰񀀀ﾟ𑙟"
     },
     {
       "scripts": [
         "cjk-sc",
         "devanagari"
       ],
-      "text": "꣠㏿𠀀"
+      "text": "ꣿ㈀𠀀"
     },
     {
       "scripts": [
-        "arabic",
-        "kannada",
+        "cjk-sc",
+        "telugu",
         "thai",
+        "cherokee",
         "mongolian"
       ],
-      "text": "ಀ﻿๿꭯᢯"
+      "text": "౿＀๿ꭰ᠀"
     },
     {
       "scripts": [
         "cjk-kr",
         "khmer",
-        "georgian",
         "thaana"
       ],
-      "text": "᧠ⴀ㇯＀ꥠᨀ޿᝿"
+      "text": "᧟⳿㆐＀꥿᧿޿᐀"
     },
     {
       "scripts": [
         "cjk-jp",
-        "tamil"
+        "arabic",
+        "oriya"
       ],
-      "text": "ꦀ￝ヿ﹯஀"
+      "text": "꧟￝぀ﹰ୿"
     },
     {
       "scripts": [
@@ -4112,47 +4135,51 @@
         "cherokee",
         "thaana"
       ],
-      "text": "꬀៿ॿꭰﾟ޿"
-    },
-    {
-      "scripts": [
-        "myanmar",
-        "mongolian",
-        "sinhala",
-        "kannada"
-      ],
-      "text": "က᠀෿꥟𑇠᠀﹯ಀ"
-    },
-    {
-      "scripts": [
-        "armenian",
-        "sinhala",
-        "devanagari",
-        "tifinagh"
-      ],
-      "text": "֏𑇠㄀𑭟ⴰ"
-    },
-    {
-      "scripts": [
-        "cjk-kr"
-      ],
-      "text": "㄰"
+      "text": "꬯៿ॿꮿﾟ޿"
     },
     {
       "scripts": [
         "cjk-kr",
+        "arabic",
+        "tibetan",
+        "mongolian",
+        "sinhala",
+        "telugu"
+      ],
+      "text": "࿿᠀෿ꥠ𑇿᠀ﹰ౿"
+    },
+    {
+      "scripts": [
+        "cjk-jp",
+        "armenian",
+        "sinhala",
+        "devanagari",
+        "georgian"
+      ],
+      "text": "֏𑇿ヿ𑭟⴯"
+    },
+    {
+      "scripts": [
+        "cjk-sc"
+      ],
+      "text": "ㄯ"
+    },
+    {
+      "scripts": [
+        "georgian",
         "myanmar"
       ],
-      "text": "ᄀꧠ"
+      "text": "ჿ꧿"
     },
     {
       "scripts": [
         "cjk-sc",
         "arabic",
         "malayalam",
-        "telugu"
+        "telugu",
+        "devanagari"
       ],
-      "text": "＀ഀ౿﹏ﭐ꣟𿿿"
+      "text": "･ഀ౿﹏ﭐ꣠𿿿"
     },
     {
       "scripts": [],
@@ -4160,11 +4187,11 @@
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "myanmar",
         "tamil"
       ],
-      "text": "ᢰꩠ㆐㏿\u0000𑿿぀"
+      "text": "ᢰꩿ㆏㈀\u0000𑿿〿"
     },
     {
       "scripts": [
@@ -4174,84 +4201,83 @@
         "syriac",
         "bengali"
       ],
-      "text": "෿‍଀஀́ݏ৿"
+      "text": "඀‍଀஀́ݏ৿"
     },
     {
       "scripts": [
+        "cjk-jp",
         "telugu",
         "gujarati",
         "syriac"
       ],
-      "text": "𑫿⿿ఀ઀㈀܀"
+      "text": "𑫿⿿ఀ઀ㇿ܀"
     },
     {
       "scripts": [
+        "tifinagh",
         "ethiopic",
-        "mongolian"
+        "khmer"
       ],
-      "text": "ⶀ⷟᠀"
+      "text": "⵿ⶀ៿"
     },
     {
       "scripts": [
         "cjk-sc",
-        "syriac",
-        "khmer"
+        "syriac"
       ],
-      "text": "＀ݏក"
+      "text": "･ݏ᝿"
+    },
+    {
+      "scripts": [
+        "cjk-sc",
+        "mongolian",
+        "armenian"
+      ],
+      "text": "ㄯ𑙠֏ԯꬰ᳀ﬗ⳿"
+    },
+    {
+      "scripts": [
+        "cjk-jp",
+        "cjk-kr",
+        "georgian"
+      ],
+      "text": "ﾟⴀ가"
+    },
+    {
+      "scripts": [
+        "arabic",
+        "ethiopic",
+        "cherokee"
+      ],
+      "text": "𞟠︀꥟ꭰ꤀𞟠ﭐ꣟"
+    },
+    {
+      "scripts": [
+        "arabic"
+      ],
+      "text": "ꬰ࡟ﹰ"
+    },
+    {
+      "scripts": [
+        "cjk-jp",
+        "mongolian"
+      ],
+      "text": "꣟᠀꧟ｦ"
+    },
+    {
+      "scripts": [
+        "georgian"
+      ],
+      "text": "Ა"
     },
     {
       "scripts": [
         "cjk-kr",
-        "armenian",
-        "ethiopic",
-        "georgian"
-      ],
-      "text": "㄰𑙟֏ԯ꬯⳿ﬓⴀ"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
-        "georgian"
-      ],
-      "text": "ﾟ⴯꯿"
-    },
-    {
-      "scripts": [
-        "arabic",
-        "hebrew",
-        "ethiopic",
-        "devanagari"
-      ],
-      "text": "𞟠﷿꤀꭯ꣿ𞟠ﭏꀀ"
-    },
-    {
-      "scripts": [
-        "arabic",
-        "ethiopic"
-      ],
-      "text": "꬯࡟ﹰ"
-    },
-    {
-      "scripts": [
-        "cjk-sc",
-        "mongolian"
-      ],
-      "text": "ꀀ᠀ꦀ･"
-    },
-    {
-      "scripts": [
-        "georgian"
-      ],
-      "text": "Ჿ"
-    },
-    {
-      "scripts": [
-        "cjk-jp",
         "arabic",
         "mongolian",
         "devanagari"
       ],
-      "text": "ꀀࡰﾟ㆐𑙠𑜀𑜀ॿ"
+      "text": "꣟ࡰﾠ㆏𑙠𑜀𑜀ॿ"
     },
     {
       "scripts": [
@@ -4267,16 +4293,16 @@
       "scripts": [
         "cjk-sc",
         "khmer",
-        "thai"
+        "sinhala",
+        "devanagari"
       ],
-      "text": "𿿿៿䷿฀⳿\u0000︯꣟"
+      "text": "𿿿៿一෿⳿\u0000︯꣠"
     },
     {
       "scripts": [
-        "cjk-jp",
-        "devanagari"
+        "cjk-sc"
       ],
-      "text": "1ꣿ᝿񀀀ㇰ"
+      "text": "1꤀᐀񀀀㇯"
     },
     {
       "scripts": [
@@ -4286,35 +4312,36 @@
         "georgian",
         "oriya",
         "malayalam",
-        "devanagari",
-        "armenian"
+        "devanagari"
       ],
-      "text": "࡯Ⴀｦ୿ഀ𑭟ۿﬗ"
+      "text": "࡯Ⴀﾟ୿ഀ𑭟ۿ﬘"
     },
     {
       "scripts": [
         "arabic",
-        "cherokee"
+        "cherokee",
+        "mongolian",
+        "ethiopic"
       ],
-      "text": "ﭐ᏿ᢰ꫿"
+      "text": "﷿᏿᢯꬀"
     },
     {
       "scripts": [
         "cjk-kr",
         "gurmukhi",
-        "cherokee",
         "ethiopic",
         "oriya"
       ],
-      "text": "਀Ꭰ㆏𑜀᎟ꬰ᎟଀"
+      "text": "਀᎟㄰𑜀᎟꭯ሀ଀"
     },
     {
       "scripts": [
+        "cjk-sc",
         "ethiopic",
         "armenian",
         "myanmar"
       ],
-      "text": "ㄯ𞟠ﬓꧠ"
+      "text": "㄀𞟠ﬗ꧿"
     },
     {
       "scripts": [
@@ -4322,7 +4349,7 @@
         "devanagari",
         "myanmar"
       ],
-      "text": "؀𑬀ꧠ"
+      "text": "؀𑬀꧿"
     },
     {
       "scripts": [
@@ -4338,31 +4365,32 @@
         "oriya",
         "telugu"
       ],
-      "text": "퟿଀౿"
+      "text": "퟿଀ఀ"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-jp",
         "arabic",
         "devanagari",
         "lao"
       ],
-      "text": "ﭐ꥿ऀ᝿຀㄀﹯"
+      "text": "ﭐꦀऀ᐀຀ヿ﹯"
     },
     {
       "scripts": [
-        "myanmar"
+        "tibetan"
       ],
-      "text": "က"
+      "text": "࿿"
     },
     {
       "scripts": [
         "cjk-sc",
+        "cherokee",
         "khmer",
         "sinhala",
         "syriac"
       ],
-      "text": "᧟꭯៿𠀀෿𠀀߀ݏ"
+      "text": "ᢰꭰក𠀀෿𠀀߀ݏ"
     },
     {
       "scripts": [
@@ -4372,16 +4400,17 @@
         "lao",
         "devanagari"
       ],
-      "text": "ꩠ௿໿𑭟ﾠ꯿"
+      "text": "ꩠ௿຀𑭟ￜ가"
     },
     {
       "scripts": [
+        "cjk-jp",
         "sinhala",
         "myanmar",
-        "georgian",
-        "armenian"
+        "armenian",
+        "devanagari"
       ],
-      "text": "㄀෿ꩠ꧟Ა֏꣟"
+      "text": "ヿ෿ꩿ꧟᲏֏꣠"
     },
     {
       "scripts": [
@@ -4389,28 +4418,33 @@
         "bengali",
         "malayalam"
       ],
-      "text": "৿ﾠഀ꧟"
+      "text": "৿ￜഀ꧟"
     },
     {
-      "scripts": [],
-      "text": "ᨀꪀ"
+      "scripts": [
+        "khmer"
+      ],
+      "text": "᧿꫿"
     },
     {
       "scripts": [
         "arabic",
         "khmer",
-        "ethiopic"
+        "ethiopic",
+        "devanagari"
       ],
-      "text": "ۿ᧿𞟟𞟟ሀ꣟"
+      "text": "؀᧿𞟟𞟟ሀ꣠"
     },
     {
       "scripts": [
         "cjk-jp",
         "hebrew",
+        "tamil",
+        "sinhala",
         "telugu",
         "lao"
       ],
-      "text": "ఀ𑇟ﾟ౿֐໿"
+      "text": "௿𑇠ﾟఀ֐຀"
     },
     {
       "scripts": [
@@ -4418,7 +4452,7 @@
         "tamil",
         "bengali"
       ],
-      "text": "𑜀𑬀𑿿ঀ𑾿"
+      "text": "𑜀𑬀𑿿ঀ𑿀"
     },
     {
       "scripts": [
@@ -4429,7 +4463,7 @@
         "myanmar",
         "kannada"
       ],
-      "text": "䷀֏౿໿𞠀𑛐ಀ･"
+      "text": "䷿֏౿຀𞠀𑛿ಀ･"
     },
     {
       "scripts": [
@@ -4443,42 +4477,42 @@
         "hebrew",
         "ethiopic"
       ],
-      "text": "֐࡟𠀀⷟"
+      "text": "֐࡟𿿿ⶀ"
     },
     {
       "scripts": [
         "cjk-kr",
+        "myanmar",
         "ethiopic",
         "khmer",
         "georgian",
         "cherokee"
       ],
-      "text": "𑛏ሀ᧿ￜ⴯\u0000ꭰ"
+      "text": "𑛐ሀ᧠ￜ⴯\u0000ꭰ"
     },
     {
       "scripts": [
         "cjk-jp",
         "arabic",
         "devanagari",
-        "kannada"
-      ],
-      "text": "ヿॿಀۿ"
-    },
-    {
-      "scripts": [
-        "tamil",
         "telugu"
       ],
-      "text": "𑿿ఀ񀀀㏿︀"
+      "text": "぀ॿ౿ۿ"
     },
     {
       "scripts": [
         "cjk-sc",
-        "georgian",
-        "cherokee",
-        "khmer"
+        "tamil",
+        "telugu"
       ],
-      "text": "･ⴀ𑚀ꮿ𑭠᏿᧠"
+      "text": "𑿿ఀ񀀀㈀︯"
+    },
+    {
+      "scripts": [
+        "cjk-jp",
+        "cherokee"
+      ],
+      "text": "ｦ⳿𑚀ꯀ𑾿Ꭰ᧟"
     },
     {
       "scripts": [
@@ -4491,92 +4525,97 @@
         "cjk-sc",
         "telugu",
         "syriac",
-        "thai",
+        "sinhala",
         "myanmar"
       ],
-      "text": "౿𞠀𠀀︀ࡠ฀ꩠ"
+      "text": "౿𞠀豈𠀀︀ࡠ෿ꩿ"
     },
     {
-      "scripts": [],
-      "text": "㄀"
+      "scripts": [
+        "cjk-jp"
+      ],
+      "text": "ヿ"
+    },
+    {
+      "scripts": [
+        "cherokee"
+      ],
+      "text": "᐀᏿ꮿ𑜀﹯"
+    },
+    {
+      "scripts": [
+        "hebrew",
+        "georgian",
+        "armenian",
+        "devanagari"
+      ],
+      "text": "￝⴯֏׿꥟𑬀᳀"
     },
     {
       "scripts": [
         "cherokee",
-        "myanmar"
-      ],
-      "text": "᐀᏿ꭰ𑛿﹐"
-    },
-    {
-      "scripts": [
-        "cjk-kr",
-        "hebrew",
-        "georgian",
-        "armenian"
-      ],
-      "text": "ￜ⴯֏׿꤀𑫿⳿"
-    },
-    {
-      "scripts": [
         "georgian",
         "tibetan"
       ],
-      "text": "꭯꭯Ჿⴀༀ"
+      "text": "꭯ꭰᲐ⳿ༀ"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-jp",
+        "cherokee",
         "myanmar",
-        "cherokee"
+        "ethiopic"
       ],
-      "text": "鿿꭯㈀ꧠꭰ㄰Ꭰ"
+      "text": "ꀀꭰㇿꧠꮿㄯ᎟"
     },
     {
       "scripts": [
         "armenian",
-        "tibetan"
+        "lao"
       ],
-      "text": "֏ༀ"
+      "text": "֏໿"
     },
     {
       "scripts": [
+        "cjk-jp",
         "cjk-kr",
         "arabic",
-        "georgian",
         "ethiopic",
         "sinhala"
       ],
-      "text": "ᇿ㈀Ა᎟꬯෿ﹰ＀"
+      "text": "ᇿㇿ᲏᎟ꬰ඀ﹰ･"
     },
     {
       "scripts": [
-        "cjk-kr",
+        "cjk-sc",
         "hebrew"
       ],
-      "text": "ﬀ࡟𑚀יִꀀ㄰"
+      "text": "﬒࡟𑛏יִ꣟ㄯ"
     },
     {
       "scripts": [
         "cjk-sc",
         "sinhala"
       ],
-      "text": "︰𑇠⿿"
+      "text": "︰𑇿ⷠ"
     },
     {
       "scripts": [
         "sinhala",
-        "khmer",
-        "mongolian"
+        "malayalam",
+        "mongolian",
+        "khmer"
       ],
-      "text": "෿඀ꬰᢰ៿𑙿"
+      "text": "඀ൿ꭯᢯៿𑙿"
     },
     {
       "scripts": [
-        "cjk-jp",
+        "cjk-kr",
         "thaana",
+        "armenian",
         "mongolian"
       ],
-      "text": "޿𞠀ﾟ﬒ᢰ᢯"
+      "text": "ހ𞠀ﾠﬓ᢯᠀"
     },
     {
       "scripts": [
@@ -4587,20 +4626,24 @@
     },
     {
       "scripts": [
+        "cjk-jp",
         "georgian"
       ],
-      "text": "᳀᲏㈀㄀⴯"
+      "text": "Ჿ᲏ㇿヿⴀ"
     },
     {
       "scripts": [
+        "cjk-kr",
         "arabic",
         "tamil"
       ],
-      "text": "𑿿ﹰꪀ㆐﷿ꬰ"
+      "text": "𑿿﻿꫿㆏﷿꭯"
     },
     {
-      "scripts": [],
-      "text": "꩟"
+      "scripts": [
+        "myanmar"
+      ],
+      "text": "ꩠ"
     }
   ],
   "ranges": [
@@ -4887,7 +4930,9 @@
     [
       12544,
       12591,
-      []
+      [
+        "cjk-sc"
+      ]
     ],
     [
       12592,
@@ -4899,7 +4944,9 @@
     [
       12688,
       12783,
-      []
+      [
+        "cjk-sc"
+      ]
     ],
     [
       12784,
@@ -4910,11 +4957,6 @@
     ],
     [
       12800,
-      13311,
-      []
-    ],
-    [
-      13312,
       19903,
       [
         "cjk-sc"

@@ -977,6 +977,24 @@ fn east_asian_code_pages_select_the_cjk_line_pitch() {
     }
 }
 
+#[test]
+fn east_asian_em_span_rounds_half_leading_in_design_units_before_scaling() {
+    for (units, pitch) in [(256, 332), (1024, 1332), (2048, 2662)] {
+        let m = FontMetrics {
+            units_per_em: units,
+            hhea_ascender: (units * 7 / 8) as i16,
+            hhea_descender: -((units / 8) as i16),
+            os2_code_page_range1: 0x0004_0000,
+            ..synthetic_metrics()
+        };
+        for size in [14.0, 16.0, 32.0] {
+            let line = single_line_box(&m, size, &CompatFlags::default());
+            assert_eq!(line.height(), size * pitch as f32 / f32::from(units));
+            assert_eq!(line.ascent - line.descent, size * 0.75);
+        }
+    }
+}
+
 /// Johab (bit 21) and Thai (bit 16) are not East Asian code pages for this
 /// rule, and neither is a face that only covers CJK.
 #[test]

@@ -34,6 +34,7 @@ pub(crate) struct Unrenderable {
 pub(crate) struct ListState {
     /// The current number of every level of each list, keyed by [`List::key`].
     pub(crate) counters: BTreeMap<String, Vec<i64>>,
+    started: BTreeMap<String, [bool; LEVELS]>,
     /// The `{numId}:{level}` pairs already numbered, so a `listStartOverride` read without
     /// definitions applies once rather than on every paragraph at that level.
     seen_num_ids: BTreeSet<String>,
@@ -206,7 +207,7 @@ impl List {
     }
 
     /// Restarts the levels below `level` that numbering it restarts.
-    fn restart_below(&self, counters: &mut [i64], level: usize) {
+    fn restart_below(&self, counters: &mut [i64], started: &mut [bool; LEVELS], level: usize) {
         for (deeper, (counter, (start, restart))) in counters
             .iter_mut()
             .zip(self.levels)
@@ -221,6 +222,7 @@ impl List {
                 _ => true,
             };
             if restarts {
+                started[deeper] = false;
                 *counter = start - 1;
             }
         }
@@ -282,6 +284,7 @@ pub(crate) fn renders_format(format: &str) -> bool {
             | "taiwaneseCounting"
             | "taiwaneseCountingThousand"
             | "chineseLegalSimplified"
+            | "japaneseCounting"
             | "ideographTraditional"
     )
 }
@@ -320,6 +323,7 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
         Some("chineseLegalSimplified") => {
             format_chinese_counting(value, &CHINESE_LEGAL_DIGITS, &CHINESE_LEGAL_UNITS)
         }
+        Some("japaneseCounting") => format_japanese_counting(value),
         Some("ideographTraditional") if value <= 10 => {
             ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"][value as usize - 1]
                 .to_owned()
@@ -333,6 +337,32 @@ const CHINESE_UNITS: [&str; 4] = ["", "十", "百", "千"];
 const CHINESE_LEGAL_DIGITS: [&str; 10] =
     ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
 const CHINESE_LEGAL_UNITS: [&str; 4] = ["", "拾", "佰", "仟"];
+
+/// Japanese omits the leading one in 十, 百 and 千 and skips empty
+/// places. Word stops numbering above 999,999 (MS-OI29500 §17.18.59).
+fn format_japanese_counting(value: i64) -> String {
+    let mut out = String::new();
+    if !(1..=999_999).contains(&value) {
+        return out;
+    }
+    for (group, suffix) in [(value / 10_000, "万"), (value % 10_000, "")] {
+        if group == 0 {
+            continue;
+        }
+        for (unit, divisor) in [(3, 1000), (2, 100), (1, 10), (0, 1)] {
+            let digit = (group / divisor % 10) as usize;
+            if digit == 0 {
+                continue;
+            }
+            if digit != 1 || unit == 0 {
+                out.push_str(CHINESE_DIGITS[digit]);
+            }
+            out.push_str(CHINESE_UNITS[unit]);
+        }
+        out.push_str(suffix);
+    }
+    out
+}
 
 /// Word's Chinese counting (`chineseCounting`, `chineseCountingThousand`).
 fn format_chinese_counting(value: i64, digits: &[&str; 10], units: &[&str; 4]) -> String {
@@ -503,13 +533,15 @@ pub(crate) fn list_marker(
     }
     match &list {
         Some(list) => {
+            let started = state.started.entry(list.key.clone()).or_default();
+            started[level] = true;
             if state.seen_num_ids.insert(format!("{num_id}:{level}"))
                 && let Some(start) = list.overrides[level]
             {
                 counters[level] = start - 1;
             }
             counters[level] = counters[level].saturating_add(1);
-            list.restart_below(counters, level);
+            list.restart_below(counters, started, level);
         }
         None => {
             if state.seen_num_ids.insert(format!("{num_id}:{level}"))
@@ -524,6 +556,19 @@ pub(crate) fn list_marker(
             }
         }
     }
+
+    // A child can display an ancestor's start without advancing the ancestor.
+    let mut displayed = [0; LEVELS];
+    displayed.copy_from_slice(&counters[..LEVELS]);
+    if let Some(list) = &list {
+        let started = &state.started[&list.key];
+        for (index, value) in displayed.iter_mut().take(level).enumerate() {
+            if !started[index] {
+                *value = list.overrides[index].unwrap_or(list.levels[index].0);
+            }
+        }
+    }
+    let counters = &displayed;
 
     if let Some(marker) = marker {
         if marker.contains('%') {
@@ -658,6 +703,53 @@ mod tests {
     }
 
     #[test]
+    fn a_list_starting_at_a_child_level_uses_its_parent_start() {
+        let levels = format!(
+            r#"{}<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>"#,
+            decimal_level(3)
+        );
+        let numbering = definitions(
+            &levels,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        assert_eq!(
+            markers(
+                &mut ListState::new(Some(numbering)),
+                &[
+                    paragraph(1.0, 1.0, "%1.%2"),
+                    paragraph(1.0, 1.0, "%1.%2"),
+                    paragraph(1.0, 0.0, "%1"),
+                ]
+            ),
+            ["3.1", "3.2", "3"]
+        );
+    }
+
+    #[test]
+    fn an_overridden_parent_can_equal_the_abstract_start_minus_one() {
+        let levels = format!(
+            r#"{}<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>"#,
+            decimal_level(3)
+        );
+        let numbering = definitions(
+            &levels,
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#,
+        );
+        assert_eq!(
+            markers(
+                &mut ListState::new(Some(numbering)),
+                &[
+                    paragraph(1.0, 0.0, "%1"),
+                    paragraph(1.0, 0.0, "%1"),
+                    paragraph(1.0, 1.0, "%1.%2"),
+                    paragraph(1.0, 0.0, "%1"),
+                ]
+            ),
+            ["1", "2", "2.1", "3"]
+        );
+    }
+
+    #[test]
     fn instances_of_one_definition_continue_each_other() {
         let numbering = definitions(
             &decimal_level(1),
@@ -750,6 +842,25 @@ mod tests {
             ["1", "1.1", "1.2", "1.3", "2", "2.1", "2.2"],
             "lvlRestart=0 never rewinds level 1; a repeated numId does not reapply its override"
         );
+    }
+
+    #[test]
+    fn japanese_counting_preserves_the_unit_and_skips_empty_places() {
+        for (n, text) in [
+            (1, "一"),
+            (10, "十"),
+            (11, "十一"),
+            (103, "百三"),
+            (1001, "千一"),
+            (10000, "一万"),
+            (120304, "十二万三百四"),
+            (1000000, ""),
+        ] {
+            assert_eq!(
+                format_list_counter(n, Some("japaneseCounting")).unwrap(),
+                text
+            );
+        }
     }
 
     #[test]

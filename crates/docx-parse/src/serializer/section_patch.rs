@@ -290,7 +290,7 @@ pub(crate) fn keep_closing_section(
     )
 }
 
-/// Whether `written` lacks an element of the closing section of `source`, which `properties`
+/// Whether `written` lacks an element or attribute in the closing section of `source`, which `properties`
 /// still describes. `None` for a section whose names are not all spelled with the usual `w` and
 /// `r` prefixes: another may need a declaration outside the section to be read.
 fn loses_closing_section(
@@ -343,16 +343,23 @@ fn loses_closing_section(
     }) {
         return None;
     }
-    let names = |nodes: &[Node<'_>], within: &Range<usize>| -> BTreeMap<(String, String), usize> {
+    let names = |nodes: &[Node<'_>],
+                 within: &Range<usize>|
+     -> BTreeMap<(String, String, String), usize> {
         let mut counts = BTreeMap::new();
         for node in nodes
             .iter()
             .filter(|node| within.contains(&node.span.start))
         {
             let (uri, local) = expanded(node.tag.name, &node.bindings, false);
-            *counts
-                .entry((uri.to_owned(), local.to_owned()))
-                .or_insert(0) += 1;
+            // A modeled element can retain its size but lose unmodeled attributes.
+            // The empty name counts the element itself, independently of its attributes.
+            for name in std::iter::once("").chain(node.tag.attributes.iter().map(|(name, _)| *name))
+            {
+                *counts
+                    .entry((uri.to_owned(), local.to_owned(), name.to_owned()))
+                    .or_insert(0) += 1;
+            }
         }
         counts
     };
@@ -688,6 +695,23 @@ mod tests {
             keep(&protected, &bare, held.clone()),
             Some(document(&protected))
         );
+        for original in [
+            bare.replace("<w:sectPr>", r#"<w:sectPr w:rsidSect="00AA00BB">"#),
+            bare.replace("<w:pgSz ", r#"<w:pgSz w:code="9" "#),
+        ] {
+            assert_eq!(
+                keep(&original, &bare, held.clone()),
+                Some(document(&original))
+            );
+            assert_eq!(
+                keep(
+                    &original,
+                    &bare,
+                    json!({"pageWidth": 12240.0, "pageHeight": 15840.0})
+                ),
+                None
+            );
+        }
         assert_eq!(keep(&bare, &bare, held), None);
         for foreign in [
             r#"<w:sectPr><x:flag xmlns:x="urn:x"/></w:sectPr>"#,

@@ -573,6 +573,15 @@ fn shift_markers(
                 })?;
             let mut shifted = i64::from(at);
             for edit in edits {
+                // text::write verified that this insertion follows the bookmarks.
+                if key == "bookmarks"
+                    && edit.from == at
+                    && edit.to == at
+                    && (edit.donor == crate::paragraph_patch::DonorV1::Pilcrow
+                        || (at == 0 && edit.donor == crate::paragraph_patch::DonorV1::At { at: 0 }))
+                {
+                    continue;
+                }
                 if edit.from <= at && at <= edit.to {
                     return Err(Failure::structure("marker: text edit touches a marker"));
                 }

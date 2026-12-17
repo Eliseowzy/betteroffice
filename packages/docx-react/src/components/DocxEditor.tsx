@@ -715,6 +715,9 @@ export interface DocxEditorRef {
   readPositionAtPoint: (clientX: number, clientY: number) => Promise<DocxPointPosition | null>;
   /** Save the document to a buffer. */
   save: () => Promise<ArrayBuffer | null>;
+  /** Snapshot committed worker edits for a local draft. Does not commit pending input,
+   * invoke onSave or require the editor to stay mounted until the reply. Use save for an explicit export. */
+  saveDraft?: () => Promise<ArrayBuffer>;
   /** Set zoom level */
   setZoom: (zoom: number) => void;
   /** Get current zoom level */

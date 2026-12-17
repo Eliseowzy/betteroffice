@@ -11,9 +11,8 @@ use crate::inline::{
     parse_sdt_properties, parse_simple_field,
 };
 use crate::relationships::{RelationshipMap, parse_relationships};
-use crate::settings::{is_valid_utf8_xml_text, parse_settings};
-use crate::styles::{DocDefaults, StyleMap, parse_style_definitions};
-use crate::theme::{apply_theme_font_lang, parse_theme};
+use crate::settings::is_valid_utf8_xml_text;
+use crate::styles::{DocDefaults, StyleMap};
 use crate::xml::{ParseBudget, ParseError, ParseLimits, XmlElement, parse_xml};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,20 +75,12 @@ pub fn parse_docx_s5_projection(data: &[u8]) -> Result<S5Projection, ParseError>
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    let settings = parse_settings(
+    let (_, theme, style_definitions) = crate::styles::parse_style_parts(
         find_part(&parts, "word/settings.xml"),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = parse_theme(
         find_part(&parts, "word/theme/theme1.xml"),
-        "word/theme/theme1.xml",
+        find_part(&parts, "word/styles.xml").map(|xml| ("word/styles.xml", xml)),
         &mut budget,
     )?;
-    apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-    let style_definitions = find_part(&parts, "word/styles.xml")
-        .map(|xml| parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget))
-        .transpose()?;
     let styles: StyleMap = style_definitions
         .as_ref()
         .map(|definitions| {

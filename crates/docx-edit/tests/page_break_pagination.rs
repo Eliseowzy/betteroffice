@@ -180,7 +180,7 @@ fn assert_endnotes_follow_the_text_before_a_terminal_break(position: &str) {
     );
     let (engine, _) = fixture::laid_out(&fixture::with_body(&body), 9404);
     let layout: Value = serde_json::from_str(&engine.retained_layout_json().unwrap()).unwrap();
-    assert_eq!(layout_page_texts(&layout), ["A1"], "{position}");
+    assert_eq!(layout_page_texts(&layout), ["Ai"], "{position}");
     let pages = layout["layout"]["pages"].as_array().unwrap();
     assert!(
         pages[0]["noteAreas"]
@@ -1105,7 +1105,10 @@ fn equal_columns_keep_their_widths_and_origins() {
         &"Column text wraps within its own width. ".repeat(6),
         "Upper right title",
     );
-    assert_column_paragraphs(&output, [312.0, 312.0], 432.0, [672.0, 672.0]);
+    assert_column_paragraphs(&output, [312.0, 312.0], 432.0, [312.0, 312.0]);
+    for (_, right) in painted_line_right_edges(&output, "71000002") {
+        assert!((right - (816.0 - 72.0)).abs() < 0.1, "right edge {right}");
+    }
 }
 
 #[test]

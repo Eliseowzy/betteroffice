@@ -49,14 +49,14 @@ fn block_spacing(block: &LayoutBlock) -> (f64, f64) {
     )
 }
 
-fn paragraph_borders(block: &LayoutBlock) -> Option<&ParagraphBorders> {
+pub(crate) fn paragraph_borders(block: &LayoutBlock) -> Option<&ParagraphBorders> {
     let LayoutBlock::Paragraph(paragraph) = block else {
         return None;
     };
     paragraph.attrs.as_ref()?.borders.as_ref()
 }
 
-fn borders_form_group(a: &ParagraphBorders, b: Option<&ParagraphBorders>) -> bool {
+pub(crate) fn borders_form_group(a: &ParagraphBorders, b: Option<&ParagraphBorders>) -> bool {
     let Some(b) = b else {
         return false;
     };
@@ -75,7 +75,7 @@ fn borders_form_group(a: &ParagraphBorders, b: Option<&ParagraphBorders>) -> boo
     })
 }
 
-fn border_extent(edge: Option<&BorderStyle>) -> f64 {
+pub(crate) fn border_extent(edge: Option<&BorderStyle>) -> f64 {
     edge.filter(|edge| border_paints(edge.style.as_deref(), None, edge.width))
         .map_or(0.0, |edge| {
             let extent = edge.space.unwrap_or(0.0).max(0.0) + edge.width.unwrap_or(1.0).max(0.0);
@@ -101,6 +101,8 @@ pub enum HeaderFooterType {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderFooterVariant {
+    #[serde(skip)]
+    pub wraps_header_lines: bool,
     pub r_id: String,
     pub kind: HeaderFooterKind,
     #[serde(rename = "type")]
@@ -146,6 +148,73 @@ pub struct HeaderFooterMetrics<'a> {
     pub kind: HeaderFooterKind,
     pub page_size: &'a Size,
     pub margins: &'a PageMargins,
+}
+
+/// Measure an unlocked STYLEREF against the unique matching paragraph
+/// in its section. Page-specific choices still belong to the display list.
+pub fn resolve_section_style_refs<'a>(
+    blocks: &mut [LayoutBlock],
+    section: impl Fn() -> &'a [MeasuredBlock],
+) {
+    for block in blocks {
+        let LayoutBlock::Paragraph(paragraph) = block else {
+            continue;
+        };
+        for run in &mut paragraph.runs {
+            let Run::Field(field) = run else { continue };
+            if field.locked {
+                continue;
+            }
+            let Some((name, number, _)) = field
+                .instruction
+                .as_deref()
+                .and_then(crate::display_list::parse_style_ref)
+            else {
+                continue;
+            };
+            let mut matches = section().iter().filter_map(|item| {
+                let LayoutBlock::Paragraph(p) = &item.block else {
+                    return None;
+                };
+                let attrs = p.attrs.as_ref()?;
+                [attrs.style_name.as_deref(), attrs.style_id.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|alias| crate::display_list::canonical_style_name(alias) == name)
+                    .then_some(p)
+            });
+            let Some(target) = matches.next() else {
+                continue;
+            };
+            if matches.next().is_some() {
+                continue;
+            }
+            let value = if number {
+                let Some(marker) = target
+                    .attrs
+                    .as_ref()
+                    .and_then(|attrs| attrs.list_marker.as_deref())
+                else {
+                    continue;
+                };
+                marker.trim().trim_end_matches('.').trim_end().to_owned()
+            } else {
+                let text: String = target
+                    .runs
+                    .iter()
+                    .filter_map(|r| match r {
+                        Run::Text(t) if !t.fmt.display_code => Some(t.text.as_str()),
+                        Run::Field(field) => field.fallback.as_deref(),
+                        _ => None,
+                    })
+                    .collect();
+                text.trim().to_owned()
+            };
+            if !value.is_empty() {
+                field.fallback = Some(value);
+            }
+        }
+    }
 }
 
 pub fn measure_header_footer(
@@ -219,7 +288,13 @@ pub fn measure_header_footer(
         .zip(measures)
         .map(|(block, measure)| MeasuredBlock { block, measure })
         .collect();
-    Ok(Some(HeaderFooterVariant {
+    let mut variant = HeaderFooterVariant {
+        wraps_header_lines: kind == HeaderFooterKind::Header
+            && config
+                .compat
+                .get("compatibilityMode")
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(|mode| mode >= 15.0),
         r_id,
         kind,
         hf_type,
@@ -231,7 +306,49 @@ pub fn measure_header_footer(
         visual_bottom,
         field_widths: Vec::new(),
         watermark: None,
-    }))
+    };
+    if variant.wraps_header_lines {
+        clear_header_lines(&mut variant, metrics);
+    }
+    Ok(Some(variant))
+}
+
+fn clear_header_lines(variant: &mut HeaderFooterVariant, metrics: HeaderFooterMetrics<'_>) {
+    let bands = wrap_bands(variant, metrics, true);
+    if bands.is_empty() {
+        return;
+    }
+    let mut flow = HeaderFooterFlow::default();
+    let origin = metrics.margins.header.unwrap_or(DEFAULT_HF_DISTANCE_PX);
+    let mut extra = 0.0;
+    let mut bands = bands.iter().peekable();
+    for entry in &mut variant.measured {
+        if !contributes_to_flow(&entry.block) {
+            continue;
+        }
+        let (before, after) = block_spacing(&entry.block);
+        let height = (extent_height(&entry.measure) - before - after).max(0.0);
+        let mut top = origin + flow.place(height, before, after) + extra;
+        if let BlockExtent::Paragraph(para) = &mut entry.measure {
+            for line in &mut para.lines {
+                top += line.float_skip_before.unwrap_or_default();
+                let start = top;
+                while let Some(band) = bands.next_if(|band| band.top < top + line.line_height) {
+                    top = top.max(band.bottom);
+                }
+                let skip = top - start;
+                if skip > 0.0 {
+                    *line.float_skip_before.get_or_insert(0.0) += skip;
+                    para.total_height += skip;
+                    extra += skip;
+                }
+                top += line.line_height;
+            }
+        }
+    }
+    variant.height += extra;
+    variant.flow_height += extra;
+    variant.visual_bottom = variant.visual_bottom.max(variant.flow_height);
 }
 
 /// Floats detached images, retaining their previous modes for overlap checks.
@@ -253,6 +370,15 @@ fn float_detached_top_and_bottom_images(
                 .and_then(|position| position.vertical.as_ref())
                 .and_then(|vertical| vertical.relative_to.as_deref())
                 .is_some_and(|relative| !matches!(relative, "paragraph" | "line"));
+            if !detached
+                && image
+                    .position
+                    .as_ref()
+                    .is_some_and(|p| p.behind_doc != Some(true))
+                && image.wrap_type.as_deref() == Some("topAndBottom")
+            {
+                image.display_mode = Some("float".to_owned());
+            }
             if detached
                 && image
                     .position
@@ -528,6 +654,21 @@ fn visual_bounds(
             LayoutBlock::Paragraph(paragraph) => {
                 visual_top = visual_top.min(cursor);
                 visual_bottom = visual_bottom.max(cursor + block_height);
+                if let Some(spacing) = paragraph.attrs.as_ref().and_then(|a| a.spacing.as_ref())
+                    && spacing.line_rule.as_deref() == Some("auto")
+                    && let Some(scale) = spacing.line.filter(|v| *v > 0.0 && *v < 1.0)
+                    && let BlockExtent::Paragraph(extent) = measure
+                {
+                    // The multiplier compresses the baseline advance, not the glyphs.
+                    let mut top = cursor;
+                    for line in &extent.lines {
+                        top += line.float_skip_before.unwrap_or_default();
+                        let baseline = top + line.ascent;
+                        visual_top = visual_top.min(baseline - line.ascent / scale);
+                        visual_bottom = visual_bottom.max(baseline + line.descent / scale);
+                        top += line.line_height;
+                    }
+                }
                 for run in &paragraph.runs {
                     let Run::Image(image) = run else {
                         continue;
@@ -665,6 +806,14 @@ pub fn header_footer_float_bands(
     variant: &HeaderFooterVariant,
     metrics: HeaderFooterMetrics<'_>,
 ) -> Vec<PageFloatBand> {
+    wrap_bands(variant, metrics, false)
+}
+
+fn wrap_bands(
+    variant: &HeaderFooterVariant,
+    metrics: HeaderFooterMetrics<'_>,
+    in_header: bool,
+) -> Vec<PageFloatBand> {
     let distance = match metrics.kind {
         HeaderFooterKind::Header => metrics.margins.header,
         HeaderFooterKind::Footer => metrics.margins.footer,
@@ -744,7 +893,10 @@ pub fn header_footer_float_bands(
             } else {
                 crate::anchor::resolve_position(Some(position), size.w, size.h, &frame)
             };
-            let y = if image {
+            let y = if image
+                && !in_header
+                && !(wrap == Some("topAndBottom") && variant.wraps_header_lines)
+            {
                 crate::display_list::clamp_wrapped_float_y(y, size.h, wrap, geom.page_height)
             } else {
                 y
@@ -753,6 +905,12 @@ pub fn header_footer_float_bands(
                 < crate::floating_objects::MIN_WRAP_SEGMENT_WIDTH
                 && right - x - size.w - finite(distances.right)
                     < crate::floating_objects::MIN_WRAP_SEGMENT_WIDTH;
+            if in_header
+                && (!odd_page
+                    || wrap != Some("topAndBottom") && !(full_width && wrap == Some("square")))
+            {
+                continue;
+            }
             if y.is_finite() && (wrap == Some("topAndBottom") || full_width) {
                 bands.push(PageFloatBand {
                     top: y - finite(distances.top),
@@ -865,6 +1023,7 @@ pub fn header_footer_float_bands(
                 if let Some(floating) = &table.floating {
                     let axis = |relative: Option<&str>, offset, align: Option<&str>, fallback| {
                         Some(AxisPosition {
+                            effect_extent: None,
                             relative_to: Some(relative.unwrap_or(fallback).to_owned()),
                             pos_offset: offset,
                             align: align.map(str::to_owned),
@@ -1955,6 +2114,37 @@ mod tests {
     }
 
     #[test]
+    fn header_style_ref_uses_a_unique_section_target_and_respects_locks() {
+        let heading: MeasuredBlock = serde_json::from_value(json!({
+            "block": {
+                "kind":"paragraph", "id":"title", "attrs":{"styleName":"Heading 1", "listMarker":"2."},
+                "runs":[{"kind":"text","text":" Section title "}]
+            },
+            "measure":{"kind":"paragraph","lines":[],"totalHeight":0}
+        })).unwrap();
+        let resolved = |body: &[MeasuredBlock], locked: bool, switch: &str| {
+            let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+                "kind":"paragraph","id":"header", "runs":[{
+                    "kind":"field","fieldType":"OTHER", "fallback":"old", "locked":locked,
+                    "instruction":format!(r#" STYLEREF "标题 1" {switch}"#)
+                }]
+            }]))
+            .unwrap();
+            resolve_section_style_refs(&mut blocks, || body);
+            let LayoutBlock::Paragraph(p) = &blocks[0] else {
+                panic!()
+            };
+            let Run::Field(f) = &p.runs[0] else { panic!() };
+            f.fallback.clone().unwrap()
+        };
+        let one = std::slice::from_ref(&heading);
+        assert_eq!(resolved(one, false, ""), "Section title");
+        assert_eq!(resolved(one, false, r"\n"), "2");
+        assert_eq!(resolved(one, true, ""), "old");
+        assert_eq!(resolved(&[heading.clone(), heading], false, ""), "old");
+    }
+
+    #[test]
     fn page_field_widths_resolve_from_final_page_labels() {
         const FONT: &[u8] =
             include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -1994,6 +2184,7 @@ mod tests {
         layout.pages.push(second);
         let mut payload = HeaderFooterPayload {
             variants: vec![HeaderFooterVariant {
+                wraps_header_lines: false,
                 r_id: "rId1".to_owned(),
                 kind: HeaderFooterKind::Footer,
                 hf_type: HeaderFooterType::Default,
@@ -2053,6 +2244,7 @@ mod tests {
         let mut layout = crate::place::layout_document(&mut input).unwrap();
         let payload = || HeaderFooterPayload {
             variants: vec![HeaderFooterVariant {
+                wraps_header_lines: false,
                 r_id: "rId1".to_owned(),
                 kind: HeaderFooterKind::Footer,
                 hf_type: HeaderFooterType::Default,

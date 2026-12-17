@@ -86,6 +86,10 @@ pub struct AuthoredRegionSettings {
 #[serde(rename_all = "camelCase")]
 pub struct AuthoredSectionProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_numbers: Option<AuthoredLineNumbers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_grid: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_width: Option<f64>,
@@ -216,6 +220,21 @@ impl NoteProperties {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct DocGridPitch {
+    pub line_px: Option<f64>,
+    pub char_space_px: Option<f64>,
+}
+
+impl DocGridPitch {
+    pub fn to_bits(self) -> [Option<u64>; 2] {
+        [
+            self.line_px.map(f64::to_bits),
+            self.char_space_px.map(f64::to_bits),
+        ]
+    }
+}
+
 impl DocumentRegions {
     pub fn normalize_authored(&mut self) {
         if let Some(settings) = &self.settings {
@@ -257,44 +276,47 @@ impl DocumentRegions {
 
     /// One paragraph-spacing line, in pixels.
     pub fn paragraph_spacing_line_px(&self, section_index: usize) -> f64 {
-        self.sections
-            .get(section_index)
-            .or_else(|| self.sections.last())
-            .and_then(|section| section.properties.as_ref())
-            .and_then(|properties| properties.doc_grid.as_ref())
-            .filter(|grid| {
-                matches!(
-                    grid.get("type").and_then(Value::as_str),
-                    Some("lines" | "linesAndChars" | "snapToChars")
-                )
-            })
-            .and_then(|grid| grid.get("linePitch").and_then(Value::as_f64))
-            .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
-            .map_or(16.0, twips_to_pixels)
+        self.doc_grid_snap_pitch_px(section_index).unwrap_or(16.0)
     }
 
-    /// Document-grid snap pitch in pixels for line-height snapping
-    /// (`w:docGrid`, §17.6.5), or `None` when the grid is inactive.
-    ///
-    /// Activation is narrow: only grid types `lines`, `linesAndChars` and
-    /// `snapToChars` with a finite positive `linePitch` snap. `default` (or
-    /// a bare `linePitch` with no type, as many English corpus documents
-    /// carry) yields `None`, leaving those files completely unaffected.
     pub fn doc_grid_snap_pitch_px(&self, section_index: usize) -> Option<f64> {
-        self.sections
+        self.doc_grid_pitch(section_index)?.line_px
+    }
+
+    /// Section line pitch and signed character spacing in pixels (§17.6.5).
+    pub fn doc_grid_pitch(&self, section_index: usize) -> Option<DocGridPitch> {
+        let grid = self
+            .sections
             .get(section_index)
-            .or_else(|| self.sections.last())
-            .and_then(|section| section.properties.as_ref())
-            .and_then(|properties| properties.doc_grid.as_ref())
-            .filter(|grid| {
-                matches!(
-                    grid.get("type").and_then(Value::as_str),
-                    Some("lines" | "linesAndChars" | "snapToChars")
-                )
-            })
-            .and_then(|grid| grid.get("linePitch").and_then(Value::as_f64))
+            .or_else(|| self.sections.last())?
+            .properties
+            .as_ref()?
+            .doc_grid
+            .as_ref()?;
+        let kind = grid.get("type")?.as_str()?;
+        if !matches!(kind, "lines" | "linesAndChars" | "snapToChars") {
+            return None;
+        }
+        let line_px = grid
+            .get("linePitch")
+            .and_then(Value::as_f64)
             .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
-            .map(twips_to_pixels)
+            .map(twips_to_pixels);
+        // charSpace is signed 20.12 fixed point in points. Some producers emit its unsigned bits.
+        let char_space_px = grid
+            .get("charSpace")
+            .and_then(Value::as_f64)
+            .filter(|raw| {
+                kind == "linesAndChars"
+                    && raw.fract() == 0.0
+                    && (i32::MIN as f64..=u32::MAX as f64).contains(raw)
+            })
+            .map(|raw| (raw as i64 as i32) as f64 / 4096.0 * (96.0 / 72.0))
+            .filter(|px| *px != 0.0 && px.abs() <= 1000.0);
+        (line_px.is_some() || char_space_px.is_some()).then_some(DocGridPitch {
+            line_px,
+            char_space_px,
+        })
     }
 
     pub fn footnote_columns(&self, section_index: usize) -> u64 {
@@ -416,6 +438,61 @@ fn authored_header_footer_refs(properties: &AuthoredSectionProperties) -> Option
         || refs.footer_first.is_some()
         || refs.footer_even.is_some())
     .then_some(refs)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthoredLineNumbers {
+    pub start: Option<f64>,
+    pub count_by: Option<f64>,
+    pub distance: Option<f64>,
+    pub restart: Option<String>,
+}
+
+#[derive(Default)]
+struct LineCounter {
+    last: u64,
+    page: Option<usize>,
+    section: Option<usize>,
+}
+
+impl LineCounter {
+    fn stamp(
+        &mut self,
+        regions: &DocumentRegions,
+        page: usize,
+        paragraph: &crate::types::ParagraphFragment,
+    ) -> Option<crate::types::LineNumbers> {
+        let section = paragraph.line_number_section?;
+        let rule = regions
+            .sections
+            .get(section)?
+            .properties
+            .as_ref()?
+            .line_numbers
+            .as_ref()?;
+        let count_by = rule
+            .count_by
+            .filter(|n| (1.0..=100.0).contains(n) && n.fract() == 0.0)?;
+        let restart = match rule.restart.as_deref() {
+            Some("continuous") => false,
+            Some("newSection") => self.section != Some(section),
+            _ => self.page != Some(page),
+        };
+        if restart || self.page.is_none() {
+            // Word treats w:start as the number to skip (MS-OI29500 §2.1.215).
+            self.last = rule.start.unwrap_or(0.0).clamp(0.0, 32767.0) as u64;
+        }
+        self.page = Some(page);
+        self.section = Some(section);
+        let first = self.last + 1;
+        self.last += paragraph.to_line.saturating_sub(paragraph.from_line) as u64;
+        Some(crate::types::LineNumbers {
+            first,
+            count_by: count_by as u64,
+            distance: twips_to_pixels(rule.distance.unwrap_or(360.0).max(0.0)),
+        })
+    }
 }
 
 fn twips_to_pixels(twips: f64) -> f64 {
@@ -647,6 +724,37 @@ pub fn apply_document_regions_tracked(
     apply_document_regions_with(layout, regions, |index| changed.push(index));
 }
 
+fn align_body(page: &mut crate::types::Page) -> bool {
+    let factor = match page.vertical_align.as_deref() {
+        Some("bottom") => 1.0,
+        Some("center") => 0.5,
+        _ if page.vertical_offset == 0.0 => return false,
+        _ => 0.0,
+    };
+    let margins = page.body_margins.as_ref().unwrap_or(&page.margins);
+    let bottom = page.size.h - margins.bottom - page.footnote_reserved_height.unwrap_or_default();
+    let Some(end) = page
+        .fragments
+        .iter()
+        .filter_map(|f| f.flow_box().map(|(y, h, _)| y + h))
+        .reduce(f64::max)
+    else {
+        return false;
+    };
+    let offset = (bottom - end + page.vertical_offset).max(0.0) * factor;
+    let delta = offset - page.vertical_offset;
+    if delta.abs() < 1e-7 {
+        return false;
+    }
+    for fragment in &mut page.fragments {
+        if fragment.flow_box().is_some() {
+            fragment.shift_y(delta);
+        }
+    }
+    page.vertical_offset = offset;
+    true
+}
+
 /// Stamps page regions and reports changed section and numbering stamps.
 fn apply_document_regions_with(
     layout: &mut Layout,
@@ -655,6 +763,7 @@ fn apply_document_regions_with(
 ) {
     let mut page_counts = BTreeMap::<usize, u64>::new();
     let mut previous_number = 0_u64;
+    let mut line_counter = LineCounter::default();
     for (page_index, page) in layout.pages.iter_mut().enumerate() {
         let section_id = std::mem::take(&mut page.section_id);
         let section_index_before = page.section_index;
@@ -722,7 +831,19 @@ fn apply_document_regions_with(
                 page.note_areas = Some(selected);
             }
         }
-        if section_id.as_deref() != page.section_id.as_deref()
+        let mut renumbered = false;
+        for fragment in &mut page.fragments {
+            if let crate::types::Fragment::Paragraph(paragraph) = fragment {
+                let numbers = line_counter.stamp(regions, page_index, paragraph);
+                if paragraph.line_numbers.as_deref() != numbers.as_ref() {
+                    paragraph.line_numbers = numbers.map(Box::new);
+                    renumbered = true;
+                }
+            }
+        }
+        if align_body(page)
+            || renumbered
+            || section_id.as_deref() != page.section_id.as_deref()
             || section_index_before != page.section_index
             || section_page_index_before != page.section_page_index
             || section_page_number != page.section_page_number
@@ -875,6 +996,27 @@ mod tests {
     use super::*;
     use crate::types::{Layout, Page, PageMargins, Size};
 
+    #[test]
+    fn vertical_alignment_preserves_footnote_space_and_restamps_without_drift() {
+        let mut sheet = page(1, 0);
+        sheet.footnote_reserved_height = Some(24.0);
+        sheet.fragments.push(crate::types::Fragment::Reserved(
+            crate::types::ReservedFragment {
+                block_id: crate::types::BlockId::Num(0.0),
+                x: 96.0,
+                y: 96.0,
+                width: 300.0,
+                height: 40.0,
+            },
+        ));
+        for (alignment, expected) in [("center", 496.0), ("bottom", 896.0), ("top", 96.0)] {
+            sheet.vertical_align = Some(alignment.into());
+            assert!(super::align_body(&mut sheet));
+            assert!(!super::align_body(&mut sheet));
+            assert_eq!(sheet.fragments[0].flow_box().unwrap().0, expected);
+        }
+    }
+
     fn page(number: u32, section_index: usize) -> Page {
         Page {
             number,
@@ -901,6 +1043,7 @@ mod tests {
             footnote_reserved_height: None,
             float_bands: Vec::new(),
             opening_fragment_geometry: None,
+            vertical_offset: 0.0,
             footnote_columns: None,
             columns: None,
             section_id: None,
@@ -1382,6 +1525,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn section_character_grid_is_signed_and_cleared_in_line_only_cells() {
+        let mut table: LayoutBlock = serde_json::from_value(json!({
+            "kind":"table","id":"t","columnWidths":[120],
+            "rows":[{"id":"r","cells":[{"id":"c","blocks":[{
+                "kind":"paragraph","id":"p","runs":[{"kind":"text","text":"X"}]
+            }]}]}]
+        }))
+        .unwrap();
+        let regions: DocumentRegions = serde_json::from_value(json!({"sections":[
+            {"properties":{"docGrid":{"type":"linesAndChars","charSpace":1536,"linePitch":300}}},
+            {"properties":{"docGrid":{"type":"linesAndChars","charSpace":-1536,"linePitch":300}}},
+            {"properties":{"docGrid":{"type":"linesAndChars","charSpace":4294965760_u32}}},
+            {"properties":{"docGrid":{"type":"lines","charSpace":1536,"linePitch":300}}},
+            {"properties":{"docGrid":{"type":"default","charSpace":1536,"linePitch":300}}}
+        ]}))
+        .unwrap();
+        for (i, (line, chars)) in [
+            (Some(20.0), Some(0.5)),
+            (Some(20.0), Some(-0.5)),
+            (None, Some(-0.5)),
+            (Some(20.0), None),
+            (None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crate::paragraph_spacing::resolve_doc_grid(&mut table, regions.doc_grid_pitch(i));
+            let value = serde_json::to_value(&table).unwrap();
+            let attrs = &value["rows"][0]["cells"][0]["blocks"][0]["attrs"];
+            assert_eq!(attrs["docGridPitchPx"].as_f64(), line);
+            assert_eq!(attrs["docGridCharSpacePx"].as_f64(), chars);
+        }
+    }
+
     /// A body line taller than one row is centered in its two snapped rows.
     #[test]
     fn body_line_baseline_is_centered_in_two_grid_rows() {
@@ -1504,6 +1682,92 @@ mod tests {
         let (mut input, regions, _, _, _, _) = request.split();
         apply_section_geometry(&mut input, &regions);
         (input, regions)
+    }
+
+    #[test]
+    fn body_line_numbers_restart_or_continue_across_pages_and_sections() {
+        use crate::types::Fragment;
+
+        let (mut input, mut regions) = restart_parity_input(false, None, 2, Some("continuous"), 1);
+        let mut layout = crate::compute_layout_input(&mut input).unwrap();
+        assert_eq!(layout.pages.len(), 2);
+        let starts = |layout: &Layout| {
+            layout
+                .pages
+                .iter()
+                .flat_map(|page| &page.fragments)
+                .filter_map(|fragment| match fragment {
+                    Fragment::Paragraph(p) => Some(p.line_numbers.as_ref().map(|n| n.first)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (restart, expected) in [
+            (None, [1, 1, 2]),
+            (Some("continuous"), [1, 2, 3]),
+            (Some("newSection"), [1, 2, 1]),
+        ] {
+            for section in &mut regions.sections {
+                section.properties.as_mut().unwrap().line_numbers = Some(AuthoredLineNumbers {
+                    count_by: Some(1.0),
+                    restart: restart.map(str::to_owned),
+                    ..Default::default()
+                });
+            }
+            apply_document_regions(&mut layout, &regions);
+            assert_eq!(starts(&layout), expected.map(Some));
+        }
+
+        regions.sections[0]
+            .properties
+            .as_mut()
+            .unwrap()
+            .line_numbers = None;
+        let mut changed = Vec::new();
+        apply_document_regions_tracked(&mut layout, &regions, &mut changed);
+        assert_eq!(starts(&layout), [None, None, Some(1)]);
+        assert_eq!(changed, [0, 1]);
+        changed.clear();
+        apply_document_regions_tracked(&mut layout, &regions, &mut changed);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn body_line_numbers_skip_suppressed_paragraphs_and_paint_multiples_in_the_margin() {
+        use crate::display_list::Primitive;
+
+        let (mut input, mut regions) = restart_parity_input(false, None, 3, Some("nextPage"), 1);
+        regions.sections[0]
+            .properties
+            .as_mut()
+            .unwrap()
+            .line_numbers = Some(
+            serde_json::from_value(json!({
+                "countBy": 2, "start": 3, "distance": 300, "restart": "continuous"
+            }))
+            .unwrap(),
+        );
+        let LayoutBlock::Paragraph(p) = &mut input.measured[2].block else {
+            panic!("expected paragraph");
+        };
+        p.attrs.get_or_insert_default().suppress_line_numbers = Some(true);
+        let mut layout = crate::compute_layout_input(&mut input).unwrap();
+        apply_document_regions(&mut layout, &regions);
+        let display = crate::build_display_list(&input, &layout).unwrap();
+        let mut labels = Vec::new();
+        for (index, page) in display.pages.iter().enumerate() {
+            for primitive in &page.primitives {
+                if let Primitive::Text(run) = primitive
+                    && run.text != "Content"
+                {
+                    labels.push((index, run.text.as_str()));
+                    let right = run.x.as_f64().unwrap() + run.width.as_f64().unwrap();
+                    assert!((right - layout.pages[index].margins.left + 20.0).abs() < 0.01);
+                    assert!(run.attrs.doc_start.is_none() && run.attrs.doc_end.is_none());
+                }
+            }
+        }
+        assert_eq!(labels, [(0, "4")]);
     }
 
     fn restart_parity_layout(

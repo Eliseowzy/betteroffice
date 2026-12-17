@@ -1,3 +1,6 @@
+import { readInlinePicture } from '../internals/inlinePicture';
+import { pictureWidth } from './pictureWidth';
+import type { PeerlessViewSnapshot } from './viewStore';
 import { useCallback, useRef } from 'react';
 import type { DocxInput } from '@betteroffice/docx/utils';
 import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
@@ -7,14 +10,14 @@ import { useTranslation } from '../../../i18n';
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
 
 export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
-  load: (source: DocxInput) => Promise<void>, identity: () => object | null) {
+  load: (source: DocxInput) => Promise<void>, identity: () => object | null, view?: () => PeerlessViewSnapshot | null) {
   const input = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const imageInsert = useRef<((image: Readonly<Record<string, unknown>>) => Promise<DocxCommandResult>) | null>(null);
   const pending = useRef<Promise<DocxCommandResult> | null>(null);
   const { t } = useTranslation();
-  const latest = useRef({ props, ref, load, identity, t });
-  latest.current = { props, ref, load, identity, t };
+  const latest = useRef({ props, ref, load, identity, t, view });
+  latest.current = { props, ref, load, identity, t, view };
   const perform = useCallback(async (id: DocxCommandId): Promise<DocxCommandResult> => {
     if (id === 'open') { input.current?.click(); return { ok: true, status: 'opened' }; }
     if (id !== 'save') return { ok: false, failure: { code: 'unsupported-command', message: latest.current.t('commands.reasons.unsupportedCommand') } };
@@ -71,27 +74,9 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     event.currentTarget.value = '';
     if (!file || !insert) return;
     const report = (error: Error) => latest.current.props.onError?.(error);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      const image = new Image();
-      image.onload = () => {
-        let width = image.naturalWidth;
-        let height = image.naturalHeight;
-        if (width > 612) {
-          height = Math.round(height * (612 / width));
-          width = 612;
-        }
-        void insert({ src: reader.result, alt: file.name, width, height, wrapType: 'inline', displayMode: 'inline',
-          distTop: 0, distBottom: 0, distLeft: 0, distRight: 0 }).then(result => {
-          if (result.ok && result.status === 'executed') latest.current.ref.focus();
-        }).catch(cause => report(cause instanceof Error ? cause : new Error(String(cause))));
-      };
-      image.onerror = () => report(new Error('Failed to decode image'));
-      image.src = reader.result;
-    };
-    reader.onerror = () => report(reader.error ?? new Error('Failed to read image'));
-    reader.readAsDataURL(file);
+    void readInlinePicture(file, pictureWidth(latest.current.view?.())).then(insert).then(result => {
+      if (result.ok && result.status === 'executed') latest.current.ref.focus();
+    }).catch(cause => report(cause instanceof Error ? cause : new Error(String(cause))));
   }, []);
   return { input, change, perform, imageInput, pickImage, imageChange };
 }

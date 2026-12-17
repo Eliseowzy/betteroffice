@@ -30,6 +30,7 @@ pub struct AgreementRun {
 pub(super) struct Resources<'a> {
     pub document: ooxml_pdf::Document,
     pub warnings: Vec<PdfWarning>,
+    pub destinations: HashSet<String>,
     pub fonts: HashMap<FontId, ooxml_pdf::FontId>,
     pub pictures: HashMap<PictureKey, Picture>,
     pub image_bytes_left: u64,
@@ -62,6 +63,7 @@ impl<'a> Resources<'a> {
                 metadata: None,
             },
             warnings: Vec::new(),
+            destinations: HashSet::new(),
             fonts: HashMap::new(),
             pictures: HashMap::new(),
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
@@ -150,6 +152,7 @@ pub(super) struct Painter<'a, 'r> {
     paths_left: u64,
     page: u32,
     missing_destinations: HashSet<String>,
+    last_internal_link: Option<usize>,
     warned_unmapped_text: bool,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
@@ -283,6 +286,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             specs: FontSpecCache::default(),
             page,
             missing_destinations: HashSet::new(),
+            last_internal_link: None,
             warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
@@ -571,20 +575,15 @@ impl<'a, 'r> Painter<'a, 'r> {
                 return None;
             }
         }
-        let mut pieces: Vec<(i64, i64, i64, usize)> = Vec::new();
+        let mut pieces = Vec::with_capacity(items.len());
         for (position, item) in items.iter().enumerate() {
-            let (start, end, utf16, text_len) = match item {
+            let (start, end, utf16) = match item {
                 MergeItem::Glyph(index) => {
                     let candidate = &self.glyph_candidates[*index];
-                    let run = runs[candidates
-                        .iter()
-                        .position(|entry| std::ptr::eq(*entry, candidate))
-                        .unwrap()];
                     (
                         candidate.doc_start?,
                         candidate.doc_end?,
                         candidate.source_utf16,
-                        run.text.len(),
                     )
                 }
                 MergeItem::Gap(gap) => {
@@ -607,22 +606,21 @@ impl<'a, 'r> Painter<'a, 'r> {
                         gap.doc_start?,
                         gap.doc_end?,
                         gap.text.encode_utf16().count() as i64,
-                        gap.text.len(),
                     )
                 }
             };
             if end <= start || end - start != utf16 {
                 return None;
             }
-            pieces.push((start, end, text_len as i64, position));
+            pieces.push((start, end, position));
         }
-        let mut source_order = pieces.clone();
+        let mut source_order = pieces;
         source_order.sort_by_key(|piece| piece.0);
         if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
             return None;
         }
         if source_order.iter().enumerate().any(|(index, piece)| {
-            matches!(items[piece.3], MergeItem::Gap(_))
+            matches!(items[piece.2], MergeItem::Gap(_))
                 && (index == 0 || index + 1 == source_order.len())
         }) {
             return None;
@@ -642,7 +640,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         }
         let mut byte_offsets = vec![0usize; items.len()];
         let mut text = String::new();
-        for (_, _, _, position) in &source_order {
+        for (_, _, position) in &source_order {
             byte_offsets[*position] = text.len();
             match &items[*position] {
                 MergeItem::Glyph(index) => {
@@ -711,19 +709,23 @@ impl<'a, 'r> Painter<'a, 'r> {
             let mut end = index;
             loop {
                 let mut next = end + 1;
-                let mut tentative = items.clone();
+                // Each seam must agree on paint, direction and logical source
+                // adjacency. Check just that pair here, then validate and shape
+                // the complete group once, including its source-order mapping.
+                let previous_len = items.len();
                 if let Some(MergeEvent::Gap(gap)) = self.merge_events.get(next) {
-                    tentative.push(MergeItem::Gap(gap.clone()));
+                    items.push(MergeItem::Gap(gap.clone()));
                     next += 1;
                 }
                 let Some(MergeEvent::Glyph(candidate)) = self.merge_events.get(next) else {
+                    items.truncate(previous_len);
                     break;
                 };
-                tentative.push(MergeItem::Glyph(*candidate));
-                if self.merged_group_run(&tentative).is_none() {
+                items.push(MergeItem::Glyph(*candidate));
+                if self.merged_group_run(&items[previous_len - 1..]).is_none() {
+                    items.truncate(previous_len);
                     break;
                 }
-                items = tentative;
                 end = next;
             }
             if items
@@ -745,19 +747,22 @@ impl<'a, 'r> Painter<'a, 'r> {
                     skip.insert(op);
                 }
                 dropped_reading_ops.extend(ops[1..].iter().copied());
-                if let Some(best) = self
+                let start = self
                     .reading_runs
+                    .partition_point(|entry| entry.2 < first_op);
+                let end = self
+                    .reading_runs
+                    .partition_point(|entry| entry.2 <= last_op);
+                let group = &mut self.reading_runs[start..end];
+                if let Some(best) = group
                     .iter()
-                    .filter(|(_, _, op)| ops.contains(op))
+                    .filter(|(_, _, op)| ops.binary_search(op).is_ok())
                     .min()
                     .copied()
+                    && let Some(first) = group.first_mut().filter(|entry| entry.2 == first_op)
                 {
-                    for entry in &mut self.reading_runs {
-                        if entry.2 == first_op {
-                            entry.0 = best.0;
-                            entry.1 = best.1;
-                        }
-                    }
+                    first.0 = best.0;
+                    first.1 = best.1;
                 }
                 merged_runs.insert(first_op, merged);
             }
@@ -1000,15 +1005,18 @@ impl<'a, 'r> Painter<'a, 'r> {
         if frame.w == 0.0 || frame.h == 0.0 {
             return;
         }
-        if let Some(name) = href.strip_prefix('#') {
-            if self.missing_destinations.insert(name.to_owned()) {
-                self.warn(PdfWarningKind::DestinationMissing {
-                    name: name.to_owned(),
-                });
+        let target = if let Some(name) = href.strip_prefix('#') {
+            if self.resources.destinations.contains(name) {
+                LinkTarget::Dest(name.to_owned())
+            } else {
+                if self.missing_destinations.insert(name.to_owned()) {
+                    self.warn(PdfWarningKind::DestinationMissing {
+                        name: name.to_owned(),
+                    });
+                }
+                return;
             }
-            return;
-        }
-        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
+        } else if href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
@@ -1018,8 +1026,28 @@ impl<'a, 'r> Painter<'a, 'r> {
             self.warn(PdfWarningKind::LinkSchemeRejected);
             return;
         };
+        let rect = frame.rect();
+        if let LinkTarget::Dest(name) = &target {
+            if let Some(Op::Link {
+                rects,
+                target: LinkTarget::Dest(previous),
+            }) = self
+                .last_internal_link
+                .and_then(|index| self.ops.get_mut(index))
+                && name == previous
+                && let [last] = rects.as_mut_slice()
+                && (last.y - rect.y).abs() < 0.01
+                && (last.height - rect.height).abs() < 0.01
+                && (rect.x - last.x - last.width).abs() <= rect.height * 0.25
+                && rect.x >= last.x
+            {
+                last.width = last.width.max(rect.x + rect.width - last.x);
+                return;
+            }
+            self.last_internal_link = Some(self.ops.len());
+        }
         self.ops.push(Op::Link {
-            rects: vec![frame.rect()],
+            rects: vec![rect],
             target,
         });
     }

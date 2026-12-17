@@ -40,6 +40,7 @@ export interface ResidentMeasurementConfig {
         compatibilityMode?: number;
         noLeading: boolean;
         doNotExpandShiftReturn: boolean;
+        balanceSingleByteDoubleByteWidth?: boolean;
     };
     authoritativeShaping: true;
 }

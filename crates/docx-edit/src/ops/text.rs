@@ -906,7 +906,13 @@ impl EditingDoc {
             indexed.as_ref(),
             !ctx.is_suggesting(),
         );
-        let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
+        let mut carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
+        if !ctx.is_suggesting()
+            && range.start < range.end
+            && let Some(carry) = &mut carry
+        {
+            carry.preserve_field_starts(txn, &chunks, &range);
+        }
         let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
             let revision = revision_value(id, &ctx.revision_author());
             let outcome = suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
@@ -1139,7 +1145,13 @@ impl EditingDoc {
             indexed.as_ref(),
             !ctx.is_suggesting(),
         );
-        let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
+        let mut carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
+        if !ctx.is_suggesting()
+            && range.start < range.end
+            && let Some(carry) = &mut carry
+        {
+            carry.preserve_field_starts(txn, &chunks, &range);
+        }
         let mut projection = bounds
             .as_ref()
             .filter(|_| project)
@@ -1320,7 +1332,13 @@ impl EditingDoc {
             None,
             !ctx.is_suggesting(),
         );
-        let carry = Carry::capture(&story, txn, range.start, range.end, None);
+        let mut carry = Carry::capture(&story, txn, range.start, range.end, None);
+        if !ctx.is_suggesting()
+            && range.start < range.end
+            && let Some(carry) = &mut carry
+        {
+            carry.preserve_field_starts(txn, &chunks, &range);
+        }
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {

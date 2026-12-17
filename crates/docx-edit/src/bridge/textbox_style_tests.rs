@@ -770,3 +770,35 @@ fn text_box_runs_keep_complex_script_toggles_like_the_direct_path() {
     assert_eq!(formatting.italic_cs, Some(true));
     assert_eq!(formatting.complex_script, Some(true));
 }
+
+#[test]
+fn links_in_text_boxes_keep_their_destination_and_tooltip() {
+    let paragraph = r#"<w:p><w:hyperlink w:anchor="Destination" w:tooltip="Jump"><w:r><w:t>Sample</w:t></w:r><w:r><w:tab/></w:r></w:hyperlink><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    for kind in [TextBox::Drawing, TextBox::Vml] {
+        let boxed = lower_text_box_paragraphs(&document(paragraph, kind), &RenderEnv::default());
+        let link = text_formatting(&boxed[0], "Boxed").hyperlink.unwrap();
+        assert_eq!(link.href, "#Destination");
+        assert_eq!(link.tooltip.as_deref(), Some("Jump"));
+        assert!(
+            boxed[0]
+                .runs
+                .iter()
+                .any(|run| matches!(run,Run::Tab(tab) if tab.fmt.hyperlink.as_ref()==Some(&link)))
+        );
+        assert!(text_formatting(&boxed[0], "Plain").hyperlink.is_none());
+    }
+    let body = drawing(
+        r#"<w:p><w:hyperlink r:id="link"><w:r><w:t>External</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    let bytes = fixture::Package::new(&body)
+        .rel("link", "hyperlink", "https://example.com/path")
+        .bytes();
+    let boxed = lower_text_box_paragraphs(&bytes, &RenderEnv::default());
+    assert_eq!(
+        text_formatting(&boxed[0], "External")
+            .hyperlink
+            .unwrap()
+            .href,
+        "https://example.com/path"
+    );
+}

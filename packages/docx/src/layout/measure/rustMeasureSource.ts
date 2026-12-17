@@ -71,6 +71,7 @@ export interface ResidentMeasurementConfig {
     compatibilityMode?: number;
     noLeading: boolean;
     doNotExpandShiftReturn: boolean;
+    balanceSingleByteDoubleByteWidth?: boolean;
   };
   authoritativeShaping: true;
 }
@@ -314,6 +315,7 @@ export function createRustMeasureSource(options: {
           compatibilityMode: compat?.compatibilityMode ?? 12,
           noLeading: compat?.noLeading ?? false,
           doNotExpandShiftReturn: compat?.doNotExpandShiftReturn ?? false,
+          ...(compat?.balanceSingleByteDoubleByteWidth ? { balanceSingleByteDoubleByteWidth: true } : {}),
         },
         authoritativeShaping: true,
       };

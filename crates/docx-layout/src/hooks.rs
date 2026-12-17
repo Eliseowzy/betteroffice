@@ -148,6 +148,17 @@ fn row_cut_band(measure: &TableExtent, row: usize) -> f64 {
         .fold(0.0, f64::max)
 }
 
+fn continuation_padding(block: &TableBlock, row: usize, above: bool) -> f64 {
+    block
+        .rows
+        .get(row)
+        .into_iter()
+        .flat_map(|row| &row.cells)
+        .filter_map(|cell| cell.padding.as_ref())
+        .map(|padding| if above { padding.top } else { padding.bottom })
+        .fold(0.0, f64::max)
+}
+
 /// The band closing `row` from below when a fragment ends with it.
 fn trailing_band(measure: &TableExtent, row: usize) -> f64 {
     if row + 1 < measure.rows.len() {
@@ -155,6 +166,31 @@ fn trailing_band(measure: &TableExtent, row: usize) -> f64 {
     } else {
         measure.bottom_band.unwrap_or(0.0)
     }
+}
+
+fn floating_fragment_height(
+    block: &TableBlock,
+    measure: &TableExtent,
+    breaks: &RowBreaks<'_>,
+    available: f64,
+) -> f64 {
+    let mut used = 0.0;
+    for (r, row) in measure.rows.iter().enumerate() {
+        if used + row.height + trailing_band(measure, r) <= available {
+            used += row.height;
+            continue;
+        }
+        let band = row_cut_band(measure, r).max(continuation_padding(block, r, false));
+        if block
+            .rows
+            .get(r)
+            .is_none_or(|row| row.cant_split != Some(true))
+        {
+            used += snap_row_break(&breaks.kept, r, 0.0, available - used - band);
+        }
+        return used + band;
+    }
+    measure.total_height
 }
 
 /// Length of the leading run of `w:tblHeader` rows, the band that repeats on
@@ -297,8 +333,18 @@ pub fn layout_table(
     block: &TableBlock,
     measure: &TableExtent,
     paginator: &mut Paginator,
+    prior: &[MeasuredBlock],
 ) -> Result<(), LayoutError> {
-    layout_table_with_position(block, measure, paginator, None)
+    layout_table_with_position_and_limit(
+        block,
+        measure,
+        paginator,
+        None,
+        RowBreaks::new(block, measure),
+        Limit::TextBottom,
+        ContinuationRule::SplitMidRow,
+        prior,
+    )
 }
 
 fn layout_table_with_position(
@@ -312,8 +358,10 @@ fn layout_table_with_position(
         measure,
         paginator,
         floating_x,
+        RowBreaks::new(block, measure),
         Limit::TextBottom,
         ContinuationRule::SplitMidRow,
+        &[],
     )
 }
 
@@ -325,8 +373,10 @@ fn layout_table_with_position_and_limit(
     measure: &TableExtent,
     paginator: &mut Paginator,
     floating_x: Option<f64>,
+    breaks: RowBreaks<'_>,
     first_limit: Limit,
     continuation: ContinuationRule,
+    prior: &[MeasuredBlock],
 ) -> Result<(), LayoutError> {
     let rows = &measure.rows;
     if rows.is_empty() {
@@ -335,7 +385,6 @@ fn layout_table_with_position_and_limit(
 
     let header_row_count = tally_header_rows(block);
     let header_rows_height = get_header_rows_height(measure, header_row_count);
-    let breaks = RowBreaks::new(block, measure);
     let first_fragment_height = first_table_fragment_height(block, measure, &breaks.kept);
     let keep_chains = row_keep_chains(block, measure);
 
@@ -345,11 +394,29 @@ fn layout_table_with_position_and_limit(
     let mut extended_limits: Vec<(usize, f64)> = Vec::new();
     let mut deadline_extended = false;
 
+    let mut offset_applied = false;
     'rows: while row_index < rows.len() {
         breaks.set_every_cell_starts(
             !paginator.has_float_bands() && !paginator.next_page_may_be_shorter(),
         );
         let state_idx = paginator.get_current();
+        let state = paginator.state(state_idx);
+        // A tall text-relative float can start in the upper margin if
+        // its first row flows to a fresh column. Apply an on-sheet offset
+        // at most once, and never move a continuation up into the margin.
+        if !offset_applied
+            && row_index == 0
+            && consumed == 0.0
+            && floating_x.is_some()
+            && state.pen_y == state.content_top
+            && let Some(position) = block.floating.as_ref()
+            && position.vert_anchor.as_deref().unwrap_or("text") == "text"
+            && let Some(offset) = position.tblp_y.filter(|offset| *offset < 0.0)
+            && state.pen_y + offset >= 0.0
+        {
+            offset_applied = true;
+            paginator.set_pen_y(state_idx, state.pen_y + offset);
+        }
         if !deadline_extended
             && let Limit::LegacyDeadline(limit) = first_limit
             && row_index == 0
@@ -518,7 +585,15 @@ fn layout_table_with_position_and_limit(
             0.0
         };
         let resume_band = if consumed > 0.0 {
-            row_cut_band(measure, row_index)
+            // At a mid-row page break, reapply the cell's top padding. A
+            // new outer border also occupies this band below a bare edge.
+            let row_band =
+                row_cut_band(measure, row_index).max(continuation_padding(block, row_index, true));
+            if header_overhead > 0.0 {
+                row_band
+            } else {
+                row_band.max(row_cut_band(measure, 0))
+            }
         } else {
             0.0
         };
@@ -535,6 +610,7 @@ fn layout_table_with_position_and_limit(
         let mut row_end = row_index; // exclusive
         let mut clip_bottom: Option<f64> = None;
         let mut last_row_partial = false;
+        let mut moved_for_minimum = false;
         let mut cell_clips = Vec::new();
         let mut next_cell_tops = None;
 
@@ -591,10 +667,56 @@ fn layout_table_with_position_and_limit(
                 breaks.cell_remaining(cur, tops)
             });
 
-            if used + remaining + trailing_band(measure, cur) <= available_height {
+            let minimum = block
+                .rows
+                .get(cur)
+                .filter(|row| {
+                    floating_x.is_some()
+                        && !row.is_exact_height()
+                        && row.height_rule.as_deref() != Some("auto")
+                })
+                .and_then(|row| row.height)
+                .filter(|h| h.is_finite() && *h > 0.);
+            // A continued row has to satisfy its minimum on the new page
+            // as well. Keep its content origin at the cut.
+            let height = if start_off > 0.0 {
+                let floor = minimum.or_else(|| {
+                    if block.layout_era() != WordLayoutEra::Word2013 {
+                        return None;
+                    }
+                    let row = block.rows.get(cur)?;
+                    if row.is_exact_height() || row.height_rule.as_deref() == Some("auto") {
+                        return None;
+                    }
+                    let pitch = row.height.filter(|h| *h > 0.0 && *h <= body_capacity)?;
+                    let edge = row
+                        .cells
+                        .iter()
+                        .map(crate::measure_blocks::cell_border_height)
+                        .fold(0.0_f64, f64::max);
+                    Some(pitch + edge)
+                });
+                remaining.max(floor.unwrap_or(0.0))
+            } else {
+                remaining
+            };
+            if used + height + trailing_band(measure, cur) <= available_height {
                 // The rest of this row fits whole.
-                used += remaining;
-                if let Some(tops) = active_tops {
+                used += height;
+                if height > remaining {
+                    for cell in 0..rows[cur].cells.len() {
+                        let top = active_tops
+                            .and_then(|tops| tops.get(cell))
+                            .copied()
+                            .unwrap_or(start_off);
+                        cell_clips.push(crate::types::CellClip {
+                            row: cur,
+                            cell,
+                            top,
+                            bottom: top + height,
+                        });
+                    }
+                } else if let Some(tops) = active_tops {
                     cell_clips.extend(breaks.cell_remainder(cur, tops).clips);
                 }
                 cur += 1;
@@ -605,6 +727,11 @@ fn layout_table_with_position_and_limit(
             if continuation == ContinuationRule::MoveRowsWhole
                 && !is_first_fragment
                 && remaining <= chain_room
+                // A declared minimum permits a partial row when both
+                // border bands and that minimum fit at the bottom.
+                && !minimum.is_some_and(|min|
+                    used + min + row_cut_band(measure, cur).max(continuation_padding(block, cur, true))
+                        + row_cut_band(measure, cur).max(continuation_padding(block, cur, false)) <= available_height)
             {
                 let state = paginator.state(state_idx);
                 let true_remaining = state.content_limit - state.pen_y - used;
@@ -632,7 +759,41 @@ fn layout_table_with_position_and_limit(
                 - header_overhead;
             let budget = available_height.min(text_remaining - resume_band)
                 - used
-                - row_cut_band(measure, cur);
+                - row_cut_band(measure, cur).max(continuation_padding(block, cur, false));
+            // At the float's original anchor, do not start another row
+            // unless this first fragment can hold its declared minimum.
+            // Continuations already have their own row movement policy.
+            if is_first_fragment
+                && cur > header_row_count
+                && minimum.is_some_and(|min| min > budget && min <= body_capacity)
+            {
+                moved_for_minimum = true;
+                break;
+            }
+            // Don't squeeze a first slice into less than its
+            // minimum. At the top of an empty page we must still advance
+            // even if the minimum itself is larger than a page.
+            if floating_x.is_none()
+                && start_off == 0.0
+                && active_tops.is_none()
+                && let Some(row) = block.rows.get(cur)
+                && row.height_rule.as_deref() != Some("auto")
+                && row.height.is_some_and(|h| h > budget && h <= body_capacity)
+                && (block.layout_era() == WordLayoutEra::Word2013
+                    || row
+                        .cells
+                        .iter()
+                        .any(|cell| cell.vertical_align.as_deref() == Some("center")))
+            {
+                if row_end > start_row && cur > header_row_count {
+                    break;
+                }
+                let state = paginator.state(state_idx);
+                if row_end == start_row && state.pen_y != state.content_top {
+                    paginator.advance_for_overflow();
+                    continue 'rows;
+                }
+            }
             let cant_split = block
                 .rows
                 .get(cur)
@@ -645,15 +806,27 @@ fn layout_table_with_position_and_limit(
             };
             let unavoidable_cant_split =
                 cant_split && remaining > column_capacity - header_overhead;
-            let row_breaks = if cant_split {
-                breaks.lines()
-            } else {
-                &breaks.kept
-            };
-            let placeable = if cant_split && !unavoidable_cant_split {
+            let kept = if cant_split {
                 0.0
             } else {
-                snap_row_break(row_breaks, cur, start_off, budget)
+                snap_row_break(&breaks.kept, cur, start_off, budget)
+            };
+            // The row may have a short introductory paragraph before the
+            // unplaceable inner group. Fill this column from the group too.
+            let oversized_nested = !cant_split
+                && remaining - kept > row_capacity
+                && block.rows.get(cur).is_some_and(|row| {
+                    row.cells.iter().any(|cell| {
+                        cell.blocks
+                            .iter()
+                            .any(|b| matches!(b, crate::types::LayoutBlock::Table(_)))
+                    })
+                })
+                && breaks.kept_oversized(cur, start_off + kept, row_capacity);
+            let placeable = if unavoidable_cant_split || oversized_nested {
+                snap_row_break(breaks.lines(), cur, start_off, budget).max(kept)
+            } else {
+                kept
             };
             let header_above_unavoidable_split = start_row == 0
                 && clip_top == 0.0
@@ -806,12 +979,29 @@ fn layout_table_with_position_and_limit(
 
         let is_last_fragment = row_end == rows.len() && !last_row_partial;
         let cut_band = if clip_bottom.is_some() {
-            row_cut_band(measure, row_end - 1)
+            row_cut_band(measure, row_end - 1).max(continuation_padding(block, row_end - 1, false))
         } else if !is_last_fragment && row_end > start_row {
             trailing_band(measure, row_end - 1)
         } else {
             0.0
         };
+        // Count a minimum-height first slice physically without consuming
+        // any part of the next logical line at the start of the next page.
+        if let Some(first) = clip_bottom
+            && floating_x.is_none()
+            && (row_end > start_row + 1 || clip_top == 0.0)
+            && let Some(row) = block.rows.get(row_end - 1)
+            && row.height_rule.as_deref() != Some("auto")
+            && row
+                .cells
+                .iter()
+                .any(|cell| cell.vertical_align.as_deref() == Some("center"))
+            && let Some(minimum) = row.height
+            && first < minimum
+            && used + cut_band + minimum - first <= available_height
+        {
+            used += minimum - first;
+        }
         let fragment_height = header_overhead
             + resume_band
             + used
@@ -822,11 +1012,60 @@ fn layout_table_with_position_and_limit(
                 0.0
             };
 
-        let mut desired_x = paginator.get_column_x(paginator.state(state_idx).column_index);
+        let state = paginator.state(state_idx);
+        let mut left = paginator.get_column_x(state.column_index);
+        let mut right = left + paginator.column_width();
+        let top = state.pen_y + pending_spacing;
+        if !prior.is_empty() && block.layout_era() == WordLayoutEra::Word2013 {
+            // Text already honors the exclusion zone at measurement. In-flow
+            // tables have a fixed grid and can only use a side that fits it.
+            for previous in &paginator.pages[state.page_index].fragments {
+                let Fragment::Table(float) = previous else {
+                    continue;
+                };
+                if float.is_floating != Some(true) || float.carried_from_prev.is_some() {
+                    continue;
+                }
+                let Some((table, position)) = prior.iter().rev().find_map(|item| {
+                    let LayoutBlock::Table(t) = &item.block else {
+                        return None;
+                    };
+                    (t.id == float.block_id).then_some((t, t.floating.as_ref()?))
+                }) else {
+                    continue;
+                };
+                let bottom = float.y + float.height + position.bottom_from_text.unwrap_or(0.0);
+                if bottom - pending_spacing <= state.pen_y
+                    || float.y - position.top_from_text.unwrap_or(0.0) >= top + fragment_height
+                {
+                    continue;
+                }
+                let (before, after) = crate::cell_layout::collapsed_table_edges(table);
+                let (gap_left, gap_right) = crate::floating_objects::table_wrap_gaps(
+                    position,
+                    float.width + before + after,
+                    right - left,
+                    float.x - before - left,
+                );
+                if gap_left >= right - left || gap_right >= right - left {
+                    continue;
+                }
+                if gap_left.max(gap_right) < measure.total_width {
+                    paginator.set_pen_y(state_idx, bottom - pending_spacing);
+                    continue 'rows;
+                }
+                if gap_right > gap_left {
+                    left = right - gap_right;
+                } else {
+                    right = left + gap_left;
+                }
+            }
+        }
+        let mut desired_x = left;
         if block.justification.as_deref() == Some("center") {
-            desired_x += (paginator.column_width() - measure.total_width) / 2.0;
+            desired_x += (right - left - measure.total_width) / 2.0;
         } else if block.justification.as_deref() == Some("right") {
-            desired_x += paginator.column_width() - measure.total_width
+            desired_x += right - left - measure.total_width
                 + table_compat_x_adjust(
                     block.justification.as_deref(),
                     block.compatibility_mode,
@@ -847,6 +1086,10 @@ fn layout_table_with_position_and_limit(
 
         if let Some(x) = floating_x {
             desired_x = x;
+        } else if crate::table_grid::autofit_inside_margins(block) {
+            // The physical edges include the outer half of each border.
+            desired_x +=
+                crate::cell_layout::collapsed_grid_offset(block, block.justification.as_deref());
         }
 
         let fragment = Fragment::Table(TableFragment {
@@ -891,7 +1134,7 @@ fn layout_table_with_position_and_limit(
         // If content remains, advance to the next column/page so the next
         // iteration sees fresh space (the current page is exhausted).
         if row_index < rows.len() {
-            if cell_tops.is_some() {
+            if moved_for_minimum || cell_tops.is_some() {
                 paginator.advance_for_overflow();
                 continue;
             }
@@ -995,6 +1238,8 @@ fn floating_table_x(
                 .unwrap_or(0.0);
         }
         x += table_compat_x_adjust(alignment, block.compatibility_mode, block.cell_margin_left);
+    } else {
+        x += crate::cell_layout::collapsed_grid_offset(block, alignment);
     }
     x
 }
@@ -1037,6 +1282,12 @@ pub fn layout_floating_table(
             .is_some_and(|spec| spec != "inline");
     if !has_explicit_y {
         paginator.ensure_fits(measure.total_height);
+    } else if block.layout_era() == WordLayoutEra::Word2013
+        && floating.vert_anchor.as_deref().unwrap_or("text") == "text"
+        && floating.tblp_y.is_some_and(|n| n > 0.0)
+        && paginator.state(initial_state).pen_y >= paginator.state(initial_state).content_limit
+    {
+        paginator.advance_for_overflow();
     }
 
     let state_idx = paginator.get_current();
@@ -1070,13 +1321,30 @@ pub fn layout_floating_table(
             state.content_limit - state.pen_y,
         );
     }
-    let y =
-        if block.layout_era() == WordLayoutEra::Legacy && vertical == "margin" && y < state.pen_y {
-            state.pen_y
-        } else {
-            y
-        };
     let single_column = (content_width - column_width).abs() < f64::EPSILON;
+    let mut anchor = VertAnchor::parse(floating.vert_anchor.as_deref());
+    if block.layout_era() == WordLayoutEra::Legacy && vertical == "margin" && y < state.pen_y {
+        // In legacy layout an explicit positive offset in the margin band
+        // can wrap earlier paragraphs just like its absolute page position.
+        // A zero offset or a table leaving no usable side strip follows text.
+        let (left, right) = crate::floating_objects::table_wrap_gaps(
+            floating,
+            measure.total_width,
+            column_width,
+            x - column_x,
+        );
+        if single_column
+            && floating.has_margin_offset()
+            && y >= state.content_top
+            && x < column_x + column_width
+            && x + measure.total_width > column_x
+            && left.max(right) >= crate::floating_objects::MIN_WRAP_SEGMENT_WIDTH
+        {
+            anchor = VertAnchor::Page;
+        } else {
+            y = state.pen_y;
+        }
+    }
     let y = if single_column {
         y
     } else {
@@ -1108,7 +1376,7 @@ pub fn layout_floating_table(
         .collect();
     let inputs = FloatInputs {
         era: block.layout_era(),
-        vertical: VertAnchor::parse(floating.vert_anchor.as_deref()),
+        vertical: anchor,
         tblp_y: floating.tblp_y,
         tblp_y_spec,
         mirrored_x,
@@ -1150,14 +1418,34 @@ pub fn layout_floating_table(
             if zero_space_before {
                 paginator.set_spacing(state_idx, (0.0, spacing.1));
             }
+            let breaks = RowBreaks::new(block, measure);
+            let available = inputs.content_limit - inputs.pen_y;
+            // Word positions a page-anchored split after finding the deepest
+            // legal break in the body space below the anchor paragraph. The
+            // first fragment must still fit on the physical sheet.
+            let y = if inputs.era == WordLayoutEra::Word2013
+                && inputs.vertical == VertAnchor::Page
+                && inputs.tblp_y.is_some_and(f64::is_finite)
+                && y + available > inputs.page_height
+                && measure.total_height > inputs.entry_column_capacity
+            {
+                y.min(
+                    inputs.page_height
+                        - floating_fragment_height(block, measure, &breaks, available),
+                )
+            } else {
+                y
+            };
             paginator.set_pen_y(state_idx, y);
             layout_table_with_position_and_limit(
                 block,
                 measure,
                 paginator,
                 Some(x),
+                breaks,
                 first_limit,
                 continuation,
+                &[],
             )?;
             let last_state = paginator.get_current();
             let resume = if full_width {
@@ -1182,6 +1470,22 @@ pub fn layout_floating_table(
             Ok(())
         }
         FloatPlan::Whole { full_width } => {
+            // A whole float bypasses add_fragment, so restore its anchor's
+            // deferred paragraph spacing here. A wrapping paragraph still
+            // needs that spacing, a cleared one must not pay it twice.
+            let y = if anchor == VertAnchor::Text {
+                let (deferred, spent) = paginator.spacing(state_idx);
+                if full_width.is_some() {
+                    paginator.set_spacing(state_idx, (0.0, spent));
+                }
+                if single_column {
+                    y + deferred
+                } else {
+                    float_plan::whole_page_y(y + deferred, v_start, v_end, measure.total_height)
+                }
+            } else {
+                y
+            };
             let fragment = Fragment::Table(TableFragment {
                 block_id: block.id.clone(),
                 x,

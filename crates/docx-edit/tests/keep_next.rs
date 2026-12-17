@@ -299,3 +299,25 @@ fn keepnext_continuation_keeps_its_tail_with_a_single_line_chain() {
         ]
     );
 }
+
+#[test]
+fn oversized_keep_chain_starts_fresh_then_breaks_between_atomic_blocks() {
+    for (heights, expected) in [
+        (vec![1100, 1400], vec![vec!["H1", "A1"], vec!["B1", "T1"]]),
+        (
+            vec![700, 700, 1400],
+            vec![vec!["H1", "A1", "B1"], vec!["C1", "T1"]],
+        ),
+    ] {
+        let mut chain = paragraph("H", 1, "<w:keepNext/>", 240);
+        for (label, height) in ["A", "B", "C"].into_iter().zip(heights) {
+            chain.push_str(&paragraph(label, 1, "<w:keepNext/>", height));
+        }
+        chain.push_str(&paragraph("T", 1, "", 240));
+        assert_eq!(page_lines(&chain), expected);
+        let filled = paragraph("F", 1, "", 900) + &chain;
+        let pages = page_lines(&filled);
+        assert_eq!(pages[0], ["F1"]);
+        assert_eq!(pages[1..], expected);
+    }
+}

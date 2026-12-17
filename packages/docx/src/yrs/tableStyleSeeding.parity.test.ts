@@ -774,3 +774,24 @@ it('gives a skipped band edge the border of the same table without bands in both
     }
   }
 });
+
+it('keeps character style and direct language slots separate from table defaults in both seeds', async () => {
+  const styles = '<w:style w:type="table" w:styleId="Grid"><w:rPr><w:lang w:eastAsia="zh-CN"/></w:rPr></w:style>' +
+    '<w:style w:type="character" w:styleId="Mixed"><w:rPr><w:lang w:val="en-AU" w:bidi="ar-SA"/></w:rPr></w:style>';
+  const body = '<w:p><w:r><w:t>A</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Mixed"/></w:rPr><w:t>B</w:t></w:r>' +
+    '<w:r><w:rPr><w:rStyle w:val="Mixed"/><w:lang w:val="fr-FR" w:eastAsia="ja-JP"/></w:rPr><w:t>文</w:t></w:r></w:p>';
+  const bytes = documentFixture(table(body, 'Grid'), styles);
+  const native = await createYrsSession({ clientId: 74318 });
+  const projected = await createYrsSession({ clientId: 74318 });
+  try {
+    native.seedFromDocx(bytes);
+    documentToYrs(projected, await parseDocx(bytes.buffer, { preloadFonts: false }));
+    const segments = (session: YrsSession) => session.storyIds().flatMap(id => session.storySegments(id));
+    expect(segments(projected)).toEqual(segments(native));
+    expect(segments(projected).flatMap(segment => segment.kind === 'text' ? [segment.attributes.language] : []))
+      .toEqual([undefined, { latin: 'en-AU', bidi: 'ar-SA' }, { latin: 'fr-FR', eastAsia: 'ja-JP', bidi: 'ar-SA' }]);
+  } finally {
+    projected.destroy();
+    native.destroy();
+  }
+});

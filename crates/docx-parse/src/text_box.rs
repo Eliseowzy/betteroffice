@@ -238,6 +238,46 @@ pub(crate) fn text_box_shape(
     Some(shape)
 }
 
+/// A vertical shape-to-fit story wraps against the relative anchor height,
+/// including the drawing's effect margins, before measuring its columns.
+pub(crate) fn relative_vertical_height(
+    drawing: &XmlElement,
+    shape: &Shape,
+    section: &mut dyn FnMut() -> Option<crate::section::SectionProperties>,
+) -> Option<f64> {
+    let properties = shape.text_body_properties.as_ref()?;
+    if properties.auto_fit.as_deref() != Some("shape")
+        || !matches!(
+            properties.vertical.as_deref(),
+            Some("vertical" | "vertical270")
+        )
+    {
+        return None;
+    }
+    let relative = drawing.child("wp", "anchor")?.child("wp14", "sizeRelV")?;
+    let percentage = relative.child("wp14", "pctHeight")?.text_content();
+    let ratio = match percentage.trim().strip_suffix('%') {
+        Some(pct) => pct.parse::<f64>().ok()? / 100.0,
+        None => percentage.trim().parse::<u32>().ok()? as f64 / 100_000.0,
+    };
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return None;
+    }
+    let info = section()?;
+    let page = info.page_height?;
+    let base = match relative.attribute(None, "relativeFrom")? {
+        "page" => page,
+        "margin" => page - info.margin_top?.abs() - info.margin_bottom?.abs(),
+        _ => return None,
+    };
+    let effect = shape.effect_extent.as_ref().map_or(0.0, |e| {
+        e.top.unwrap_or_default() + e.bottom.unwrap_or_default()
+    });
+    const EMU_PER_TWIP: f64 = 635.0;
+    let height = (base * ratio - effect / EMU_PER_TWIP).round() * EMU_PER_TWIP;
+    (height > 0.0 && safe_number(&height)).then_some(height)
+}
+
 pub(crate) fn capture_bookmark_source(shape: &mut Shape, source: &XmlElement) {
     if !has_bookmarked_text_box(source) {
         return;
@@ -605,6 +645,53 @@ mod tests {
             .root()
             .unwrap()
             .clone()
+    }
+
+    #[test]
+    fn vertical_auto_fit_resolves_the_height_inside_the_effects() {
+        let mut shape = Shape::empty(
+            "rect".into(),
+            ImageSize {
+                width: 25_400.0,
+                height: 31_750.0,
+            },
+        );
+        shape.text_body_properties = Some(ShapeTextBodyProperties {
+            vertical: Some("vertical".into()),
+            auto_fit: Some("shape".into()),
+            ..Default::default()
+        });
+        shape.effect_extent = Some(ImagePadding {
+            top: Some(1270.0),
+            bottom: Some(635.0),
+            left: None,
+            right: None,
+        });
+        let mut section = || {
+            Some(crate::section::SectionProperties {
+                page_height: Some(16_000.0),
+                margin_top: Some(2000.0),
+                margin_bottom: Some(2000.0),
+                ..Default::default()
+            })
+        };
+        for (area, value, expected) in [
+            ("margin", "25000", Some(2997.0 * 635.0)),
+            ("page", "30%", Some(4797.0 * 635.0)),
+            ("margin", "0", None),
+            ("margin", "NaN%", None),
+            ("unknown", "20000", None),
+        ] {
+            let drawing = root(&format!(
+                r#"<w:drawing xmlns:w="w" xmlns:wp="wp" xmlns:wp14="wp14">
+             <wp:anchor><wp14:sizeRelV relativeFrom="{area}"><wp14:pctHeight>{value}</wp14:pctHeight></wp14:sizeRelV></wp:anchor>
+            </w:drawing>"#
+            ));
+            assert_eq!(
+                relative_vertical_height(&drawing, &shape, &mut section),
+                expected
+            );
+        }
     }
 
     #[test]

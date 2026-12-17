@@ -203,7 +203,7 @@ pub(super) fn normalization_contexts(
             let section = regions.sections.get(index);
             serde_json::to_vec(&(
                 regions.paragraph_spacing_line_px(index),
-                regions.doc_grid_snap_pitch_px(index),
+                regions.doc_grid_pitch(index),
                 section.and_then(|section| section.page_size.as_ref()),
                 section.and_then(|section| section.margins.as_ref()),
                 section.and_then(|section| section.columns.as_ref()),

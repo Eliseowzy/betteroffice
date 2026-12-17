@@ -221,6 +221,8 @@ pub(super) struct Lowered {
     pub len: u32,
     pub ppr: Option<usize>,
     pub field_text_runs: BTreeSet<usize>,
+    // Source offset to retained field cell and side (instruction or result).
+    pub field_bookmarks: BTreeMap<usize, (usize, bool)>,
     fields: Vec<bool>,
     seeded_field: bool,
 }
@@ -289,6 +291,7 @@ pub(super) fn lower(
         len: 0,
         ppr,
         field_text_runs: BTreeSet::new(),
+        field_bookmarks: BTreeMap::new(),
         fields: Vec::new(),
         seeded_field: false,
     };
@@ -299,10 +302,29 @@ pub(super) fn lower(
     Ok(result)
 }
 
-fn drawing(node: &Node) -> bool {
+pub(super) fn drawing(node: &Node) -> bool {
     node.word("drawing")
         || node.word("pict")
         || (node.namespace == crate::xml::namespaces::MC && node.local == "AlternateContent")
+}
+
+// An extension consisting solely of empty foreign tags carries no Word text,
+// ranges or drawings. Refuse a fallback branch or any nested content.
+fn metadata_choice(xml: &Xml, node: &Node) -> bool {
+    use crate::xml::namespaces::MC;
+    node.namespace == MC
+        && node.local == "AlternateContent"
+        && !node.children.is_empty()
+        && node.children.iter().all(|&at| {
+            let choice = &xml.nodes[at];
+            choice.namespace == MC
+                && choice.local == "Choice"
+                && !choice.children.is_empty()
+                && choice.children.iter().all(|&at| {
+                    let leaf = &xml.nodes[at];
+                    leaf.empty && !matches!(leaf.namespace.as_str(), "" | MC | WORD)
+                })
+        })
 }
 
 fn visit(
@@ -328,7 +350,18 @@ fn visit(
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
+            if result.seeded_field
+                && let [is_result] = result.fields.as_slice()
+                && (node.word("bookmarkStart") || node.word("bookmarkEnd"))
+            {
+                result
+                    .field_bookmarks
+                    .insert(node.span.start, (result.cells.len() - 1, *is_result));
+            }
             result.markers.push(result.len);
+        } else if parent == 0 && result.runs.is_empty() && metadata_choice(&result.xml, node) {
+            // Preserve metadata-only compatibility choices before the first typed run.
+            continue;
         } else {
             return Err(Failure::structure(format!(
                 "unsupported element {}",
@@ -483,7 +516,14 @@ fn lower_run(
                 } else {
                     "endnoteRefId"
                 };
-                let payload = BTreeMap::from([(key.to_owned(), json!(id))]);
+                let mut payload = BTreeMap::from([(key.to_owned(), json!(id))]);
+                if node
+                    .attr(source, "w:customMarkFollows")
+                    .as_deref()
+                    .is_some_and(crate::inline::uses_custom_note_mark)
+                {
+                    payload.insert("customMarkFollows".to_owned(), json!(true));
+                }
                 push_atom(result, run, child, "noteRef", payload);
                 continue;
             }

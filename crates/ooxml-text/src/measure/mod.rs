@@ -49,8 +49,8 @@
 //!   last break opportunity that fits. Opportunities are UAX-14
 //!   ([`crate::line_break`]), so consecutive spaces collapse into a single
 //!   opportunity and a soft hyphen permits a break.
-//! - **An overlong unbreakable word** fills the room left on the current
-//!   line and then hard-breaks, at least one shaped cluster per line.
+//! - **An overlong unbreakable word** moves past the preceding word space
+//!   before breaking, at least one shaped cluster per line.
 //! - **Trailing whitespace stays** on the line it ends, and its advance is
 //!   included in that line's `width`, while wrapping ignores trailing spaces.
 //! - **Widths come from shaping whole same-style subranges**, so kerning and
@@ -400,9 +400,10 @@ pub fn measure_paragraph_typed(
         .and_then(|a| a.doc_grid_pitch_px)
         .filter(|pitch| pitch.is_finite() && *pitch > 0.0 && *pitch <= 100_000.0)
         .filter(|_| attrs.and_then(|a| a.snap_to_grid) != Some(false));
+    let character_grid = attrs.and_then(|a| a.doc_grid_char_space_px).is_some();
     let run_snaps: Vec<bool> = runs
         .iter()
-        .map(|run| run.snap_to_grid != Some(false))
+        .map(|run| character_grid || run.snap_to_grid != Some(false))
         .collect();
     let with_inline_marker = |mut extent: ParagraphExtentOut| {
         if let Some(line) = extent.lines.first_mut() {
@@ -938,7 +939,9 @@ mod min_content_tests {
         let width = min_content(block.clone());
         assert_eq!(width, 4.0 * W0);
         assert_eq!(line_starts(block.clone(), width), vec![0, 3, 8]);
-        assert_eq!(line_starts(block, width - 1.0)[1], 4);
+        // One pixel less forces a split inside the second word,
+        // after giving that word a fresh line first.
+        assert_eq!(line_starts(block, width - 1.0), vec![0, 3, 6]);
     }
 
     #[test]

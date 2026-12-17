@@ -799,7 +799,9 @@ fn parse_document_body_impl(
         .map(|section| section.properties.clone())
         .collect();
     apply_section_inheritance(&mut properties);
-    for (section, properties) in sections.iter_mut().zip(properties) {
+    let background = crate::section::parse_background(document.child("w", "background"));
+    for (section, mut properties) in sections.iter_mut().zip(properties) {
+        properties.background = properties.background.or_else(|| background.clone());
         section.properties = properties;
     }
     Ok((

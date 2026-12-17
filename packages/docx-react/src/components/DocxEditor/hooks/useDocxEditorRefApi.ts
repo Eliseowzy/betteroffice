@@ -98,6 +98,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   getEditorRef: 'sync',
   flushPendingInput: 'await',
   save: 'independent',
+  saveDraft: 'independent',
   setZoom: 'independent',
   getZoom: 'independent',
   focus: 'sync',
@@ -842,6 +843,7 @@ export function useDocxEditorRefApi({
       flushPendingInput: async () => {
         await flushedSession(pagedEditorRef, experimentalWorkerOpen);
       },
+      saveDraft: undefined,
       save: async () => (experimentalWorkerOpen || !opening() ? handleSave() : null),
       setZoom,
       getZoom: () => zoom,

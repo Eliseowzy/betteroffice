@@ -153,3 +153,35 @@ fn woff2_table_and_transform_sizes_are_checked_before_decompression() {
     bytes[20..24].copy_from_slice(&100_u32.to_be_bytes());
     reject_without_allocating(&bytes, docx_edit::ResidentFontError::TableBounds);
 }
+
+#[test]
+fn resident_sfnt_decode_reuses_owned_input_and_copies_borrowed_input_once() {
+    use docx_edit::session::{EditSessionCore, Host};
+    use std::sync::Arc;
+    let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
+    let session = EditSessionCore::new(7, host);
+    let sample = include_bytes!("fonts/LiberationSans-Regular.ttf");
+    let raw = sample.as_slice();
+    let owned = raw.to_vec();
+    let address = owned.as_ptr();
+    ALLOCATED.set(Some(0));
+    let returned = session.decode_owned_font(owned).unwrap();
+    let allocated = ALLOCATED.replace(None).unwrap();
+    assert_eq!(returned.as_ptr(), address);
+    assert_eq!(returned, raw);
+    assert!(
+        allocated < raw.len(),
+        "allocated {allocated} bytes for owned sfnt"
+    );
+
+    ALLOCATED.set(Some(0));
+    let borrowed = session.decode_font(raw).unwrap();
+    let allocated = ALLOCATED.replace(None).unwrap();
+    assert_eq!(borrowed, raw);
+    assert!(
+        allocated < raw.len() * 2,
+        "allocated {allocated} bytes for borrowed sfnt"
+    );
+    assert_eq!(session.decode_font(sample).unwrap(), raw);
+    assert_eq!(session.decode_font(&borrowed).unwrap(), raw);
+}

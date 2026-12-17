@@ -1750,8 +1750,16 @@ fn parse_alternate_content_branch_with_context<'a>(
                     };
                     if !child_parsed.is_empty() {
                         unsupported_drawings_only &= child_parsed.iter().all(|content| {
+                            // Some ChartEx parts use the ordinary chart relationship.
+                            // An unread chart has no paintable result of its own. Keep
+                            // the wrapper and let a resolved fallback supply the preview.
                             matches!(content, RunContent::Drawing { image, .. }
                                 if !is_resolved_image(image))
+                                || matches!(content, RunContent::OpaqueDrawing {
+                                    kind, preview: None, previews,
+                                    drawing_properties: Some(properties), ..
+                                } if kind == "drawing" && previews.is_empty()
+                                    && properties.drawing_type == crate::image::DrawingType::Chart)
                         });
                     }
                     parsed.extend(child_parsed);
@@ -2667,6 +2675,54 @@ mod tests {
                 RunContent::Drawing { image, .. }
                     if image.relationship_id.is_empty() && image.src.is_none()
             ));
+        }
+    }
+
+    #[test]
+    fn unread_chart_choices_keep_source_and_use_only_a_resolved_preview() {
+        for container in ["inline", "anchor"] {
+            for resolved in [false, true] {
+                let (bytes, _) = alternate_document(CHARTEX_CHOICE, container, "cx");
+                let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+                for (path, part) in &mut parts {
+                    if path == "word/_rels/document.xml.rels" {
+                        *part=std::str::from_utf8(part).unwrap().replace(
+                            "http://schemas.microsoft.com/office/2014/relationships/chartEx",
+                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+                        ).into_bytes();
+                    }
+                    if path == "word/document.xml" && !resolved {
+                        *part = std::str::from_utf8(part)
+                            .unwrap()
+                            .replace("rIdFallback", "rIdMissing")
+                            .into_bytes();
+                    }
+                }
+                let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+                let wire = crate::s9::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
+                let projection = crate::s8::parse_docx_s8_projection(&bytes).unwrap();
+                for content in [
+                    wire.document.package.document.content.as_slice(),
+                    projection.body.content.as_slice(),
+                ] {
+                    let [
+                        RunContent::OpaqueDrawing {
+                            kind, xml, preview, ..
+                        },
+                    ] = alternate_run(content)
+                    else {
+                        panic!("expected one opaque drawing");
+                    };
+                    assert_eq!(kind, "alternateContent");
+                    assert!(xml.contains("rIdChartEx") && xml.contains("mc:Fallback"));
+                    assert_eq!(preview.is_some(), resolved);
+                    if let Some(image) = preview {
+                        assert_eq!(image.relationship_id, "rIdFallback");
+                        assert!(image.src.is_some());
+                        assert_eq!(image.position.is_some(), container == "anchor");
+                    }
+                }
+            }
         }
     }
 

@@ -29,6 +29,8 @@
 //!   account for it, which [`TabAdvance::reserves_following`] reports.
 
 use super::input::TabStopIn;
+use super::line_filler::span_width;
+use super::prepare::PreparedRun;
 
 /// Default tab interval: 720 twips = 0.5in = 48px.
 pub(super) const DEFAULT_TAB_INTERVAL_TWIPS: f32 = 720.0;
@@ -230,7 +232,7 @@ pub(super) fn calculate_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
-    following_width_px: f32,
+    following: &[PreparedRun],
     available_width_px: f32,
     interval_twips: f32,
 ) -> TabAdvance {
@@ -238,21 +240,75 @@ pub(super) fn calculate_tab_width(
         current_x_px,
         declared,
         left_indent_twips,
-        following_width_px,
+        following,
         available_width_px,
         false,
         interval_twips,
     )
 }
 
+/// The declared width through the next tab or line break. A center stop
+/// aligns the visible span, retaining leading padding but not trailing spaces.
+/// Even floating and own-line images contribute their declared width here.
+fn following_width(runs: &[PreparedRun], kind: StopKind) -> f32 {
+    if matches!(kind, StopKind::Start | StopKind::Bar) {
+        return 0.0;
+    }
+    let mut width = 0.0;
+    let mut anchor = 0.0;
+    for run in runs {
+        match run {
+            PreparedRun::Tab(_) | PreparedRun::LineBreak => break,
+            PreparedRun::Hidden { .. } => continue,
+            PreparedRun::Text(text) => {
+                width += span_width(&text.chars, text.letter_spacing);
+                if kind == StopKind::Center {
+                    if let Some(i) = text.chars.iter().rposition(|c| !c.is_space) {
+                        anchor = width - span_width(&text.chars[i + 1..], text.letter_spacing);
+                    }
+                    continue;
+                }
+            }
+            PreparedRun::Field(field) => width += field.width,
+            PreparedRun::InlineImage(image) | PreparedRun::OwnLineImage(image) => {
+                width += image.width
+            }
+            PreparedRun::SkippedImage { width: w, .. } => width += w,
+        }
+        anchor = width;
+    }
+    anchor
+}
+
+/// Last declared right-aligned stop, only when it is the next effective
+/// stop and the following span fits between it and the pen.
+pub(super) fn terminal_right_edge(
+    current_x_px: f32,
+    declared: &[TabStopIn],
+    left_indent_twips: f32,
+    following: &[PreparedRun],
+    interval_twips: f32,
+) -> Option<f32> {
+    let (pos, kind) = next_tab_stop(
+        declared,
+        left_indent_twips,
+        default_interval_twips(Some(interval_twips)),
+        px_to_twips(current_x_px) + PEN_ON_STOP_TWIPS,
+    )?;
+    if kind != StopKind::End || declared.iter().any(|s| s.pos > pos && s.val != "clear") {
+        return None;
+    }
+    let edge = twips_to_px(pos);
+    (edge >= current_x_px + following_width(following, kind) + 1.0).then_some(edge)
+}
+
 /// Advance a tab occupies starting from `current_x_px`, in content-area
-/// coordinates. `following_width_px` is the inline width of the runs after
-/// the tab, which `end` and `center` stops anchor on.
+/// coordinates. Only stops which anchor following content need to measure it.
 pub(super) fn calculate_line_tab_width(
     current_x_px: f32,
     declared: &[TabStopIn],
     left_indent_twips: f32,
-    following_width_px: f32,
+    following: &[PreparedRun],
     available_width_px: f32,
     line_edge_is_paragraph_edge: bool,
     interval_twips: f32,
@@ -270,6 +326,7 @@ pub(super) fn calculate_line_tab_width(
         return TabAdvance::start(default_grid_advance(current_x_px, interval));
     };
 
+    let following_width_px = following_width(following, kind);
     let overshoot_twips = pos - px_to_twips(current_x_px + available_width_px);
     let clamped_width = available_width_px - following_width_px;
     if line_edge_is_paragraph_edge
@@ -303,9 +360,10 @@ pub(super) fn calculate_line_tab_width(
         }
     }
 
-    // following content wider than the span: give up on the stop and use the
-    // default grid instead
+    // Fall back to the grid when the text cannot fit. A positive
+    // center advance is valid even when smaller than a pixel.
     if width < 1.0
+        && (kind != StopKind::Center || width <= 0.0)
         && (interval == DEFAULT_TAB_INTERVAL_TWIPS
             || matches!(kind, StopKind::Center | StopKind::End))
     {
@@ -348,7 +406,17 @@ mod tests {
         for (grid_x, declared) in [(368.0, end_stop.as_slice()), (1104.0, &[][..])] {
             for offset in [-0.001, 0.0, 0.001, 0.5] {
                 let pen = grid_x + offset;
-                let advance = calculate_tab_width(pen, declared, 0.0, 20.0, 400.0, interval);
+                let advance = calculate_tab_width(
+                    pen,
+                    declared,
+                    0.0,
+                    &[PreparedRun::SkippedImage {
+                        width: 20.0,
+                        bidi_level: 0,
+                    }],
+                    400.0,
+                    interval,
+                );
                 assert!(!advance.reserves_following);
                 if offset.abs() <= 0.001 {
                     assert!(advance.width >= stride, "pen {pen}: {advance:?}");
@@ -364,7 +432,7 @@ mod tests {
             let declared = [clear_stop(4.0 * interval)];
             let mut pen = 0.0;
             for stop in [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0] {
-                pen += calculate_tab_width(pen, &declared, 0.0, 0.0, 400.0, interval).width;
+                pen += calculate_tab_width(pen, &declared, 0.0, &[], 400.0, interval).width;
                 assert!((pen - twips_to_px(stop * interval)).abs() < 1e-4);
             }
         }
@@ -373,7 +441,7 @@ mod tests {
     #[test]
     fn small_interval_clear_stop_does_not_knock_out_neighbor() {
         let declared = [clear_stop(10.0)];
-        let adv = calculate_tab_width(0.0, &declared, 0.0, 0.0, 400.0, 10.0);
+        let adv = calculate_tab_width(0.0, &declared, 0.0, &[], 400.0, 10.0);
         assert!(
             (adv.width - twips_to_px(20.0)).abs() < 1e-4,
             "expected tab to land at 20 twips ({}px), got {}px",

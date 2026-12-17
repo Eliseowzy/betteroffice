@@ -125,3 +125,21 @@ fn an_image_alone_on_its_line_in_a_table_cell_takes_the_added_room_too() {
         "after the table",
     );
 }
+
+#[test]
+fn a_larger_paragraph_mark_does_not_increase_image_run_leading() {
+    let source = std::fs::read(fixture_dir().join("img-body-360.docx")).unwrap();
+    let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap();
+    let body = String::from_utf8(xml.clone()).unwrap();
+    let modified = body.replace("</w:pPr><w:r><w:drawing>",r#"<w:rPr><w:sz w:val="36"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:drawing>"#);
+    assert_ne!(modified, body);
+    *xml = modified.into_bytes();
+    let original = tops(&source);
+    let changed = tops(&ooxml_opc::rezip_parts(&parts).unwrap());
+    assert_near(&changed.0, &original.0, "fragment tops");
+    assert_near(&changed.1, &original.1, "picture tops");
+}

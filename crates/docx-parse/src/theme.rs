@@ -173,9 +173,7 @@ pub fn apply_theme_font_lang(theme: &mut Theme, language: Option<&ThemeFontLangu
         &mut theme.font_scheme.major_font,
         &mut theme.font_scheme.minor_font,
     ] {
-        if font.ea.is_empty()
-            && let Some(typeface) = east_asia_script.and_then(|script| font.fonts.get(script))
-        {
+        if let Some(typeface) = east_asia_script.and_then(|script| font.fonts.get(script)) {
             font.ea.clone_from(typeface);
         }
         if font.cs.is_empty()
@@ -276,7 +274,7 @@ mod tests {
     #[test]
     fn resolves_language_slots_references_colors_and_unique_font_order() {
         let mut theme = parse(Some(
-            r#"<a:theme><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface="Major"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Hant" typeface="Traditional"/><a:font script="Arab" typeface="Arabic"/></a:majorFont><a:minorFont><a:latin typeface="Minor"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Hant" typeface="Traditional"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#,
+            r#"<a:theme><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface="Major"/><a:ea typeface="Literal"/><a:cs typeface=""/><a:font script="Hant" typeface="Traditional"/><a:font script="Arab" typeface="Arabic"/></a:majorFont><a:minorFont><a:latin typeface="Minor"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Hant" typeface="Traditional"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#,
         ));
         apply_theme_font_lang(
             &mut theme,

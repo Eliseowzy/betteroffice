@@ -328,6 +328,21 @@ impl EditSessionCore {
         serde_json::to_string(&items).map_err(EngineError::message)
     }
 
+    fn project_block_bookmarks<'a>(
+        &self,
+        story: &str,
+        segments: impl IntoIterator<Item = &'a mut crate::StorySegment>,
+    ) {
+        let source = self.engine.doc().source_metadata();
+        if let Some(bookmarks) = source.as_ref().and_then(|s| s.block_bookmarks(story)) {
+            for segment in segments {
+                if let SegmentContent::Pilcrow(mark) = &mut segment.content {
+                    bookmarks.project(&mark.para_id, &mut mark.values);
+                }
+            }
+        }
+    }
+
     /// The story as an ordered run of formatted segments: the same view
     /// lowering reads:
     ///
@@ -340,11 +355,12 @@ impl EditSessionCore {
     /// `attributes` holds the segment's run marks together with any `ins`/`del`
     /// tracked-change stamps. Errors on an unknown story.
     pub fn story_segments(&self, story: &str) -> EngineResult<String> {
-        let segments = self
+        let mut segments = self
             .engine
             .doc()
             .story_segments(story)
             .map_err(EngineError::message)?;
+        self.project_block_bookmarks(story, &mut segments);
         crate::segment_json::segments_json_string(&segments).map_err(EngineError::message)
     }
 
@@ -355,7 +371,8 @@ impl EditSessionCore {
             .paragraph_segments(story, para_id)
             .map_err(EngineError::message)?
         {
-            Some(segments) => {
+            Some(mut segments) => {
+                self.project_block_bookmarks(story, &mut segments);
                 crate::segment_json::segments_json_string(&segments).map_err(EngineError::message)
             }
             None => Ok("null".to_owned()),
@@ -377,11 +394,12 @@ impl EditSessionCore {
     /// `story_segments` split after each pilcrow into units, as one hex digest
     /// per unit: `["digest", …]`. Equal digests mean equal segments.
     pub fn story_segment_unit_digests(&self, story: &str) -> EngineResult<String> {
-        let units = self
+        let mut units = self
             .engine
             .doc()
             .story_segment_units(story)
             .map_err(EngineError::message)?;
+        self.project_block_bookmarks(story, units.iter_mut().flatten());
         let digests: Vec<String> = units
             .iter()
             .map(|unit| format!("{:032x}", crate::segments_digest(unit)))
@@ -393,11 +411,13 @@ impl EditSessionCore {
     /// `story_segment_unit_digests`), each as `story_segments` gives them:
     /// `[[segment, …], …]`. Errors on an index past the last unit.
     pub fn story_segment_units(&self, story: &str, units: Vec<u32>) -> EngineResult<String> {
-        let requested = self
+        let mut segments = self
             .engine
             .doc()
             .story_segment_units_at(story, &units)
-            .map_err(EngineError::message)?
+            .map_err(EngineError::message)?;
+        self.project_block_bookmarks(story, segments.iter_mut().flatten());
+        let requested = segments
             .into_iter()
             .map(|unit| crate::segment_json::segments_json(unit).map_err(EngineError::message))
             .collect::<EngineResult<Vec<Vec<Value>>>>()?;

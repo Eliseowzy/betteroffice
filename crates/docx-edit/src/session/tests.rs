@@ -888,3 +888,59 @@ fn ensured_list_attributes_are_written_with_nested_keys_sorted() {
     assert!(json.contains(r#""listDef":{"key":""#), "{json}");
     assert!(json.contains(r#""numPr":{"ilvl":"#), "{json}");
 }
+
+#[test]
+fn block_bookmarks_locate_paragraphs_and_tables_without_editing_source_markers() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p>"#,
+        r#"<w:bookmarkStart w:name='Ch&amp;1' w:id='1'/>"#,
+        r#"<w:p><w:bookmarkStart w:id="2" w:name="inline"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>"#,
+        r#"<w:bookmarkEnd w:id="1"/><w:bookmarkStart w:id="3" w:name="table"/>"#,
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:bookmarkEnd w:id="3"/><w:bookmarkStart w:id="4" w:name="after"/>"#,
+        r#"<w:p><w:r><w:t>Tail</w:t></w:r></w:p><w:bookmarkEnd w:id="4"/>"#,
+    );
+    let bytes = control_package(body);
+    let session = core(34);
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let state = session.encode_state();
+    let marks = |story| {
+        let segments: Vec<Value> =
+            serde_json::from_str(&session.story_segments(story).unwrap()).unwrap();
+        segments
+            .into_iter()
+            .filter(|s| s["kind"] == "pilcrow")
+            .collect::<Vec<_>>()
+    };
+    let paragraphs = marks("body");
+    assert_eq!(paragraphs.len(), 3);
+    assert_eq!(paragraphs[1]["paraId"], "body:p1");
+    assert_eq!(paragraphs[1]["properties"]["bookmarks"][0]["name"], "Ch&1");
+    assert_eq!(
+        paragraphs[1]["properties"]["bookmarks"][1]["name"],
+        "inline"
+    );
+    assert_eq!(paragraphs[2]["properties"]["bookmarks"][0]["name"], "after");
+    assert_eq!(
+        marks("body:t0:r0c0")[0]["properties"]["bookmarks"][0]["name"],
+        "table"
+    );
+    assert_eq!(state, session.encode_state());
+    let xml = |data: &[u8]| {
+        let parts = ooxml_opc::unzip_parts(data).unwrap();
+        parts
+            .into_iter()
+            .find(|(part, _)| part == "word/document.xml")
+            .unwrap()
+            .1
+    };
+    let saved = session.save_docx(&Default::default()).unwrap();
+    assert_eq!(xml(&saved.bytes), xml(&bytes));
+    session
+        .insert_text("body", "body:p1", 1, "!", None, None)
+        .unwrap();
+    let edited = session.save_docx(&Default::default()).unwrap();
+    let edited = String::from_utf8(xml(&edited.bytes)).unwrap();
+    assert_eq!(edited.matches("<w:bookmarkStart").count(), 4);
+    assert!(edited.contains("C!hapter"), "{edited}");
+}

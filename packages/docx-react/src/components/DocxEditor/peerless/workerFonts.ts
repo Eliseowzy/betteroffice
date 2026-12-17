@@ -83,6 +83,30 @@ export function uncoveredFontRequirements(prepared: readonly ResidentFontRequire
   return !chainsChanged && covers?.(added) ? null : [...byKey.values()];
 }
 
+function sameFontBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a === b) return true;
+  if (a.byteLength !== b.byteLength) return false;
+  if ((a.byteOffset | b.byteOffset | a.byteLength) % 4 === 0) {
+    const left = new Uint32Array(a.buffer, a.byteOffset, a.byteLength / 4);
+    const right = new Uint32Array(b.buffer, b.byteOffset, b.byteLength / 4);
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+    return true;
+  }
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Keep style slots distinct while letting structured clone copy identical faces once. */
+export function shareFontData(fonts: YrsResidentFontRegistration[]): void {
+  const byLength = new Map<number, Uint8Array>();
+  for (const [slot, font] of fonts.entries()) {
+    if (!(font instanceof Uint8Array)) continue;
+    const prior = byLength.get(font.byteLength);
+    if (prior && sameFontBytes(prior, font)) fonts[slot] = prior;
+    else byLength.set(font.byteLength, font);
+  }
+}
+
 export async function prepareWorkerFontEnvironment(options: {
   fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined;
   embedded: EmbeddedFontFace[];
@@ -127,6 +151,7 @@ export async function prepareWorkerFontEnvironment(options: {
     options.onCoverage?.(measurement.coverageCheck(requirements));
     const progressive = await measurement.progressiveFonts?.() ?? [];
     options.signal.throwIfAborted();
+    shareFontData(fonts);
     return fontEnvironmentForRegistrations(fonts, config.fontChains, requirements,
       [...options.families, ...custom.map(face => face.family)], styles, progressive);
   } finally { measurement.setEmbeddedFaces([]); measurement.clear(); }

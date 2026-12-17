@@ -268,8 +268,16 @@ fn the_separator_opens_the_endnotes_and_continuation_pages_show_their_own() {
     let opening = separator_width(areas[0].0);
     let continued = separator_width(areas[1].0);
     assert!(
-        (continued - 3.0 * opening).abs() < 1.0,
-        "a continuation separator spans the column: {continued} vs {opening}"
+        (opening - 2.0 * 96.0).abs() < 1.0,
+        "two-inch separator: {opening}"
+    );
+    let page = &pages(&layout)[areas[1].0];
+    let width = page["size"]["w"].as_f64().unwrap()
+        - page["margins"]["left"].as_f64().unwrap()
+        - page["margins"]["right"].as_f64().unwrap();
+    assert!(
+        (continued - width).abs() < 1.0,
+        "a continuation separator spans the column: {continued} vs {width}"
     );
 }
 

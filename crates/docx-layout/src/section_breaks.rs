@@ -145,7 +145,7 @@ fn js_math_round(x: f64) -> f64 {
 
 // Two page sizes cannot share one physical sheet. Sizes are compared after
 // rounding, matching the host's numeric semantics.
-fn page_size_differs(current: &Size, next: &Size) -> bool {
+pub(crate) fn page_size_differs(current: &Size, next: &Size) -> bool {
     js_math_round(next.w) != js_math_round(current.w)
         || js_math_round(next.h) != js_math_round(current.h)
 }
@@ -1776,7 +1776,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(paragraph.width, 700.0);
+        assert_eq!(paragraph.width, (800.0 - 2.0 * 50.0 - 20.0) / 2.0);
         assert_eq!(layout.pages[0].margins.bottom, 100.0);
     }
 
@@ -2072,7 +2072,7 @@ mod tests {
         let crate::types::Fragment::Paragraph(paragraph) = &layout.pages[0].fragments[0] else {
             panic!("expected a paragraph fragment");
         };
-        assert_eq!(paragraph.width, landscape.w - 192.0);
+        assert_eq!(paragraph.width, (landscape.w - 192.0 - 24.0) / 2.0);
         assert_eq!(paragraph.y, 48.0);
     }
 

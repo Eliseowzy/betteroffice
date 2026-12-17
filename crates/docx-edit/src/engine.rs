@@ -31,14 +31,14 @@ use docx_layout::measure_blocks::{
     TableMeasurementFrame,
 };
 use docx_layout::paragraph_spacing::PlacementSpacing;
-use docx_layout::paragraph_spacing::resolve_doc_grid_pitch;
+use docx_layout::paragraph_spacing::resolve_doc_grid;
 use docx_layout::paragraph_spacing::resolve_line_unit_spacing;
 use docx_layout::place::LayoutCheckpoint;
 use docx_layout::prescan::SectionLayoutConfig;
 use docx_layout::regions::{
-    DocumentRegions, RegionLayoutInput, advances_region_section, apply_document_regions,
-    apply_document_regions_tracked, apply_section_geometry, apply_section_geometry_to_blocks,
-    effective_header_footer_refs, section_region_indices,
+    DocGridPitch, DocumentRegions, RegionLayoutInput, advances_region_section,
+    apply_document_regions, apply_document_regions_tracked, apply_section_geometry,
+    apply_section_geometry_to_blocks, effective_header_footer_refs, section_region_indices,
 };
 use docx_layout::types::{
     BlockExtent, BlockId, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput, Layout,
@@ -176,7 +176,7 @@ struct NoteMeasurementBasis {
 struct NotePresentationKey {
     width: u64,
     line_px: u64,
-    grid_pitch: Option<u64>,
+    grid_pitch: Option<[Option<u64>; 2]>,
     number: i64,
     label: String,
 }
@@ -1977,22 +1977,24 @@ const MAX_WRAP_STABILIZE_ROUNDS: usize = 32;
 fn wraps_preceding_paragraphs(table: &docx_layout::types::TableBlock) -> bool {
     table.layout_era() != docx_layout::types::WordLayoutEra::Word2013
         && table.floating.as_ref().is_some_and(|floating| {
-            floating.vert_anchor.as_deref() == Some("page")
-                && (floating.tblp_y.is_some_and(f64::is_finite)
-                    || matches!(
-                        floating.tblp_y_spec.as_deref(),
-                        Some("center" | "bottom" | "outside")
-                    ))
+            floating.has_margin_offset()
+                || floating.vert_anchor.as_deref() == Some("page")
+                    && (floating.tblp_y.is_some_and(f64::is_finite)
+                        || matches!(
+                            floating.tblp_y_spec.as_deref(),
+                            Some("center" | "bottom" | "outside")
+                        ))
         })
 }
 
 /// The zone the paragraphs laid out before a legacy (compatibilityMode < 15)
-/// page-anchored floating table on its first page wrap around.
+/// fixed-position floating table on its first page wrap around.
 fn pre_anchor_wrap(
     measured: &[docx_layout::types::MeasuredBlock],
     layout: &docx_layout::types::Layout,
     table_index: usize,
     table_id: &docx_layout::types::BlockId,
+    initial_bands: &mut BTreeMap<usize, (usize, usize, f64)>,
 ) -> Option<docx_layout::measure_blocks::PreAnchorWrap> {
     use docx_layout::types::Fragment;
     let LayoutBlock::Table(table) = &measured.get(table_index)?.block else {
@@ -2053,7 +2055,17 @@ fn pre_anchor_wrap(
         }
     }
     let zone_top = first.y - top;
-    let height = first.height.min((run_extent - zone_top).max(0.0));
+    // Wrapping the earlier paragraphs makes them taller and the first
+    // fragment shorter. Reusing that shortened fragment for wrapping can
+    // alternate forever. Word keeps the original band for this anchor run.
+    let initial =
+        initial_bands
+            .entry(table_index)
+            .or_insert((page_index, anchor_block, first.height));
+    if (initial.0, initial.1) != (page_index, anchor_block) {
+        *initial = (page_index, anchor_block, first.height);
+    }
+    let height = initial.2.min((run_extent - zone_top).max(0.0));
     Some(docx_layout::measure_blocks::PreAnchorWrap {
         anchor_block,
         top: zone_top,
@@ -2411,6 +2423,7 @@ where
             _ => None,
         })
         .collect::<Vec<_>>();
+    let mut initial_bands = BTreeMap::new();
     let split_float_tables = input
         .measured
         .iter()
@@ -2678,7 +2691,13 @@ where
             }
         }
         for (index, table_id) in &split_float_tables {
-            let wrap = pre_anchor_wrap(&input.measured, &layout, *index, table_id);
+            let wrap = pre_anchor_wrap(
+                &input.measured,
+                &layout,
+                *index,
+                table_id,
+                &mut initial_bands,
+            );
             next_wrap_frames[*index].pre_anchor_wrap = wrap;
         }
         let mut state = WrapStabilizeState {
@@ -2959,11 +2978,24 @@ fn extend_input_for_header_footer(
             };
             let even_and_odd =
                 regions.even_and_odd_headers || section.even_and_odd_headers == Some(true);
+            let default = extend(HeaderFooterType::Default);
+            let mut even = even_and_odd.then(|| extend(HeaderFooterType::Even));
+            if input.options.mirror_margins == Some(true) {
+                let margins = even.get_or_insert_with(|| default.clone());
+                std::mem::swap(&mut margins.left, &mut margins.right);
+            } else if let Some(margins) = &mut even
+                && let Some(gutter) = section.properties.as_ref().and_then(|p| p.gutter)
+                && gutter > 0.0
+            {
+                let binding = gutter / 15.0;
+                margins.left -= binding;
+                margins.right += binding;
+            }
             (
-                extend(HeaderFooterType::Default),
+                default,
                 SectionPageMargins {
                     first: section.title_pg.then(|| extend(HeaderFooterType::First)),
-                    even: even_and_odd.then(|| extend(HeaderFooterType::Even)),
+                    even,
                     restart: section.page_number_start(),
                 },
                 docx_layout::types::SectionPageFloatBands {
@@ -3377,7 +3409,7 @@ struct PaginationState {
     /// The widths, table frames, float geometry and width policy used to measure the arena,
     /// and whether floating zones shaped it.
     measured_widths: Vec<f64>,
-    measured_grid_pitches: Vec<Option<f64>>,
+    measured_grid_pitches: Vec<Option<DocGridPitch>>,
     measured_font_dependencies: Vec<FontChainDependencies>,
     measured_font_chains: Option<BTreeMap<String, Vec<u32>>>,
     measured_table_wrap_frames: Vec<TableMeasurementFrame>,
@@ -5265,7 +5297,7 @@ fn resident_walk_plain(
     (previous_spacing, line_px, grid_pitch, region): (
         &[BlockSpacing],
         Option<f64>,
-        Option<f64>,
+        Option<DocGridPitch>,
         Option<(&DocumentRegions, &[f64], &[f64])>,
     ),
     (previous, previous_fingerprints, previous_dependencies, take): (
@@ -5464,7 +5496,7 @@ fn resident_walk_plain(
         } else {
             let mut owned = next_block.clone();
             if grid_pitch.is_some() {
-                resolve_doc_grid_pitch(&mut owned, grid_pitch);
+                resolve_doc_grid(&mut owned, grid_pitch);
             }
             suppress_contextual_spacing(blocks, block_index, &mut owned);
             (spacing_clean && owned == *previous_block).then_some(owned)
@@ -5521,7 +5553,7 @@ fn resident_walk(
     blocks: &(impl BlockSource + ?Sized),
     any_block: bool,
     paragraph_merge: bool,
-    (previous_spacing, line_px, grid_pitch): (&[BlockSpacing], Option<f64>, Option<f64>),
+    (previous_spacing, line_px, grid_pitch): (&[BlockSpacing], Option<f64>, Option<DocGridPitch>),
     (previous, previous_fingerprints, previous_dependencies, certificates, take): (
         &mut [MeasuredBlock],
         &[Fingerprint],
@@ -5662,7 +5694,7 @@ fn resident_walk(
         }
         let mut next_retained_block = next_block.clone();
         if grid_pitch.is_some() {
-            resolve_doc_grid_pitch(&mut next_retained_block, grid_pitch);
+            resolve_doc_grid(&mut next_retained_block, grid_pitch);
         }
         suppress_contextual_spacing(blocks, block_index, &mut next_retained_block);
         if spacing_clean && next_retained_block == *previous_block {
@@ -5738,6 +5770,11 @@ fn suppress_contextual_spacing(
         owned,
         index.checked_sub(1).and_then(|i| blocks.get(i)),
     );
+    docx_layout::paragraph_spacing::resolve_border_groups(
+        owned,
+        index.checked_sub(1).and_then(|i| blocks.get(i)),
+        blocks.get(index + 1),
+    );
     docx_layout::paragraph_spacing::suppress_list_auto_spacing(
         owned,
         index.checked_sub(1).and_then(|i| blocks.get(i)),
@@ -5797,7 +5834,7 @@ fn normalize_measurement_block(
 ) -> LayoutBlock {
     let mut owned = block.clone();
     resolve_line_unit_spacing(&mut owned, regions.paragraph_spacing_line_px(section_index));
-    resolve_doc_grid_pitch(&mut owned, regions.doc_grid_snap_pitch_px(section_index));
+    resolve_doc_grid(&mut owned, regions.doc_grid_pitch(section_index));
     if let LayoutBlock::SectionBreak(section_break) = &mut owned
         && !section_break.is_self_describing()
         && let Some(section) = regions.sections.get(section_index)
@@ -5815,13 +5852,13 @@ fn normalize_measurement_block(
     owned
 }
 
-fn section_grid_pitches(regions: &DocumentRegions) -> Vec<Option<f64>> {
+fn section_grid_pitches(regions: &DocumentRegions) -> Vec<Option<DocGridPitch>> {
     (0..regions.sections.len())
-        .map(|section| regions.doc_grid_snap_pitch_px(section))
+        .map(|section| regions.doc_grid_pitch(section))
         .collect()
 }
 
-fn retained_grid_pitch(pitches: &[Option<f64>], section: usize) -> Option<f64> {
+fn retained_grid_pitch(pitches: &[Option<DocGridPitch>], section: usize) -> Option<DocGridPitch> {
     pitches
         .get(section)
         .or_else(|| pitches.last())
@@ -6059,6 +6096,9 @@ fn certify_retained_blocks(
                                                 paragraph.attrs.as_ref().map(|attrs| {
                                                     (
                                                         attrs.doc_grid_pitch_px.map(f64::to_bits),
+                                                        attrs
+                                                            .doc_grid_char_space_px
+                                                            .map(f64::to_bits),
                                                         attrs.spacing.as_ref().map(|spacing| {
                                                             (
                                                                 spacing.before.map(f64::to_bits),
@@ -8675,9 +8715,18 @@ impl EngineSession {
             }
         };
         let table_embeds = std::mem::take(&mut local.table_embeds);
+        let blocks = SharedBlocks::from(blocks);
         if let Some(mut retained) = retained_local {
             if local.blocked {
                 retained.resume();
+                // Editing text in a multi-paragraph field can split or join
+                // lowered paragraphs without changing any source paragraph id.
+                // Deferred offsets still need the current block and source slots.
+                if self.render.borrow().stories.get(story).is_some_and(|old| {
+                    old.blocks.len() != blocks.len() || old.map.paragraphs != map.paragraphs
+                }) {
+                    retained.refresh_seeds(blocks.shared(), &map);
+                }
                 local = retained;
             } else {
                 local.deferred = true;
@@ -8694,7 +8743,7 @@ impl EngineSession {
                 doc_epoch: epoch,
                 env: env.clone(),
                 media: self.doc.media_sources(),
-                blocks: Rc::new(blocks.into()),
+                blocks: Rc::new(blocks),
                 map: Rc::new(map),
                 revealable_blocks: Rc::new(revealable_blocks),
                 serialized_blocks: None,
@@ -10117,9 +10166,36 @@ impl EngineSession {
         {
             let line_px = regions.paragraph_spacing_line_px(0);
             env.paragraph_spacing_line_px = (line_px != 16.0).then_some(line_px);
-            env.doc_grid_pitch_px = regions.doc_grid_snap_pitch_px(0);
+            let grid = regions.doc_grid_pitch(0).unwrap_or_default();
+            env.doc_grid_pitch_px = grid.line_px;
+            env.doc_grid_char_space_px = grid.char_space_px;
         }
         if let Some(env) = &mut parsed_render_env {
+            let balance = measurement
+                .compat
+                .get("balanceSingleByteDoubleByteWidth")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(
+                    env.compatibility_flags
+                        .balance_single_byte_double_byte_width,
+                );
+            env.compatibility_flags
+                .balance_single_byte_double_byte_width = balance;
+            if env.doc_grid_char_space_px.is_some()
+                || (regions.sections.len() > 1
+                    && (0..regions.sections.len()).any(|i| {
+                        regions
+                            .doc_grid_pitch(i)
+                            .and_then(|g| g.char_space_px)
+                            .is_some()
+                    }))
+            {
+                env.grid_base_pt = self
+                    .doc
+                    .source_metadata()
+                    .and_then(|s| s.grid_base_pt(balance))
+                    .or_else(|| env.chain_font_size(None));
+            }
             env.note_numbering =
                 docx_layout::footnotes::SectionNoteNumbering::for_regions(&regions);
         }
@@ -10293,10 +10369,7 @@ impl EngineSession {
                             block,
                             regions.paragraph_spacing_line_px(section_index),
                         );
-                        resolve_doc_grid_pitch(
-                            block,
-                            regions.doc_grid_snap_pitch_px(section_index),
-                        );
+                        resolve_doc_grid(block, regions.doc_grid_pitch(section_index));
                         if advances_region_section(block) {
                             section_index += 1;
                         }
@@ -12037,11 +12110,11 @@ impl EngineSession {
                     .unwrap_or(&first_page.margins);
                 let width = (size.w - margins.left - margins.right).max(1.0);
                 let line_px = regions.paragraph_spacing_line_px(section_index);
-                let grid_pitch = regions.doc_grid_snap_pitch_px(section_index);
+                let grid_pitch = regions.doc_grid_pitch(section_index);
                 let key = (
                     width.to_bits(),
                     line_px.to_bits(),
-                    grid_pitch.map(f64::to_bits),
+                    grid_pitch.map(DocGridPitch::to_bits),
                 );
                 let height = if let Some(&height) = measured_heights.get(&key) {
                     height
@@ -12049,7 +12122,7 @@ impl EngineSession {
                     let mut blocks = lowered.as_ref().clone();
                     for block in &mut blocks {
                         resolve_line_unit_spacing(block, line_px);
-                        resolve_doc_grid_pitch(block, grid_pitch);
+                        resolve_doc_grid(block, grid_pitch);
                     }
                     apply_contextual_spacing_blocks(&mut blocks);
                     let measures =
@@ -12192,11 +12265,11 @@ impl EngineSession {
             };
             let story = format!("{prefix}:{}", content.id);
             let line_px = regions.paragraph_spacing_line_px(page.region_section_index);
-            let grid_pitch = regions.doc_grid_snap_pitch_px(page.region_section_index);
+            let grid_pitch = regions.doc_grid_pitch(page.region_section_index);
             let presentation = NotePresentationKey {
                 width: width.to_bits(),
                 line_px: line_px.to_bits(),
-                grid_pitch: grid_pitch.map(f64::to_bits),
+                grid_pitch: grid_pitch.map(DocGridPitch::to_bits),
                 number: content.display_number.unwrap_or(1),
                 label: content.display_label.as_deref().unwrap_or("1").to_owned(),
             };
@@ -12231,7 +12304,7 @@ impl EngineSession {
                 .map_err(|error| error.to_string())?;
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, line_px);
-                resolve_doc_grid_pitch(block, grid_pitch);
+                resolve_doc_grid(block, grid_pitch);
             }
             apply_note_presentation(&mut blocks, presentation.number, &presentation.label);
             let measures = docx_layout::measure_blocks::measure_blocks_without_table_compat_shift(
@@ -12442,6 +12515,8 @@ impl EngineSession {
                     }),
             );
         }
+        let section_starts = std::cell::OnceCell::new();
+        let mut declared_widths = HashMap::new();
         for (section_index, kind, hf_type, r_id) in descriptors {
             let section = &regions.sections[section_index];
             let page_size = section
@@ -12455,7 +12530,12 @@ impl EngineSession {
             let margins = docx_layout::section_breaks::resolve_page_margins(
                 section.margins.as_ref().or(input.options.margins.as_ref()),
             );
-            let content_width = (page_size.w - margins.left - margins.right).max(1.0);
+            let width = (page_size.w - margins.left - margins.right).max(1.0);
+            // A linked part keeps its original wrap width, capped by the new section.
+            let content_width = declared_widths
+                .entry((kind == HeaderFooterKind::Header, r_id.clone()))
+                .or_insert(width)
+                .min(width);
             let mut blocks = self
                 .with_resident_story(&self.doc.header_footer_story(&r_id), render_env, |blocks| {
                     blocks
@@ -12464,9 +12544,19 @@ impl EngineSession {
                         .collect::<Vec<_>>()
                 })
                 .map_err(|error| error.to_string())?;
+            // Word anchors the page background to a trailing Normal paragraph
+            // in the header. Reserve its height without adding an editable stop.
+            let background = kind == HeaderFooterKind::Header
+                && section
+                    .properties
+                    .as_ref()
+                    .is_some_and(|p| p.background.is_some());
+            if background {
+                blocks.push(crate::bridge::background_anchor(&self.doc, render_env));
+            }
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, regions.paragraph_spacing_line_px(section_index));
-                resolve_doc_grid_pitch(block, regions.doc_grid_snap_pitch_px(section_index));
+                resolve_doc_grid(block, regions.doc_grid_pitch(section_index));
             }
             let metrics = HeaderFooterMetrics {
                 kind,
@@ -12475,8 +12565,21 @@ impl EngineSession {
             };
             #[cfg(test)]
             HEADER_FOOTER_MEASUREMENTS.with(|count| count.set(count.get() + 1));
+            docx_layout::header_footer::resolve_section_style_refs(&mut blocks, || {
+                section_starts
+                    .get_or_init(|| {
+                        input
+                            .measured
+                            .split(|m| docx_layout::regions::advances_region_section(&m.block))
+                            .collect::<Vec<_>>()
+                    })
+                    .get(section_index)
+                    .copied()
+                    .unwrap_or_default()
+            });
             let watermark = regions.header_watermarks.get(&r_id).cloned();
             let blank = watermark.is_some().then(|| HeaderFooterVariant {
+                wraps_header_lines: false,
                 r_id: r_id.clone(),
                 kind,
                 hf_type,
@@ -12501,17 +12604,44 @@ impl EngineSession {
             )?
             .or(blank)
             {
+                if background {
+                    variant.measured.pop();
+                }
                 variant.watermark = watermark;
                 variants.push(variant);
             }
         }
-        if variants.is_empty()
+        let no_bands = variants.is_empty()
             && regions.watermark.is_none()
-            && !self.shows_header_or_footer_from(regions, measured, render_env)?
+            && !self.shows_header_or_footer_from(regions, measured, render_env)?;
+        let asymmetric = regions
+            .sections
+            .iter()
+            .any(|section| section.margins.as_ref().is_some_and(|m| m.left != m.right));
+        if asymmetric
+            && self
+                .doc
+                .source_index()
+                .is_some_and(|source| source.mirror_margins())
         {
+            input.options.mirror_margins = Some(true);
+        }
+        if !no_bands
+            || input.options.mirror_margins == Some(true)
+            || regions.sections.iter().any(|section| {
+                (regions.even_and_odd_headers || section.even_and_odd_headers == Some(true))
+                    && section
+                        .properties
+                        .as_ref()
+                        .and_then(|p| p.gutter)
+                        .is_some_and(|g| g > 0.0)
+            })
+        {
+            extend_input_for_header_footer(input, regions, &variants, cut);
+        }
+        if no_bands {
             return Ok(None);
         }
-        extend_input_for_header_footer(input, regions, &variants, cut);
         Ok(Some(HeaderFooterPayload {
             title_pg: false,
             even_and_odd_headers: regions.even_and_odd_headers,
@@ -13187,13 +13317,13 @@ impl EngineSession {
                     .map(|fast| fast.regions.paragraph_spacing_line_px(0))
             });
         let grid_pitch = region
-            .and_then(|(regions, _)| regions.doc_grid_snap_pitch_px(0))
+            .and_then(|(regions, _)| regions.doc_grid_pitch(0))
             .or_else(|| {
                 self.regions
                     .borrow()
                     .as_ref()
                     .and_then(|state| state.fast_path.as_ref())
-                    .and_then(|fast| fast.regions.doc_grid_snap_pitch_px(0))
+                    .and_then(|fast| fast.regions.doc_grid_pitch(0))
             });
         let mut pagination = self.pagination.borrow_mut();
         let pagination = &mut *pagination;
@@ -13477,7 +13607,7 @@ impl EngineSession {
         let mut marks = Vec::with_capacity(blocks.len());
         let mut measure_calls = 0_u64;
         let mut section_index = 0_usize;
-        let mut grid_pitch = regions.doc_grid_snap_pitch_px(section_index);
+        let mut grid_pitch = regions.doc_grid_pitch(section_index);
         let mut previous_section = 0;
         for index in 0..blocks.len() {
             let next_block = blocks.get(index).expect("body block");
@@ -13660,7 +13790,7 @@ impl EngineSession {
             }
             if advances_region_section(next_block) {
                 section_index += 1;
-                grid_pitch = regions.doc_grid_snap_pitch_px(section_index);
+                grid_pitch = regions.doc_grid_pitch(section_index);
             }
         }
         let mut float_flow = Vec::new();
@@ -13936,7 +14066,7 @@ impl EngineSession {
         #[cfg(test)]
         let mut reused = vec![false; blocks.len()];
         let mut section_index = 0_usize;
-        let mut grid_pitch = regions.doc_grid_snap_pitch_px(section_index);
+        let mut grid_pitch = regions.doc_grid_pitch(section_index);
         let mut previous_section = 0;
         for index in 0..blocks.len() {
             let next_block = blocks.get(index).expect("body block");
@@ -14097,7 +14227,7 @@ impl EngineSession {
             }
             if advances_region_section(next_block) {
                 section_index += 1;
-                grid_pitch = regions.doc_grid_snap_pitch_px(section_index);
+                grid_pitch = regions.doc_grid_pitch(section_index);
             }
         }
         let mut float_flow = Vec::new();
@@ -14135,10 +14265,7 @@ impl EngineSession {
                                 &mut block,
                                 regions.paragraph_spacing_line_px(section),
                             );
-                            resolve_doc_grid_pitch(
-                                &mut block,
-                                regions.doc_grid_snap_pitch_px(section),
-                            );
+                            resolve_doc_grid(&mut block, regions.doc_grid_pitch(section));
                             if let LayoutBlock::SectionBreak(section_break) = &mut block
                                 && !section_break.is_self_describing()
                                 && let Some(section) = regions.sections.get(section)
@@ -14433,7 +14560,7 @@ impl EngineSession {
                             || pagination.measured_float_width_policy
                                 != Some(FloatWidthPolicy::FirstBlock)
                             || retained_grid_pitch(&pagination.measured_grid_pitches, 0)
-                                != regions.doc_grid_snap_pitch_px(0)
+                                != regions.doc_grid_pitch(0)
                         {
                             return Ok(None);
                         }
@@ -14483,7 +14610,7 @@ impl EngineSession {
                                 next_block,
                                 regions.paragraph_spacing_line_px(0),
                             );
-                            resolve_doc_grid_pitch(next_block, regions.doc_grid_snap_pitch_px(0));
+                            resolve_doc_grid(next_block, regions.doc_grid_pitch(0));
                             docx_layout::measure_blocks::measure_block(
                                 next_block,
                                 width,
@@ -31933,7 +32060,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     &[],
                     note_ordinal_regions(json!({})),
                 ),
-                &["1"],
+                if kind == "endnote" { &["i"] } else { &["1"] },
             );
         }
     }
@@ -31948,7 +32075,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     &[],
                     note_ordinal_regions(json!({})),
                 ),
-                &["1", "2", "3"],
+                if kind == "endnote" {
+                    &["i", "ii", "iii"]
+                } else {
+                    &["1", "2", "3"]
+                },
             );
         }
     }
@@ -32005,7 +32136,11 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     &[1],
                     note_ordinal_regions(json!({})),
                 ),
-                &["1", "2", "3", "4"],
+                if kind == "endnote" {
+                    &["i", "ii", "iii", "iv"]
+                } else {
+                    &["1", "2", "3", "4"]
+                },
             );
         }
     }
@@ -33618,12 +33753,12 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             (
                 normal("ja-JP"),
                 paragraph("", korean, "漢字"),
-                Some(&["cjk-jp"]),
+                Some(&["cjk-kr"]),
             ),
             (
                 normal("ja-JP"),
                 paragraph("", r#"<w:rStyle w:val="Traditional"/>"#, "繁體"),
-                Some(&["cjk-jp"]),
+                Some(&["cjk-tc"]),
             ),
         ];
         for (styles, body, expected) in cases {
@@ -37678,6 +37813,39 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn facing_sections_move_only_the_binding_unless_margins_are_mirrored() {
+        for (alternating, mirrored, expected) in [
+            (false, false, (72.0, 96.0)),
+            (true, false, (48.0, 120.0)),
+            (false, true, (96.0, 72.0)),
+            (true, true, (96.0, 72.0)),
+        ] {
+            let mut regions: docx_layout::regions::DocumentRegions =
+                serde_json::from_value(serde_json::json!({
+                    "evenAndOddHeaders":alternating,
+                    "sections":[{"properties":{"marginLeft":720,"marginRight":1440,"gutter":360}}]
+                }))
+                .unwrap();
+            regions.normalize_authored();
+            let mut input = LayoutInput {
+                measured: vec![],
+                options: Default::default(),
+            };
+            input.options.mirror_margins = Some(mirrored);
+            extend_input_for_header_footer(&mut input, &regions, &[], None);
+            let odd = input.options.margins.as_ref().unwrap();
+            assert_eq!((odd.left, odd.right), (72.0, 96.0));
+            let even = input
+                .options
+                .section_page_margins
+                .as_ref()
+                .and_then(|sections| sections[0].even.as_ref())
+                .unwrap_or(odd);
+            assert_eq!((even.left, even.right), expected);
+        }
+    }
+
+    #[test]
     fn inherited_zero_height_references_reserve_only_their_page_kind() {
         use docx_layout::regions::{DocumentRegions, RegionSection};
 
@@ -37750,6 +37918,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             options: Default::default(),
         };
         let variants = vec![HeaderFooterVariant {
+            wraps_header_lines: false,
             r_id: "rId1".to_owned(),
             kind: HeaderFooterKind::Header,
             hf_type: HeaderFooterType::Default,
@@ -38338,6 +38507,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ("showHiddenText", json!(true)),
             ("paragraphSpacingLinePx", json!(20)),
             ("docGridPitchPx", json!(24)),
+            ("docGridCharSpacePx", json!(0.5)),
             ("defaultParagraphStyleId", json!("Normal")),
             ("mediaTokens", json!(true)),
             ("markupMode", json!("balloons")),

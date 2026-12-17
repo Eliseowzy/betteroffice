@@ -85,6 +85,13 @@ pub enum NoteKind {
 }
 
 impl NoteKind {
+    fn default_number_format(self) -> &'static str {
+        match self {
+            Self::Footnote => "decimal",
+            Self::Endnote => "lowerRoman",
+        }
+    }
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Footnote => "footnote",
@@ -201,6 +208,7 @@ pub struct NoteLayoutInput {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteRefLocation {
+    pub custom_mark_follows: bool,
     pub note_id: i64,
     pub note_kind: NoteKind,
     pub pm_pos: f64,
@@ -258,6 +266,7 @@ pub fn collect_note_refs(blocks: &[LayoutBlock]) -> Vec<NoteRefLocation> {
                 continue;
             };
             refs.push(NoteRefLocation {
+                custom_mark_follows: text.fmt.custom_mark_follows == Some(true),
                 note_id,
                 note_kind,
                 pm_pos: text.pm_start.unwrap_or(0.0),
@@ -436,12 +445,16 @@ pub fn build_note_presentations(
             .section_id
             .clone()
             .unwrap_or_else(|| page.region_section_index.to_string());
-        let (display_number, display_label) = counters.next(
-            reference.note_kind,
-            &properties,
-            &section,
-            Some(page.number),
-        );
+        let (display_number, display_label) = if reference.custom_mark_follows {
+            (0, String::new())
+        } else {
+            counters.next(
+                reference.note_kind,
+                &properties,
+                &section,
+                Some(page.number),
+            )
+        };
         result.set(
             map_id,
             NotePresentation {
@@ -466,16 +479,16 @@ pub struct SectionNoteNumbering {
 }
 
 impl SectionNoteNumbering {
-    /// Each region section's note numbering, keeping only what changes a note's label. Regions
-    /// whose every section numbers notes continuously in decimal from 1 give none, the same
-    /// numbering as regions without sections.
+    /// Only numbering overrides that affect note labels contribute to the layout key.
     pub fn for_regions(regions: &DocumentRegions) -> Vec<Self> {
         let sections: Vec<Self> = (0..regions.sections.len().max(1))
             .map(|index| Self {
                 footnote: numbering_properties(
+                    NoteKind::Footnote,
                     regions.note_properties(index, NoteKind::Footnote.as_str()),
                 ),
                 endnote: numbering_properties(
+                    NoteKind::Endnote,
                     regions.note_properties(index, NoteKind::Endnote.as_str()),
                 ),
             })
@@ -495,9 +508,11 @@ impl SectionNoteNumbering {
     }
 }
 
-fn numbering_properties(properties: NoteProperties) -> NoteProperties {
+fn numbering_properties(kind: NoteKind, properties: NoteProperties) -> NoteProperties {
     NoteProperties {
-        num_fmt: properties.num_fmt.filter(|format| format != "decimal"),
+        num_fmt: properties
+            .num_fmt
+            .filter(|format| format != kind.default_number_format()),
         num_start: properties.num_start.filter(|start| *start != 1),
         num_restart: properties
             .num_restart
@@ -530,7 +545,13 @@ impl NoteCounters {
             .copied()
             .unwrap_or(properties.num_start.unwrap_or(1));
         self.0.insert(key, number + 1);
-        let label = format_number(number, properties.num_fmt.as_deref().unwrap_or("decimal"));
+        let label = format_number(
+            number,
+            properties
+                .num_fmt
+                .as_deref()
+                .unwrap_or(kind.default_number_format()),
+        );
         (number, label)
     }
 }
@@ -667,6 +688,9 @@ pub fn number_note_references<B: NoteReferenceBlock>(
                 let label = note_labels
                     .entry(note_reference_map_id(note_id, kind))
                     .or_insert_with(|| {
+                        if text.fmt.custom_mark_follows == Some(true) {
+                            return String::new();
+                        }
                         let numbering = sections
                             .get(section)
                             .or(sections.last())
@@ -704,6 +728,9 @@ pub fn assign_note_presentations(
             continue;
         };
         content.display_number = Some(presentation.display_number);
+        if presentation.display_label.is_empty() {
+            content.custom_mark_follows = Some(true);
+        }
         content
             .display_label
             .clone_from(&Some(presentation.display_label.clone()));
@@ -742,6 +769,10 @@ pub fn apply_note_presentation(
                 _ => {}
             }
         }
+    }
+    // The source already contains the custom glyph or text on both sides of the link.
+    if display_label.is_empty() {
+        return;
     }
     let Some(LayoutBlock::Paragraph(first)) = blocks.first_mut() else {
         return;
@@ -1381,6 +1412,7 @@ mod tests {
             fragments,
             float_bands: Vec::new(),
             opening_fragment_geometry: None,
+            vertical_offset: 0.0,
             body_margins: None,
             body_anchor_margins: None,
             margins: PageMargins {
@@ -1420,6 +1452,8 @@ mod tests {
 
     fn paragraph_fragment(start: f64, end: f64) -> Fragment {
         Fragment::Paragraph(ParagraphFragment {
+            line_number_section: None,
+            line_numbers: None,
             horizontal_frame: None,
             block_id: BlockId::Str("p".to_owned()),
             x: 96.0,
@@ -1530,6 +1564,7 @@ mod tests {
         ];
         let refs = vec![
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 1,
                 note_kind: NoteKind::Footnote,
                 pm_pos: 10.0,
@@ -1537,6 +1572,7 @@ mod tests {
                 row_index: Some(1),
             },
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 2,
                 note_kind: NoteKind::Footnote,
                 pm_pos: 20.0,
@@ -1558,6 +1594,7 @@ mod tests {
         ];
         let refs = vec![
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 1,
                 note_kind: NoteKind::Footnote,
                 pm_pos: 5.0,
@@ -1565,6 +1602,7 @@ mod tests {
                 row_index: None,
             },
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 1,
                 note_kind: NoteKind::Endnote,
                 pm_pos: 6.0,
@@ -1620,6 +1658,7 @@ mod tests {
         ];
         let refs = vec![
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 1,
                 note_kind: NoteKind::Footnote,
                 pm_pos: 2.0,
@@ -1627,6 +1666,7 @@ mod tests {
                 row_index: None,
             },
             NoteRefLocation {
+                custom_mark_follows: false,
                 note_id: 2,
                 note_kind: NoteKind::Footnote,
                 pm_pos: 12.0,
@@ -1650,6 +1690,47 @@ mod tests {
         let presentations = build_note_presentations(&refs, &pages, &regions);
         assert_eq!(presentations.get(&1).unwrap().display_label, "III");
         assert_eq!(presentations.get(&2).unwrap().display_label, "III");
+    }
+
+    #[test]
+    fn custom_note_signs_keep_the_anchor_without_consuming_a_number() {
+        for key in ["footnoteRefId", "endnoteRefId"] {
+            let mut blocks = vec![block(json!({"kind":"paragraph","id":"r","runs":[
+                {"kind":"text","text":"5","pmStart":2.0,key:5,"customMarkFollows":true},
+                {"kind":"text","text":"*","pmStart":3.0},
+                {"kind":"text","text":"7","pmStart":4.0,key:7,"customMarkFollows":false}
+            ]}))];
+            let expected = if key == "footnoteRefId" { "1" } else { "i" };
+            assert!(number_note_references(&mut blocks, &[]));
+            let refs = collect_note_refs(&blocks);
+            assert_eq!(refs.len(), 2);
+            let pages = [page(1, 0, vec![paragraph_fragment(0.0, 10.0)])];
+            let notes = build_note_presentations(&refs, &pages, &DocumentRegions::default());
+            assert!(
+                notes
+                    .get(&refs[0].map_id())
+                    .unwrap()
+                    .display_label
+                    .is_empty()
+            );
+            assert_eq!(
+                notes.get(&refs[1].map_id()).unwrap().display_label,
+                expected
+            );
+            apply_note_presentation(&mut blocks, 0, "");
+            let LayoutBlock::Paragraph(p) = &blocks[0] else {
+                panic!()
+            };
+            let labels = p
+                .runs
+                .iter()
+                .filter_map(|run| match run {
+                    Run::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(labels, ["", "*", expected]);
+        }
     }
 
     #[test]
@@ -1742,6 +1823,37 @@ mod tests {
     }
 
     #[test]
+    fn note_formats_default_by_kind_and_respect_section_overrides() {
+        let regions = serde_json::from_value(json!({
+            "sections": [
+                {"sectionId": "a"},
+                {"sectionId": "b", "noteSettings": {"endnote": {"numFmt": "decimal"}}}
+            ]
+        }))
+        .unwrap();
+        let numbering = SectionNoteNumbering::for_regions(&regions);
+        let mut counters = NoteCounters::default();
+        assert_eq!(
+            counters
+                .next(NoteKind::Footnote, &numbering[0].footnote, "a", None)
+                .1,
+            "1"
+        );
+        assert_eq!(
+            counters
+                .next(NoteKind::Endnote, &numbering[0].endnote, "a", None)
+                .1,
+            "i"
+        );
+        assert_eq!(
+            counters
+                .next(NoteKind::Endnote, &numbering[1].endnote, "b", None)
+                .1,
+            "2"
+        );
+    }
+
+    #[test]
     fn default_note_numbering_equals_no_numbering_and_any_setting_differs() {
         let numbering = |value: serde_json::Value| {
             SectionNoteNumbering::for_regions(&serde_json::from_value(value).unwrap())
@@ -1752,7 +1864,7 @@ mod tests {
             numbering(json!({
                 "noteSettings": {
                     "footnote": {"numFmt": "decimal", "numStart": 1, "numRestart": "continuous"},
-                    "endnote": {"position": "docEnd"}
+                    "endnote": {"position": "docEnd", "numFmt":"lowerRoman"}
                 },
                 "sections": [{"sectionId": "first"}, {"sectionId": "second"}]
             }))
@@ -1764,7 +1876,7 @@ mod tests {
             json!({"footnote": {"numRestart": "eachPage"}}),
             json!({"footnote": {"numFmt": "lowerRoman"}}),
             json!({"footnote": {"numStart": 3}}),
-            json!({"endnote": {"numFmt": "lowerRoman"}}),
+            json!({"endnote": {"numFmt": "decimal"}}),
         ];
         let numberings: Vec<_> = settings
             .iter()
@@ -1848,6 +1960,7 @@ mod tests {
             page(2, 0, vec![paragraph_fragment(0.0, 10.0)]),
         ]);
         let refs = vec![NoteRefLocation {
+            custom_mark_follows: false,
             note_id: 1,
             note_kind: NoteKind::Footnote,
             pm_pos: 5.0,
@@ -1886,6 +1999,7 @@ mod tests {
             page(2, 0, vec![paragraph_fragment(0.0, 10.0)]),
         ]);
         let refs = vec![NoteRefLocation {
+            custom_mark_follows: false,
             note_id: 1,
             note_kind: NoteKind::Footnote,
             pm_pos: 5.0,

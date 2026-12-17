@@ -103,6 +103,40 @@ fn assert_full_pitch_fit_above_footnotes(target: Value) {
 }
 
 #[test]
+fn a_bare_paragraph_mark_can_fit_before_an_authored_page_break() {
+    let run = |room: f64, attrs: Value| {
+        let mut mark = paragraph("mark", 1, 40.0, 25.0, 5.0, attrs);
+        mark["block"]["runs"] = json!([]);
+        mark["measure"]["lines"][0]["tailChar"] = json!(0);
+        mark["measure"]["lines"][0]["width"] = json!(0);
+        layout(
+            vec![
+                prefix(100.0 - room),
+                mark,
+                json!({"block":{"kind":"pageBreak","id":"break"},"measure":{"kind":"pageBreak"}}),
+                text(1, 20.0, json!({})),
+            ],
+            100.0,
+        )
+    };
+    let fit = run(31.0, json!({"docGridPitchPx":20.0}));
+    assert_eq!(fit.pages.len(), 2);
+    assert_eq!(slices(&fit, "mark"), vec![(0, 0, 1)]);
+    assert_eq!(slices(&fit, "text"), vec![(1, 0, 1)]);
+    // Fitting may spend the trailing leading, never the marker's font box.
+    assert_eq!(run(29.0, json!({"docGridPitchPx":20.0})).pages.len(), 3);
+    for attrs in [
+        json!({"spacing":{"line":1.5,"lineUnit":"multiplier","lineRule":"auto"}}),
+        json!({"docGridPitchPx":20.0,"snapToGrid":false}),
+        json!({"docGridPitchPx":20.0,"hasSourceContent":true}),
+        json!({"docGridPitchPx":20.0,"borders":{"bottom":{"width":1,"style":"single"}}}),
+        json!({"docGridPitchPx":20.0,"spacing":{"line":40,"lineUnit":"px","lineRule":"exact"}}),
+    ] {
+        assert_eq!(run(31.0, attrs).pages.len(), 3);
+    }
+}
+
+#[test]
 fn single_spaced_font_box_fits_without_trailing_leading() {
     let attrs = json!({"widowControl": false, "spacing": {
         "line": 1, "lineUnit": "multiplier", "lineRule": "auto"
@@ -298,6 +332,35 @@ fn independently_sized_list_markers_require_full_pitch_above_footnotes() {
         let mut value = footnote_boundary_input(target);
         let result = docx_layout::compute_layout_input(&mut value).unwrap();
         assert_eq!(slices(&result, "text"), vec![(page, 0, 1)]);
+    }
+}
+
+#[test]
+fn inherited_bullet_can_spend_leading_but_not_the_text_descent() {
+    let attrs = json!({
+        "spacing": {"line": 2, "lineUnit": "multiplier", "lineRule": "auto"},
+        "listMarker":"•", "listIsBullet":true
+    });
+    for (room, page) in [(18.0, 0), (17.0, 1)] {
+        let value = layout(
+            vec![prefix(80.0 - room), text(1, 36.0, attrs.clone())],
+            80.0,
+        );
+        assert_eq!(slices(&value, "text"), vec![(page, 0, 1)]);
+    }
+}
+
+#[test]
+fn list_continuations_only_need_their_own_painted_height() {
+    let attrs = json!({
+        "spacing": {"line": 2, "lineUnit": "multiplier", "lineRule": "auto"},
+        "listMarker": "1.", "listMarkerFontSize": 15, "widowControl": false
+    });
+    // The first line takes its full 36px. The second needs 18px above
+    // the page edge because there is no marker to paint again.
+    for (height, expected) in [(54.0, vec![(0, 0, 2)]), (53.0, vec![(0, 0, 1), (1, 1, 2)])] {
+        let result = layout(vec![text(2, 36.0, attrs.clone())], height);
+        assert_eq!(slices(&result, "text"), expected);
     }
 }
 

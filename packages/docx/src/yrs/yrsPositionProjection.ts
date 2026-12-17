@@ -185,6 +185,7 @@ export class YrsPositionProjection {
   private readonly stories = new Map<string, StoryProjection>();
   private readonly nodes = new Map<number, YrsProjectedNode>();
   private readonly tables: YrsProjectedTable[] = [];
+  private readonly bookmarkStarts = new Map<string, number>();
   private readonly blockBoundaries = new Map<number, YrsLoc>();
   private readonly source: YrsStorySegmentSource;
   private tree: { stories: StoryProjection[]; parents: Int32Array } | null = null;
@@ -351,24 +352,19 @@ export class YrsPositionProjection {
   }
 
   bookmarkPosition(name: string): number | null {
-    for (const story of this.stories.values()) {
-      for (const paragraph of story.paragraphs) {
-        const node = this.nodes.get(story.contentStart + paragraph.displayStart);
-        const bookmarks = node?.attrs.bookmarks;
-        if (
-          Array.isArray(bookmarks) &&
-          bookmarks.some(
-            (bookmark) =>
-              bookmark != null &&
-              typeof bookmark === 'object' &&
-              String((bookmark as Record<string, unknown>).name ?? '') === name
-          )
-        ) {
-          return story.contentStart + paragraph.displayStart;
-        }
-      }
+    const start = this.bookmarkStarts.get(name);
+    if (start === undefined) return null;
+    // Navigation uses the following position for the caret. A floating
+    // drawing consumes a story unit but has no caret in the paragraph line.
+    // Keep the original boundary when the paragraph contains only anchors.
+    const end = start + (this.nodes.get(start)?.nodeSize ?? 2) - 2;
+    let boundary = start;
+    while (boundary < end) {
+      const next = this.nodes.get(boundary + 1);
+      if (!next || asObject(next.attrs.docPr).placement !== 'anchor') break;
+      boundary += next.nodeSize;
     }
-    return null;
+    return boundary < end ? boundary : start;
   }
 
   private buildStory(
@@ -417,6 +413,17 @@ export class YrsPositionProjection {
           story: storyId,
         };
         this.nodes.set(start, node);
+        // Walking the blocks visits cells and controls in document order. A
+        // later body paragraph must not shadow a name already seen in a cell.
+        const bookmarks = segment.properties.bookmarks;
+        if (Array.isArray(bookmarks)) {
+          for (const marker of bookmarks) {
+            const { name, kind } = asObject(marker);
+            if (kind !== 'end' && typeof name === 'string' && name && !this.bookmarkStarts.has(name)) {
+              this.bookmarkStarts.set(name, start);
+            }
+          }
+        }
         for (const block of blocks) {
           this.setBlockBoundary(block.start, { story: storyId, paraId: segment.paraId, offset: block.offset });
           this.setBlockBoundary(block.start + block.size, { story: storyId, paraId: segment.paraId, offset: block.offset + 1 });
@@ -498,6 +505,27 @@ export class YrsPositionProjection {
         attrs: { ...segment.payload, ...segment.attributes },
         story: storyId,
       });
+      if (segment.embedKind === 'field') {
+        const data = segment.payload.fieldData;
+        if (typeof data === 'string' && data.length <= 2_000_000 && data.includes('"bookmarkStart"')) {
+          let field: Record<string, unknown>;
+          try {
+            field = asObject(JSON.parse(data));
+          } catch {
+            field = {};
+          }
+          for (const part of [field.structuredCode, field.structuredResult]) {
+            const nodes = asObject(part).inline;
+            if (!Array.isArray(nodes)) continue;
+            for (const child of nodes) {
+              const { type, name } = asObject(child);
+              if (type === 'bookmarkStart' && typeof name === 'string' && name && !this.bookmarkStarts.has(name)) {
+                this.bookmarkStarts.set(name, contentStart + paragraphStart);
+              }
+            }
+          }
+        }
+      }
       if (segment.embedKind === 'sdt') controls.push([inlineUnits, nodeSize]);
       inlineLength += nodeSize;
       inlineUnits += 1;

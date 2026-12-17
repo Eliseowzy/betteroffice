@@ -24,11 +24,11 @@ use crate::paragraph::{HexIdAllocator, Paragraph};
 use crate::paragraph_identity::parse_paragraph_id;
 use crate::relationships::{Relationship, RelationshipMap, parse_relationships};
 use crate::s8::{find_part, parse_comment_part, parse_note_part, partition_notes};
-use crate::settings::{DocumentSettings, is_valid_utf8_xml_text, parse_settings};
+use crate::settings::{DocumentSettings, is_valid_utf8_xml_text};
 use crate::shape::Shape;
 use crate::smart_art::create_smart_art_context;
-use crate::styles::{StyleDefinitions, StyleMap, parse_style_definitions};
-use crate::theme::{Theme, apply_theme_font_lang, parse_theme};
+use crate::styles::{StyleDefinitions, StyleMap};
+use crate::theme::Theme;
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml};
 
 #[doc(hidden)]
@@ -609,22 +609,12 @@ fn parse_s9_package_inner<'a>(
     }
     let document_relationships_path = crate::relationships::relationship_part_path(&document_path);
 
-    let settings = parse_settings(
+    let (settings, theme, styles) = crate::styles::parse_style_parts(
         find_part(parts, "word/settings.xml").map(|(_, bytes)| bytes),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = parse_theme(
         find_part(parts, "word/theme/theme1.xml").map(|(_, bytes)| bytes),
-        "word/theme/theme1.xml",
+        find_part(parts, "word/styles.xml").filter(|(_, xml)| !xml.is_empty()),
         &mut budget,
     )?;
-    apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-
-    let styles = find_part(parts, "word/styles.xml")
-        .filter(|(_, xml)| !xml.is_empty())
-        .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?;
     let style_map: StyleMap = styles
         .as_ref()
         .map(|definitions| {

@@ -1,6 +1,7 @@
 //! UAX-14 line breaks with kinsoku filtering and Unicode scalar boundaries.
 
 use unicode_linebreak::BreakOpportunity as Uax14Opportunity;
+use unicode_script::{Script, UnicodeScript};
 
 /// One line-break opportunity.
 ///
@@ -37,7 +38,67 @@ pub(crate) fn word_break_opportunities_for_runs<'a>(
     runs: impl IntoIterator<Item = &'a str>,
 ) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
+    let mut token_end = 0;
+    let mut western_word = false;
+    opportunities.retain(|op| {
+        let at = op.byte_index;
+        if op.mandatory || at == 0 || at == text.len() {
+            return true;
+        }
+        let before = text.as_bytes()[at - 1];
+        if !before.is_ascii() {
+            return true;
+        }
+        let Some(after) = text[at..].chars().next() else {
+            return true;
+        };
+        if !joins_latin_token(before, after) {
+            return true;
+        }
+        if matches!(after, '(' | '[' | '{') || text[..at].ends_with("://") {
+            return false;
+        }
+        if at >= token_end {
+            let start = text[..at]
+                .split_whitespace()
+                .next_back()
+                .unwrap_or_default();
+            token_end = at
+                + text[at..]
+                    .find(char::is_whitespace)
+                    .unwrap_or(text.len() - at);
+            let token = &text[at - start.len()..token_end];
+            western_word = (token.is_ascii()
+                || token
+                    .chars()
+                    .all(|ch| ch.is_ascii() || ch.script() == Script::Latin))
+                && !token.contains("//")
+                && !token.contains(['=', '&']);
+        }
+        !western_word
+    });
     let mut extra: Vec<usize> = Vec::new();
+    // The generic QU rule binds both sides. In Han text Word allows
+    // breaking on the outside of a directional quote, even when the
+    // quoted material is Latin or numeric. Keep the inside protected.
+    if !text.is_ascii() {
+        for (start, mark) in text.match_indices(['“', '”']) {
+            let at = if mark == "“" {
+                start
+            } else {
+                start + mark.len()
+            };
+            if let (Some(left), Some(right)) =
+                (text[..at].chars().next_back(), text[at..].chars().next())
+                && han_quote_boundary(left, right)
+                && opportunities
+                    .binary_search_by_key(&at, |op| op.byte_index)
+                    .is_err()
+            {
+                extra.push(at);
+            }
+        }
+    }
     let mut start = 0;
     for run in runs {
         for (index, _) in run.match_indices('-') {
@@ -69,9 +130,26 @@ pub(crate) fn word_break_opportunities_for_runs<'a>(
     opportunities
 }
 
+fn joins_latin_token(before: u8, after: char) -> bool {
+    (matches!(before, b'/' | b'?' | b'!' | b'}' | b'|')
+        && (after.is_ascii_alphanumeric() || after.script() == Script::Latin))
+        || (matches!(before, b',' | b';' | b':') && matches!(after, '(' | '[' | '{'))
+}
+
+fn han_quote_boundary(before: char, after: char) -> bool {
+    (after == '“' && (is_ideograph(before) || before == '、'))
+        || (before == '”' && is_ideograph(after))
+}
+
 /// Whether a line may break between `before` and `after` when they meet,
 /// e.g. at the seam of two runs.
 pub fn break_allowed_between(before: char, after: char) -> bool {
+    if han_quote_boundary(before, after) {
+        return true;
+    }
+    if before.is_ascii() && joins_latin_token(before as u8, after) {
+        return false;
+    }
     let pair: String = [before, after].iter().collect();
     break_opportunities(&pair)
         .iter()
@@ -187,19 +265,77 @@ mod word_latin_tests {
     }
 
     #[test]
-    fn word_allows_a_break_after_a_slash_before_a_letter() {
-        assert!(breaks_after("abc/def", "abc/"));
+    fn outside_han_quotes_is_breakable_across_runs() {
+        for (text, prefix) in [
+            ("文“字”后", "文"),
+            ("“一”、“二”", "“一”、"),
+            ("文“字”后", "文“字”"),
+            ("文“123”后", "文"),
+            ("文“abc”后", "文“abc”"),
+        ] {
+            assert!(breaks_after(text, prefix));
+            assert!(break_allowed_between(
+                prefix.chars().last().unwrap(),
+                text[prefix.len()..].chars().next().unwrap()
+            ));
+        }
+        for (left, right) in [('“', '文'), ('文', '”'), ('a', '“'), ('”', 'a'), ('“', '”')]
+        {
+            assert!(!break_allowed_between(left, right));
+            assert!(!breaks_after(&format!("{left}{right}"), &left.to_string()));
+        }
     }
 
     #[test]
-    fn word_keeps_punctuation_breaks() {
-        for prefix in ["abc?", "abc!", "abc}", "abc|"] {
+    fn docx_keeps_unspaced_latin_tokens_across_run_boundaries() {
+        for (before, after) in [
+            ('/', 'd'),
+            ('/', 'ø'),
+            ('?', 'a'),
+            ('!', 'B'),
+            ('}', '2'),
+            ('|', 'i'),
+            (',', '['),
+        ] {
+            assert!(!break_allowed_between(before, after));
+        }
+        assert!(break_allowed_between(' ', 'a'));
+        assert!(
+            super::break_opportunities("abc/def")
+                .iter()
+                .any(|op| op.byte_index == 4)
+        );
+    }
+
+    #[test]
+    fn word_keeps_latin_punctuation_inside_unspaced_words() {
+        for prefix in ["abc/", "abc?", "abc!", "abc}", "abc|"] {
             for suffix in ["d", "5"] {
                 let text = format!("{prefix}{suffix}");
-                assert!(breaks_after(&text, prefix), "{text:?}");
+                assert!(!breaks_after(&text, prefix), "{text:?}");
             }
         }
+        assert!(!breaks_after("tôt/après", "tôt/"));
+        assert!(!breaks_after("år/døgn/uke", "år/døgn/"));
+        assert!(!breaks_after("été/été", "été/"));
         assert!(breaks_after("abc/漢", "abc/"));
+        assert!(breaks_after("案（T/F）", "案（T/"));
+    }
+
+    #[test]
+    fn web_addresses_keep_their_path_breaks_without_affecting_surrounding_words() {
+        let text = "abc/def https://www.example.test/folder/item z/x";
+        assert!(!breaks_after(text, "abc/"));
+        assert!(!breaks_after(text, "abc/def https://"));
+        assert!(!breaks_after("http://example.com", "http://"));
+        assert!(breaks_after(
+            text,
+            "abc/def https://www.example.test/folder/"
+        ));
+        assert!(!breaks_after(
+            text,
+            "abc/def https://www.example.test/folder/item z/"
+        ));
     }
 
     #[test]
@@ -228,7 +364,7 @@ mod word_latin_tests {
     fn space_before_negative_number_and_run_seams_kept_as_main() {
         assert!(breaks_after("aaa -111", "aaa "));
         assert!(!breaks_after("aaa -111", "aaa -"));
-        assert!(break_allowed_between('/', 'b'));
+        assert!(break_allowed_between('/', '漢'));
         assert!(!break_allowed_between('-', '1'));
     }
 }

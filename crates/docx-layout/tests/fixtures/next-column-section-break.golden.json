@@ -25,7 +25,7 @@
           "pmEnd": 24,
           "pmStart": 1,
           "toLine": 1,
-          "width": 624,
+          "width": 300,
           "x": 96,
           "y": 96
         },
@@ -39,7 +39,7 @@
           "pmEnd": 49,
           "pmStart": 30,
           "toLine": 1,
-          "width": 624,
+          "width": 300,
           "x": 420,
           "y": 96
         },
@@ -53,7 +53,7 @@
           "pmEnd": 69,
           "pmStart": 50,
           "toLine": 1,
-          "width": 624,
+          "width": 300,
           "x": 420,
           "y": 496
         }
@@ -88,7 +88,7 @@
           "pmEnd": 89,
           "pmStart": 70,
           "toLine": 1,
-          "width": 624,
+          "width": 252,
           "x": 96,
           "y": 96
         },
@@ -102,7 +102,7 @@
           "pmEnd": 109,
           "pmStart": 90,
           "toLine": 1,
-          "width": 624,
+          "width": 252,
           "x": 96,
           "y": 496
         }

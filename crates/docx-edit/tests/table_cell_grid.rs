@@ -8,7 +8,10 @@ fn document(flag: &str, mode: Option<u8>, snap: &str) -> Vec<u8> {
     let row = format!(
         r#"<w:tr><w:trPr><w:trHeight w:val="375" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{paragraph}</w:tc></w:tr>"#
     );
-    let rows = row.repeat(3);
+    document_with_rows(flag, mode, &paragraph, &row.repeat(3))
+}
+
+fn document_with_rows(flag: &str, mode: Option<u8>, paragraph: &str, rows: &str) -> Vec<u8> {
     let mode = mode.map_or_else(String::new, |mode| {
         format!(
             r#"<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/>"#
@@ -32,7 +35,10 @@ fn document(flag: &str, mode: Option<u8>, snap: &str) -> Vec<u8> {
 }
 
 fn render(flag: &str, mode: Option<u8>, snap: &str) -> Value {
-    let bytes = document(flag, mode, snap);
+    render_bytes(document(flag, mode, snap))
+}
+
+fn render_bytes(bytes: Vec<u8>) -> Value {
     let font = docx_layout::register_measure_font(FONT).unwrap();
     let package = docx_parse::parse_docx_s9_wire(&bytes, Default::default())
         .unwrap()
@@ -112,5 +118,68 @@ fn adjust_line_height_in_table_preserves_cell_grid_and_paragraph_opt_outs() {
                 18.3984375 * 15.0 / 12.0,
             );
         }
+    }
+}
+
+#[test]
+fn hide_mark_keeps_an_empty_cell_editable_without_sizing_its_row_as_text() {
+    let rows = [
+        ("<w:hideMark/>", "<w:p/>"),
+        (r#"<w:hideMark w:val="0"/>"#, "<w:p/>"),
+        ("<w:hideMark/>", "<w:p><w:r><w:t>Cell</w:t></w:r></w:p>"),
+        ("<w:hideMark/>", "<w:p/><w:p/>"),
+    ]
+    .into_iter()
+    .map(|(flag, content)| format!("<w:tr><w:tc><w:tcPr>{flag}</w:tcPr>{content}</w:tc></w:tr>"))
+    .collect::<String>();
+    let output = render_bytes(document_with_rows("", Some(15), "<w:p/>", &rows));
+    let table = &output["measured"][1];
+    let cell = &table["block"]["rows"][0]["cells"][0]["blocks"][0];
+    let rows = &table["measure"]["rows"];
+    assert_eq!(cell["kind"], "paragraph");
+    assert_eq!(cell["attrs"]["suppressEmptyParagraphHeight"], true);
+    assert_eq!(rows[0]["cells"][0]["blocks"][0]["totalHeight"], 0.0);
+    assert!(rows[0]["height"].as_f64().unwrap() < rows[1]["height"].as_f64().unwrap());
+    assert!(rows[2]["height"].as_f64().unwrap() > 0.0);
+    assert_eq!(rows[3]["height"], rows[1]["height"]);
+    assert_eq!(rows[3]["cells"][0]["blocks"][1]["totalHeight"], 0.0);
+    assert!(
+        rows[3]["cells"][0]["blocks"][0]["totalHeight"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+}
+
+#[test]
+fn row_margin_exceptions_override_table_defaults_and_survive_a_body_rewrite() {
+    use docx_edit::{EditCtx, EditingDoc, Position};
+    let rows = r#"<w:tr><w:tblPrEx><w:tblCellMar><w:top w:w="150" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/></w:tblCellMar></w:tblPrEx>
+        <w:tc><w:tcPr><w:tcMar><w:bottom w:w="30" w:type="dxa"/></w:tcMar></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:tblPrEx><w:tblCellMar><w:top w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPrEx><w:tc><w:p/></w:tc></w:tr>
+        <w:tr><w:tc><w:p/></w:tc></w:tr>"#;
+    let bytes = document_with_rows("", Some(14), "<w:p/>", rows);
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &bytes).unwrap();
+    doc.insert_table(&EditCtx::local("", ""), Position::new("body", 0), 1, 1)
+        .unwrap();
+    let saved = doc.save_docx().unwrap();
+    for data in [bytes, saved.bytes] {
+        let output = render_bytes(data);
+        let table = output["measured"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                m["block"]["rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 3)
+            })
+            .unwrap();
+        let rows = &table["block"]["rows"];
+        close(&rows[0]["cells"][0]["padding"]["top"], 10.0);
+        close(&rows[0]["cells"][0]["padding"]["bottom"], 2.0);
+        close(&rows[1]["cells"][0]["padding"]["top"], 8.0);
+        close(&rows[2]["cells"][0]["padding"]["top"], 0.0);
     }
 }

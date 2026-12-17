@@ -310,17 +310,32 @@ pub fn apply_section_inheritance(sections: &mut [SectionProperties]) {
 fn story_references(parent: &XmlElement, local: &str) -> Option<Vec<StoryReference>> {
     let references: Vec<_> = parent
         .children_named("w", local)
-        .map(|reference| StoryReference {
-            reference_type: match reference.attribute(Some("w"), "type") {
-                Some("first") => "first",
-                Some("even") => "even",
-                _ => "default",
-            }
-            .to_owned(),
-            relationship_id: reference
+        .filter_map(|reference| {
+            // Preserve prefixed ids from applications that choose a different
+            // name for the relationships namespace. A missing id must not
+            // request the nonexistent header/footer story "hf:".
+            let id = reference
                 .attribute(Some("r"), "id")
-                .unwrap_or_default()
+                .or_else(|| {
+                    use crate::xml::{namespaces::R, strict_namespace};
+                    reference.attributes.iter().find_map(|(name, value)| {
+                        let prefix = name.strip_prefix("xmlns:")?;
+                        if value != R && strict_namespace(R) != Some(value.as_str()) {
+                            return None;
+                        }
+                        reference.attribute(Some(prefix), "id")
+                    })
+                })?
+                .trim();
+            (!id.is_empty()).then(|| StoryReference {
+                reference_type: match reference.attribute(Some("w"), "type") {
+                    Some("first") => "first",
+                    Some("even") => "even",
+                    _ => "default",
+                }
                 .to_owned(),
+                relationship_id: id.to_owned(),
+            })
         })
         .collect();
     (!references.is_empty()).then_some(references)
@@ -361,7 +376,7 @@ fn parse_page_borders(element: Option<&XmlElement>) -> Option<PageBorders> {
     })
 }
 
-fn parse_background(element: Option<&XmlElement>) -> Option<SectionBackground> {
+pub(crate) fn parse_background(element: Option<&XmlElement>) -> Option<SectionBackground> {
     let element = element?;
     let rgb = element
         .attribute(Some("w"), "color")
@@ -502,6 +517,29 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn section_relationships_honor_aliases_and_ignore_missing_or_unrelated_ids() {
+        let limits = ParseLimits::default();
+        let document = parse_xml(
+            br#"<w:sectPr xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <w:headerReference rel:id="rId8"/>
+              <w:headerReference w:type="first" rel:id="bad" xmlns:rel="urn:unrelated"/>
+              <w:footerReference w:type="even" xmlns:other="http://purl.oclc.org/ooxml/officeDocument/relationships" other:id="rId9"/>
+              <w:footerReference/>
+              <w:footerReference r:id=" "/>
+            </w:sectPr>"#,
+            "word/document.xml",
+            &mut ParseBudget::new(&limits),
+        ).unwrap();
+        let section = parse_section_properties(document.root());
+        let headers = section.header_references.unwrap();
+        let footers = section.footer_references.unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].relationship_id, "rId8");
+        assert_eq!(footers.len(), 1);
+        assert_eq!(footers[0].relationship_id, "rId9");
     }
 
     #[test]

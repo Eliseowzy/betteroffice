@@ -135,6 +135,10 @@ pub struct RenderEnv {
     /// sections. `None` disables snapping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_grid_pitch_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_grid_char_space_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_base_pt: Option<f64>,
     /// Each region section's note numbering, which the body's note reference marks follow.
     /// Empty numbers them in decimal from 1.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -153,6 +157,8 @@ pub struct RenderEnv {
     /// The docDefaults font size in pt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_default_font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_default_font_family: Option<String>,
     /// The docDefaults run language, which runs that name none inherit.
     pub doc_default_language: Option<RunLanguageSlots>,
     /// Lower the `data:` image sources seeding wrote as the `media:{n}`
@@ -730,7 +736,7 @@ fn lower_story_with_preview<T: ReadTxn>(
             .as_ref()
             .map_or(owned_chunks.as_slice(), |chunks| chunks.diffs.as_slice());
         let initial = preview::WalkPosition::new(story_slot, pm_base, map);
-        let (blocks, after, _) = walk_story_chunks(
+        let (mut blocks, after, _) = walk_story_chunks(
             txn,
             story_id,
             env,
@@ -750,6 +756,12 @@ fn lower_story_with_preview<T: ReadTxn>(
         )?;
         if let Some(recording) = recording {
             recording.save_chunks(chunks, comments);
+        }
+        if env
+            .compatibility_flags
+            .do_not_use_html_paragraph_auto_spacing
+        {
+            docx_layout::paragraph_spacing::add_explicit_paragraph_spacing(&mut blocks);
         }
         Ok((blocks, after.pm_cursor - pm_base))
     })();
@@ -875,6 +887,9 @@ fn walk_story_chunks<T: ReadTxn>(
     } = initial;
     let mut blocks = Vec::new();
     let mut paragraph_runs = Vec::new();
+    let mut field_bookmarks = Vec::new();
+    let source = local.source.upgrade();
+    let block_bookmarks = source.as_ref().and_then(|s| s.block_bookmarks(story_id));
     let mut paragraph_drawings: Vec<DrawingMarker> = Vec::new();
     let mut alternate_content_sources = HashMap::<u64, Vec<AlternateContentSource>>::new();
     let mut pending_hidden_field_blocks = BTreeSet::new();
@@ -985,7 +1000,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 at_block_boundary = false;
             }
             Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => {
-                let values = local
+                let mut values = local
                     .cell_text
                     .as_ref()
                     .filter(|cell| cell.story == story_id)
@@ -1002,7 +1017,35 @@ fn walk_story_chunks<T: ReadTxn>(
                         || pilcrow_values(pilcrow, txn),
                         cell_text::CellParagraph::into_values,
                     );
+                if cell_edges.inside_cell
+                    && let Some(frame) = values
+                        .get("_originalFormatting")
+                        .and_then(any_map)
+                        .and_then(|format| format.get("frame"))
+                        .and_then(any_map)
+                    && frame.get("hAnchor").and_then(any_str) == Some("page")
+                    && frame.get("vAnchor").and_then(any_str) == Some("page")
+                    && !frame.contains_key("xAlign")
+                    && !frame.contains_key("yAlign")
+                    && let (Some(x), Some(y)) = (map_number(frame, "x"), map_number(frame, "y"))
+                    && x.is_finite()
+                    && y.is_finite()
+                {
+                    map.cell_frames.push((x, y));
+                }
+                if !field_bookmarks.is_empty() {
+                    if let Some(Any::Array(entries)) = values.get("bookmarks") {
+                        field_bookmarks.extend(entries.iter().cloned());
+                    }
+                    values.insert(
+                        "bookmarks".into(),
+                        Any::Array(std::mem::take(&mut field_bookmarks).into()),
+                    );
+                }
                 let para_id = value_string(values.get("paraId")).unwrap_or_default();
+                if let Some(bookmarks) = block_bookmarks {
+                    bookmarks.project(&para_id, &mut values);
+                }
                 let proof = (paragraph_has_hyperlink_size
                     && (paragraph_has_toc_field
                         || paragraph_style_id(&values).is_some_and(|id| {
@@ -1514,6 +1557,9 @@ fn walk_story_chunks<T: ReadTxn>(
                 };
                 let mut formatting = lower_run_formatting(attributes, env);
                 formatting.superscript = Some(true);
+                formatting.custom_mark_follows = shared_any(note_ref, txn, "customMarkFollows")
+                    .as_ref()
+                    .and_then(any_bool);
                 if footnote_id.is_some() {
                     formatting.footnote_ref_id = Some(id);
                 } else {
@@ -1561,13 +1607,12 @@ fn walk_story_chunks<T: ReadTxn>(
                 });
                 let hidden = instruction
                     .as_deref()
-                    .is_some_and(super::seed::numeric_field_instruction);
+                    .is_some_and(super::seed::suppressed_field_instruction);
                 if hidden && !env.revision_hidden(attributes) {
                     preview::touch_hidden_fields();
                     pending_hidden_field_blocks.append(&mut hidden_field_result_blocks(field, txn));
                 }
-                if joins_field_code_paragraphs(story_id)
-                    && let Some(join) = field_code_join(field, txn, env.shape_styles.package_depth)
+                if let Some(join) = field_code_join(field, txn, env.shape_styles.package_depth)
                     && !env.revision_hidden(attributes)
                     && pending_code_join
                         .as_ref()
@@ -1597,6 +1642,38 @@ fn walk_story_chunks<T: ReadTxn>(
                         shared_map_string(field, txn, "displayText").unwrap_or_default()
                     })
                 };
+                let linked_result = !hidden
+                    && matches!(field_type.as_str(), "TOC" | "HYPERLINK")
+                    && shared_any(field, txn, "resultProjection").is_none();
+                let mut linked_entry = None;
+                let mut linked_lines = None;
+                if let Some(Any::String(data)) = shared_any(field, txn, "fieldData")
+                    && data.len() <= 2_000_000
+                    && (linked_result || data.contains("\"bookmarkStart\""))
+                    && let Ok(model) = docx_parse::json::reparse_scanned_model::<Value>(
+                        &data,
+                        env.shape_styles.package_depth,
+                    )
+                {
+                    if linked_result {
+                        linked_entry = linked_field_entry(&model, &display_text);
+                        if field_type == "HYPERLINK" && linked_entry.is_none() {
+                            linked_lines = linked_field_lines(&model, &display_text);
+                        }
+                    }
+                    for key in ["structuredCode", "structuredResult"] {
+                        for node in model[key]["inline"].as_array().into_iter().flatten() {
+                            if node["type"] == "bookmarkStart"
+                                && let Some(name) = node["name"].as_str()
+                            {
+                                field_bookmarks.push(Any::Map(Arc::new(HashMap::from([
+                                    ("name".into(), Any::from(name)),
+                                    ("offset".into(), Any::Number(f64::from(paragraph_pm_units))),
+                                ]))));
+                            }
+                        }
+                    }
+                }
                 let shows_code_text = is_display_code_field(&field_type);
                 let kind = if shows_code_text {
                     RawRunKind::Text(display_text)
@@ -1618,9 +1695,15 @@ fn walk_story_chunks<T: ReadTxn>(
                 };
                 let empty_code_text = matches!(&kind, RawRunKind::Text(text) if text.is_empty());
                 if !empty_code_text {
-                    paragraph_runs.push(RawRun {
+                    let mut formatting = lower_run_formatting(attributes, env);
+                    formatting.display_code = shows_code_text
+                        && !shared_any(field, txn, "hasCachedResult")
+                            .as_ref()
+                            .and_then(any_bool)
+                            .unwrap_or(false);
+                    let run = RawRun {
                         kind,
-                        formatting: lower_run_formatting(attributes, env),
+                        formatting,
                         story_start: story_index,
                         story_end: story_index + 1,
                         pm_start: paragraph_pm_units,
@@ -1630,7 +1713,26 @@ fn walk_story_chunks<T: ReadTxn>(
                         inline_sdt_widget: None,
                         atom: true,
                         revision_hidden: env.revision_hidden(attributes),
-                    });
+                    };
+                    if let Some(entry) = linked_entry {
+                        entry.push_runs(&mut paragraph_runs, run);
+                    } else if let Some(lines) = linked_lines {
+                        let mut part = run;
+                        for (i, line) in lines.into_iter().enumerate() {
+                            if i > 0 {
+                                paragraph_runs.push(RawRun {
+                                    kind: RawRunKind::LineBreak,
+                                    ..part.clone()
+                                });
+                            }
+                            if let RawRunKind::Field { fallback, .. } = &mut part.kind {
+                                *fallback = Some(line);
+                            }
+                            paragraph_runs.push(part.clone());
+                        }
+                    } else {
+                        paragraph_runs.push(run);
+                    }
                 }
                 story_index += 1;
                 paragraph_pm_units += 1;
@@ -1839,6 +1941,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         inline_chart: None,
                         inline_math: None,
                         baseline_depth: None,
+                        position_px: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
@@ -2291,10 +2394,180 @@ pub(crate) fn nested_code_fields(value: &Value, fields: &mut Vec<CodeField>) {
     }
 }
 
-/// Headers and footers show a field whose code spans paragraph marks on one line, as Word
-/// does; other stories keep each paragraph, whose carets and edits address it alone.
-fn joins_field_code_paragraphs(story_id: &str) -> bool {
-    story_id.starts_with("hf:")
+/// Split only a plain cached label with explicit soft breaks. Every painted
+/// piece retains the original field's single story position.
+fn linked_field_lines(model: &Value, displayed: &str) -> Option<Vec<String>> {
+    let runs = model["structuredResult"]["inline"].as_array()?;
+    let mut rest = displayed;
+    let mut start = 0;
+    let mut lines = Vec::new();
+    for run in runs {
+        if run["type"] != "run" {
+            return None;
+        }
+        for part in run["content"].as_array()? {
+            match part["type"].as_str()? {
+                "text" => rest = rest.strip_prefix(part["text"].as_str()?)?,
+                "break"
+                    if matches!(part["breakType"].as_str(), None | Some("textWrapping"))
+                        && part["clear"].is_null() =>
+                {
+                    let end = displayed.len() - rest.len();
+                    if start == end || lines.len() >= 64 {
+                        return None;
+                    }
+                    lines.push(displayed[start..end].to_owned());
+                    start = end;
+                }
+                _ => return None,
+            }
+        }
+    }
+    if lines.is_empty() || !rest.is_empty() || start == displayed.len() {
+        return None;
+    }
+    lines.push(displayed[start..].to_owned());
+    Some(lines)
+}
+
+struct LinkedFieldEntry {
+    prefixes: Vec<(HyperlinkInfo, String)>,
+    anchor: String,
+    label: String,
+    page: String,
+    instruction: String,
+    locked: bool,
+}
+
+impl LinkedFieldEntry {
+    /// A label, tab and page number can all belong to one field atom.
+    fn push_runs(self, runs: &mut Vec<RawRun>, mut run: RawRun) {
+        for (target, label) in self.prefixes {
+            let mut prefix = run.clone();
+            prefix.formatting.hyperlink = Some(target);
+            if let RawRunKind::Field { fallback, .. } = &mut prefix.kind {
+                *fallback = Some(label);
+            }
+            runs.push(prefix);
+        }
+        run.formatting.hyperlink = Some(HyperlinkInfo {
+            href: format!("#{}", self.anchor),
+            no_default_style: Some(true),
+            tooltip: None,
+            target: None,
+            history: None,
+            doc_location: None,
+        });
+        if let RawRunKind::Field { fallback, .. } = &mut run.kind {
+            *fallback = Some(self.label);
+        }
+        runs.push(run.clone());
+        run.kind = RawRunKind::Tab;
+        runs.push(run.clone());
+        run.kind = RawRunKind::Field {
+            field_type: "OTHER".into(),
+            raw_type: Some("PAGEREF".into()),
+            instruction: Some(self.instruction),
+            fallback: Some(self.page),
+            source: None,
+            locked: self.locked,
+            nested_sequences: Vec::new(),
+        };
+        runs.push(run);
+    }
+}
+
+fn linked_field_anchor(link: &Value) -> Option<&str> {
+    if link["fieldType"] != "HYPERLINK" {
+        return None;
+    }
+    let mut tokens = link["instruction"].as_str()?.split_whitespace();
+    if !tokens.next()?.eq_ignore_ascii_case("HYPERLINK")
+        || !tokens.next()?.eq_ignore_ascii_case(r"\l")
+    {
+        return None;
+    }
+    let anchor = tokens.next()?.trim_matches('"');
+    (!anchor.is_empty()).then_some(anchor)
+}
+
+fn linked_field_entry(field: &Value, mut displayed: &str) -> Option<LinkedFieldEntry> {
+    let mut prefixes = Vec::new();
+    let link = if field["fieldType"] == "TOC" {
+        // A cached row can have separate targets for its number and title.
+        // Keep text-only labels distinct without creating story positions.
+        let (link, leading) = field["structuredResult"]["inline"]
+            .as_array()?
+            .split_last()?;
+        if leading.len() > 64 {
+            return None;
+        }
+        for prefix in leading {
+            let target = bookmark_link(linked_field_anchor(prefix)?)?;
+            let mut label = String::new();
+            for run in prefix["structuredResult"]["inline"].as_array()? {
+                if run["type"] != "run" {
+                    return None;
+                }
+                for part in run["content"].as_array()? {
+                    if part["type"] != "text" {
+                        return None;
+                    }
+                    label.push_str(part["text"].as_str()?);
+                }
+            }
+            if label.is_empty() {
+                return None;
+            }
+            displayed = displayed.strip_prefix(&label)?;
+            prefixes.push((target, label));
+        }
+        link
+    } else {
+        field
+    };
+    let anchor = linked_field_anchor(link)?;
+    let (page, runs) = link["structuredResult"]["inline"]
+        .as_array()?
+        .split_last()?;
+    if !crate::seed::is_closed_pageref(page) {
+        return None;
+    }
+    let instruction = page["instruction"].as_str()?;
+    if instruction.split_whitespace().nth(1)?.trim_matches('"') != anchor {
+        return None;
+    }
+    let mut label = String::new();
+    let mut saw_tab = false;
+    for item in runs {
+        if item["type"] != "run" {
+            return None;
+        }
+        for part in item["content"].as_array()? {
+            if saw_tab {
+                return None;
+            }
+            match part["type"].as_str()? {
+                "tab" => saw_tab = true,
+                "text" => label.push_str(part["text"].as_str()?),
+                _ => return None,
+            }
+        }
+    }
+    let number = displayed.strip_prefix(&label)?.trim_start_matches('\t');
+    if !saw_tab || label.is_empty() || number.is_empty() {
+        return None;
+    }
+    Some(LinkedFieldEntry {
+        prefixes,
+        anchor: anchor.to_owned(),
+        label,
+        page: number.to_owned(),
+        instruction: instruction.to_owned(),
+        locked: [field, link, page]
+            .iter()
+            .any(|node| node["fldLock"] == true),
+    })
 }
 
 /// A hidden code paragraph and the fields it held when the field was bound.
@@ -2529,6 +2802,8 @@ fn lower_table<T: ReadTxn>(
     let mut rows = Vec::with_capacity(row_values.len());
     let mut excluded_rows = Vec::with_capacity(row_values.len());
     let mut vertical_merge_end = 0;
+    let frame_start = map.cell_frames.len();
+    let paragraph_start = map.paragraphs.len();
     let mut row_pm_start = pm_start + 1;
 
     for (row_index, row_value) in row_values.iter().enumerate() {
@@ -2547,6 +2822,25 @@ fn lower_table<T: ReadTxn>(
             )
         })?;
         let row_formatting = tr_pr.get("_originalFormatting").and_then(any_map);
+        // A row overrides individual table defaults, including explicit zero.
+        // A direct tcMar still wins in lower_cell_padding.
+        let row_margins = row_formatting
+            .and_then(|props| props.get("cellMarginExceptions"))
+            .and_then(any_json)
+            .map(|exceptions| {
+                let mut margins = table_margins.cloned().unwrap_or_default();
+                let sides = crate::seed::cell_margin_sides(
+                    Some(&exceptions),
+                    map_bool(tbl_pr, "bidi") == Some(true),
+                );
+                for (key, value) in ["top", "right", "bottom", "left"].into_iter().zip(sides) {
+                    if let Some(value) = value {
+                        margins.insert(key.to_owned(), Any::Number(value));
+                    }
+                }
+                margins
+            });
+        let table_margins = row_margins.as_ref().or(table_margins);
         let grid_count = |key| {
             row_formatting
                 .and_then(|value| map_number(value, key))
@@ -2673,6 +2967,47 @@ fn lower_table<T: ReadTxn>(
                 cell_text = std::mem::replace(&mut local.cell_text, outer);
             }
             let (mut blocks, content_size) = lowered?;
+
+            // Only the last empty mark collapses. Retain its range for selection.
+            let after_table = env.compatibility_flags.compatibility_mode >= 15
+                && matches!(
+                    blocks.as_slice(),
+                    [.., LayoutBlock::Table(_), LayoutBlock::Paragraph(_)]
+                );
+            let hide_mark = map_bool(tc_pr, "hideMark").or_else(|| {
+                let original = tc_pr.get("_originalFormatting").and_then(any_map)?;
+                map_bool(original, "hideMark")
+            }) == Some(true);
+            if (hide_mark || after_table)
+                && let Some(LayoutBlock::Paragraph(paragraph)) = blocks.last_mut()
+                && paragraph.runs.is_empty()
+            {
+                let attrs = paragraph.attrs.get_or_insert_with(Default::default);
+                if (hide_mark || (attrs.spacing_explicit.is_none() && attrs.style_id.is_none()))
+                    && attrs.has_source_content != Some(true)
+                    && attrs.list_marker.is_none()
+                    && attrs.horizontal_rules.is_empty()
+                    && attrs.leading_inline_box.is_none()
+                {
+                    attrs.suppress_empty_paragraph_height = Some(true);
+                    attrs.spacing = None;
+                }
+            }
+
+            if !env.compatibility_flags.allow_space_of_same_style_in_table
+                && let Some(LayoutBlock::Paragraph(last)) = blocks.last_mut()
+                && let Some(attrs) = &mut last.attrs
+                && attrs.contextual_spacing == Some(true)
+                && attrs
+                    .style_id
+                    .as_deref()
+                    .or(attrs.effective_style_id.as_deref())
+                    == Some("Normal")
+                && let Some(spacing) = &mut attrs.spacing
+            {
+                spacing.after = Some(0.0);
+                spacing.after_lines = None;
+            }
 
             for block in &mut blocks {
                 if let LayoutBlock::Paragraph(paragraph) = block
@@ -2835,7 +3170,34 @@ fn lower_table<T: ReadTxn>(
     let floating = tbl_pr
         .get("floating")
         .and_then(any_map)
-        .map(lower_floating_table);
+        .map(lower_floating_table)
+        .or_else(|| {
+            // Word can position a whole table by repeating a page frame in
+            // every cell paragraph. A partial frame or a nested table does
+            // not establish such an anchor for its containing table.
+            let frames = &map.cell_frames[frame_start..];
+            let &(x, y) = frames.first()?;
+            if inside_cell
+                || parent_story != "body"
+                || frames.len() != map.paragraphs.len() - paragraph_start
+                || !frames.iter().all(|frame| *frame == (x, y))
+            {
+                return None;
+            }
+            Some(FloatingTablePosition {
+                horz_anchor: Some("page".to_owned()),
+                tblp_x: Some(twips_to_pixels(x)),
+                tblp_x_spec: None,
+                vert_anchor: Some("page".to_owned()),
+                tblp_y: Some(twips_to_pixels(y)),
+                tblp_y_spec: None,
+                top_from_text: None,
+                right_from_text: None,
+                bottom_from_text: None,
+                left_from_text: None,
+            })
+        });
+    map.cell_frames.truncate(frame_start);
     let compatibility_mode = map_number(tbl_pr, "compatibilityMode")
         .and_then(|value| {
             (value.is_finite() && (0.0..=255.0).contains(&value)).then_some(value as u8)
@@ -2852,6 +3214,43 @@ fn lower_table<T: ReadTxn>(
         .and_then(|value| map_number(value, "value"))
         .map(twips_to_pixels)
         .filter(|value| value.is_finite() && *value > 0.0);
+    // Hiding an internal rule suppresses ink, not the pitch of a uniform
+    // grid of minimum-height rows. Each interior edge reserves half its
+    // width on each side. The visible part is already counted at layout.
+    if cell_spacing.is_none()
+        && floating.is_none()
+        && rows.len() > 1
+        && rows[0].height.is_some()
+        && rows.iter().all(|row| {
+            row.height == rows[0].height
+                && matches!(row.height_rule.as_deref(), None | Some("atLeast"))
+        })
+        && let Some(rule) = tbl_pr
+            .get("borders")
+            .or_else(|| original?.get("borders"))
+            .and_then(any_map)
+            .and_then(|edges| edges.get("insideH"))
+            .and_then(any_map)
+            .and_then(|spec| lower_cell_border(spec, env))
+            .and_then(|edge| edge.width)
+    {
+        let last = rows.len().saturating_sub(1);
+        for (i, row) in rows.iter_mut().enumerate() {
+            if let Some(height) = &mut row.height {
+                let reserved = row
+                    .cells
+                    .iter()
+                    .filter_map(|cell| cell.borders.as_ref())
+                    .map(|b| {
+                        b.top.as_ref().and_then(|e| e.width).unwrap_or(0.0)
+                            + b.bottom.as_ref().and_then(|e| e.width).unwrap_or(0.0)
+                    })
+                    .fold(0.0_f64, f64::max);
+                let sides = usize::from(i > 0) + usize::from(i < last);
+                *height += (rule * sides as f64 - reserved).max(0.0) / 2.0;
+            }
+        }
+    }
     let table_margin = |side: &str| {
         let twips = table_margins
             .and_then(|margins| map_number(margins, side))
@@ -3064,6 +3463,7 @@ fn image_transform_metrics(
     width: f64,
     height: f64,
     transform: Option<&str>,
+    inline: Option<&std::collections::HashMap<String, Any>>,
 ) -> (Option<f64>, Option<bool>, Option<bool>, Option<Value>) {
     let rotation = transform
         .and_then(|value| value.split_once("rotate("))
@@ -3078,6 +3478,27 @@ fn image_transform_metrics(
     let bounds_height =
         width * crate::fmath::sin(radians).abs() + height * crate::fmath::cos(radians).abs();
     let bounds = (rotation != 0.0).then(|| {
+        // Word can reserve the original inline box plus asymmetric rotation
+        // overhangs. A tight trigonometric bound alone can shrink its advance.
+        // Allow a pixel of rounding, but ignore extents made stale by edits.
+        if let Some(values) = inline {
+            let side = |key| map_number(values, key).unwrap_or_default().max(0.0);
+            let left = side("effectExtentLeft");
+            let top = side("effectExtentTop");
+            let outer_width = width + left + side("effectExtentRight");
+            let outer_height = height + top + side("effectExtentBottom");
+            if (outer_width > width || outer_height > height)
+                && (bounds_width.max(width) - outer_width).abs() <= 1.0
+                && (bounds_height.max(height) - outer_height).abs() <= 1.0
+            {
+                return serde_json::json!({
+                    "width": outer_width,
+                    "height": outer_height,
+                    "offsetX": left,
+                    "offsetY": top,
+                });
+            }
+        }
         serde_json::json!({
             "width": bounds_width,
             "height": bounds_height,
@@ -3151,8 +3572,6 @@ fn lower_image_values(
         env,
     );
     let transform = map_string(values, "transform");
-    let (rotation_deg, flip_h, flip_v, rotation_bounds) =
-        image_transform_metrics(width, height, transform.as_deref());
     let position = values
         .get("position")
         .and_then(any_json)
@@ -3176,6 +3595,15 @@ fn lower_image_values(
                 .and_then(|s| serde_json::from_str::<ImageRunPosition>(&s).ok())
         });
 
+    let position_px = formatting.position_px.filter(|shift| {
+        position.is_none() && shift.is_finite() && *shift < 0.0 && -*shift <= height
+    });
+    let (rotation_deg, flip_h, flip_v, rotation_bounds) = image_transform_metrics(
+        width,
+        height,
+        transform.as_deref(),
+        position.is_none().then_some(values),
+    );
     ImageRun {
         src: match values.get("src") {
             Some(Any::String(src)) => env.media.token(src).unwrap_or_else(|| src.to_string()),
@@ -3204,16 +3632,18 @@ fn lower_image_values(
         flip_h,
         flip_v,
         rotation_bounds,
-        wrap_text: None,
+        wrap_text: map_string(values, "wrapText"),
         wrap_polygon: None,
         allow_overlap: None,
-        layout_in_cell: None,
+        layout_in_cell: map_bool(values, "layoutInCell"),
         no_change_aspect: map_bool(values, "noChangeAspect"),
         effect_extent: {
             let top = map_number(values, "effectExtentTop");
             let bottom = map_number(values, "effectExtentBottom");
-            (top.is_some() || bottom.is_some())
-                .then(|| serde_json::json!({ "top": top, "bottom": bottom }))
+            let left = map_number(values, "effectExtentLeft");
+            let right = map_number(values, "effectExtentRight");
+            (top.is_some() || bottom.is_some() || left.is_some() || right.is_some())
+                .then(|| serde_json::json!({ "top": top, "bottom": bottom, "left": left, "right": right }))
         },
         effects: None,
         outline: image_outline(values, env),
@@ -3223,6 +3653,7 @@ fn lower_image_values(
         inline_chart: None,
         inline_math: None,
         baseline_depth: None,
+        position_px,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -3346,7 +3777,7 @@ fn shape_transform(values: &std::collections::HashMap<String, Any>) -> Option<Va
     let rotation = map_number(values, "rotation").or_else(|| {
         map_string(values, "transform")
             .as_deref()
-            .and_then(|value| image_transform_metrics(1.0, 1.0, Some(value)).0)
+            .and_then(|value| image_transform_metrics(1.0, 1.0, Some(value), None).0)
     });
     let flip_h = map_bool(values, "flipH") == Some(true)
         || map_string(values, "transform").is_some_and(|value| value.contains("scaleX(-1)"));
@@ -3437,6 +3868,8 @@ fn lower_shape_block<T: ReadTxn>(
             scene: None,
             effects: None,
             text_body_properties: None,
+            text_box,
+            layout_in_cell: map_bool(&values, "layoutInCell"),
             wrap_distances: None,
             position: None,
             wrap_type: None,
@@ -4062,6 +4495,9 @@ fn lower_inline_sdt_values(
                 if let Some(id) = footnote_id.or(endnote_id) {
                     let mut formatting = formatting;
                     formatting.superscript = Some(true);
+                    formatting.custom_mark_follows = payload
+                        .and_then(|p| p.get("customMarkFollows"))
+                        .and_then(any_bool);
                     if footnote_id.is_some() {
                         formatting.footnote_ref_id = Some(id);
                     } else {
@@ -4109,10 +4545,12 @@ fn lower_inline_sdt_values(
 fn lower_floating_table(value: &std::collections::HashMap<String, Any>) -> FloatingTablePosition {
     let px = |key| map_number(value, key).map(twips_to_pixels);
     FloatingTablePosition {
-        horz_anchor: map_string(value, "horzAnchor"),
+        // MS-OE376 §2.1.163: Word uses the text column horizontally and the
+        // page margins vertically when a floating anchor is omitted.
+        horz_anchor: Some(map_string(value, "horzAnchor").unwrap_or_else(|| "text".to_owned())),
         tblp_x: px("tblpX"),
         tblp_x_spec: map_string(value, "tblpXSpec"),
-        vert_anchor: map_string(value, "vertAnchor"),
+        vert_anchor: Some(map_string(value, "vertAnchor").unwrap_or_else(|| "margin".to_owned())),
         tblp_y: px("tblpY"),
         tblp_y_spec: map_string(value, "tblpYSpec"),
         top_from_text: px("topFromText"),
@@ -4194,6 +4632,13 @@ fn style_cell_margins(
     } else {
         [None; 4]
     };
+    if sides.iter().all(Option::is_none)
+        && style_id.is_none()
+        && map_string(tbl_pr, "widthType").as_deref() == Some("auto")
+        && !tbl_pr.contains_key("cellMargins")
+    {
+        return DefaultCellMargins([0.0, 108.0, 0.0, 108.0]);
+    }
     DefaultCellMargins(sides.map(|side| side.unwrap_or(0.0)))
 }
 
@@ -4577,12 +5022,45 @@ fn push_text_chunks(
             continue;
         }
         let value = utf16_slice(text, start - chunk_start, end - chunk_start);
+        let mut formatting = lower_run_formatting(attributes, env);
+        let page_reference = || {
+            let prev = runs.last()?;
+            if !matches!(prev.kind, RawRunKind::Tab)
+                || prev.formatting.hyperlink != formatting.hyperlink
+            {
+                return None;
+            }
+            let reference = any_map(attribute_map(attributes, "hyperlink")?.get("pageRef")?)?;
+            if end != chunk_end || value != map_string(reference, "cached")? {
+                return None;
+            }
+            let tabs = runs
+                .iter()
+                .rev()
+                .take_while(|run| run.formatting.hyperlink == formatting.hyperlink)
+                .filter(|run| matches!(run.kind, RawRunKind::Tab))
+                .count();
+            if tabs as f64 != map_number(reference, "tabs")? {
+                return None;
+            }
+            map_string(reference, "instruction")
+        };
         let kind = match value.as_str() {
             "\t" => RawRunKind::Tab,
             "\u{000b}" => RawRunKind::LineBreak,
-            _ => RawRunKind::Text(value),
+            _ => match page_reference() {
+                Some(instruction) => RawRunKind::Field {
+                    field_type: "OTHER".into(),
+                    raw_type: Some("PAGEREF".into()),
+                    instruction: Some(instruction),
+                    fallback: Some(value),
+                    source: None,
+                    locked: false,
+                    nested_sequences: Vec::new(),
+                },
+                None => RawRunKind::Text(value),
+            },
         };
-        let mut formatting = lower_run_formatting(attributes, env);
         let mut comment_ids: Vec<f64> = comments
             .iter()
             .filter(|interval| interval.start <= start && end <= interval.end)
@@ -4804,6 +5282,7 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         inline_chart,
         inline_math: None,
         baseline_depth: None,
+        position_px: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -5234,6 +5713,26 @@ fn flush_paragraph(
     let can_start_page = story_id == "body" || story_id.starts_with("body:");
     let mut attrs =
         lower_paragraph_attrs(values, pilcrow_attributes, env, list_state, can_start_page);
+    if let [raw] = raw_runs.as_slice()
+        && let RawRunKind::Image(image) = &raw.kind
+        && !raw.anchored()
+        && image.inline_math.is_none()
+    {
+        attrs.run_font_size = raw.formatting.font_size.or(attrs.run_font_size);
+    }
+    if attrs.list_marker_east_asia.is_none()
+        && attrs.list_marker.as_deref().is_some_and(|s| !s.is_ascii())
+        && attrs.list_is_bullet != Some(true)
+    {
+        attrs.list_marker_east_asia = raw_runs.iter().find_map(|run| {
+            run.formatting
+                .font_slots
+                .as_ref()?
+                .east_asia
+                .clone()
+                .filter(|name| !name.is_empty())
+        });
+    }
     attrs.leading_inline_box = leading_box.map(|size| docx_layout::types::LeadingInlineBox {
         width: size.width * 96.0 / 72.0,
         height: size.height * 96.0 / 72.0,
@@ -5437,7 +5936,8 @@ fn coalesce_runs(runs: Vec<RawRun>) -> Vec<RawRun> {
                 (RawRunKind::Text(previous_text), RawRunKind::Text(text))
                     if previous.story_end == run.story_start
                         && previous.pm_end == run.pm_start
-                        && previous.atom == run.atom
+                        && !previous.atom
+                        && !run.atom
                         && formatting_equal(&previous.formatting, &run.formatting)
                         && previous.inline_sdt_widget == run.inline_sdt_widget =>
                 {
@@ -5506,6 +6006,13 @@ fn has_nonfinite(formatting: &RunFormatting) -> bool {
 /// they are. Display only: the story, saves, find and copy keep the stored
 /// characters, and every replacement keeps the UTF-16 width.
 pub(super) fn symbol_display_run(formatting: &mut RunFormatting, text: String) -> String {
+    // A literal U+2028 inside w:t stays on the line in Word. Keep the
+    // stored text and UTF-16 offsets intact, including in text boxes.
+    let text = if text.contains('\u{2028}') {
+        text.replace('\u{2028}', " ")
+    } else {
+        text
+    };
     let slots = formatting.font_slots.as_ref();
     let family = |slot: usize| -> Option<String> {
         slots
@@ -5583,6 +6090,156 @@ pub(super) fn symbol_display_run(formatting: &mut RunFormatting, text: String) -
     drawn
 }
 
+/// References keep the cached text and the original one-unit field. Only the
+/// hyperlink switch requests navigation. A field lock freezes the result, not
+/// the link. An explicit enclosing link always takes precedence.
+fn apply_hyperlink_field(
+    fmt: &mut RunFormatting,
+    raw_type: Option<&str>,
+    instruction: Option<&str>,
+) {
+    if fmt.hyperlink.is_some() {
+        return;
+    }
+    let (Some(kind @ ("HYPERLINK" | "REF" | "PAGEREF" | "NOTEREF")), Some(code)) =
+        (raw_type, instruction)
+    else {
+        return;
+    };
+    let Some((token, args)) = code.trim().split_once(char::is_whitespace) else {
+        return;
+    };
+    if !token.eq_ignore_ascii_case(kind) {
+        return;
+    }
+    if kind != "HYPERLINK" {
+        let mut words = args.split_whitespace();
+        let Some(name) = words.next() else { return };
+        // Do not interpret switch arguments (including quoted separators) as
+        // links. REF can be combined with numbering and relative-position flags.
+        while let Some(word) = words.next() {
+            if word.eq_ignore_ascii_case(r"\h") {
+                fmt.hyperlink = bookmark_link(name);
+                return;
+            }
+            match word {
+                r"\*" | r"\#" | r"\d" => {
+                    let Some(value) = words.next() else { return };
+                    if value.starts_with('"') && !value.ends_with('"') {
+                        words.find(|w| w.ends_with('"'));
+                    }
+                }
+                _ if word.starts_with('\\') => {}
+                _ => return,
+            }
+        }
+        return;
+    }
+    let parsed = docx_parse::parse_field_instruction(code);
+    // A frame name or a ScreenTip can look like a URL too. Only the address
+    // or a standalone local bookmark is a navigation target.
+    if parsed.argument.is_none() {
+        fmt.hyperlink = parsed
+            .switches
+            .iter()
+            .find(|s| s.switch_name.eq_ignore_ascii_case("l"))
+            .and_then(|s| s.value.as_deref())
+            .and_then(bookmark_link);
+        return;
+    }
+    if let Some(name) = parsed
+        .argument
+        .as_deref()
+        .and_then(|arg| arg.strip_prefix('#'))
+    {
+        fmt.hyperlink = bookmark_link(name);
+        return;
+    }
+    let Some(mut href) = docx_parse::sanitize_href(parsed.argument.as_deref()) else {
+        return;
+    };
+    let Some((scheme, rest)) = href.split_once(':') else {
+        return;
+    };
+    if rest.is_empty()
+        || !["http", "https", "mailto"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        return;
+    }
+    if let Some(anchor) = parsed
+        .switches
+        .iter()
+        .find(|s| s.switch_name.eq_ignore_ascii_case("l"))
+        .and_then(|s| s.value.as_deref())
+        .filter(|s| !s.is_empty())
+        && !href.contains('#')
+    {
+        href.push('#');
+        href.push_str(anchor);
+    }
+    if href
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\'))
+    {
+        return;
+    }
+    fmt.hyperlink = Some(HyperlinkInfo {
+        href,
+        no_default_style: Some(true),
+        tooltip: parsed
+            .switches
+            .into_iter()
+            .find(|s| s.switch_name.eq_ignore_ascii_case("o"))
+            .and_then(|s| s.value),
+        target: None,
+        history: None,
+        doc_location: None,
+    });
+}
+
+fn bookmark_link(name: &str) -> Option<HyperlinkInfo> {
+    let name = name
+        .strip_prefix('"')
+        .map_or(Some(name), |tail| tail.strip_suffix('"'))?;
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\' | '#'))
+    {
+        return None;
+    }
+    Some(HyperlinkInfo {
+        href: format!("#{name}"),
+        no_default_style: Some(true),
+        tooltip: None,
+        target: None,
+        history: None,
+        doc_location: None,
+    })
+}
+
+/// Field measurement uses one style for the whole cached result. When all
+/// its characters select the complex-script slot, use that slot for the
+/// field's advance and paint, just as for ordinary text. Keep mixed results
+/// and the paragraph's bidi direction unchanged.
+fn apply_field_script_style(fmt: &mut RunFormatting, value: &str) {
+    if value.is_ascii()
+        || !ooxml_text::font_slot_characters(value, false, false).all(|(_, slot)| slot == 3)
+    {
+        return;
+    }
+    if let Some(family) = fmt.font_slots.as_ref().and_then(|slots| slots.cs.as_ref())
+        && !family.is_empty()
+    {
+        fmt.font_family = Some(family.clone());
+    }
+    fmt.font_size = fmt.font_size_cs.or(fmt.font_size);
+    fmt.bold = fmt.bold_cs.or(fmt.bold);
+    fmt.italic = fmt.italic_cs.or(fmt.italic);
+}
+
 fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
     let pm_start = Some((paragraph_pm_start + 1 + u64::from(raw.pm_start)) as f64);
     let pm_end = Some((paragraph_pm_start + 1 + u64::from(raw.pm_end)) as f64);
@@ -5643,7 +6300,14 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
             nested_sequences,
             ..
         } => Run::Field(FieldRun {
-            fmt: raw.formatting,
+            fmt: {
+                let mut fmt = raw.formatting;
+                if let Some(text) = fallback.as_deref() {
+                    apply_field_script_style(&mut fmt, text);
+                }
+                apply_hyperlink_field(&mut fmt, raw_type.as_deref(), instruction.as_deref());
+                fmt
+            },
             field_type,
             raw_type,
             instruction,
@@ -6032,6 +6696,32 @@ fn lower_revisions(attributes: Option<&Attrs>, env: &RenderEnv, result: &mut Run
     }
 }
 
+pub(crate) fn background_anchor(doc: &EditingDoc, env: &RenderEnv) -> LayoutBlock {
+    let props = doc
+        .source_metadata()
+        .map(|s| s.normal_paragraph_attrs())
+        .unwrap_or_default();
+    let values = crate::seed::payload(props)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    LayoutBlock::Paragraph(ParagraphBlock {
+        id: BlockId::Str("background-anchor".to_owned()),
+        sdt_groups: None,
+        para_id: None,
+        runs: Vec::new(),
+        attrs: Some(lower_paragraph_attrs(
+            &values,
+            None,
+            env,
+            &mut ListState::default(),
+            false,
+        )),
+        pm_start: None,
+        pm_end: None,
+    })
+}
+
 fn lower_paragraph_attrs(
     values: &BTreeMap<String, Any>,
     pilcrow_attributes: Option<&Attrs>,
@@ -6052,6 +6742,25 @@ fn lower_paragraph_attrs(
         style_id: paragraph_style_id(values),
         ..ParagraphAttrs::default()
     };
+    if let Some(Any::Array(entries)) = values.get("bookmarks") {
+        result.bookmark_starts = entries
+            .iter()
+            .filter_map(|entry| {
+                let item = any_map(entry)?;
+                if !matches!(item.get("kind").and_then(any_str), None | Some("start")) {
+                    return None;
+                }
+                let name = item.get("name").and_then(any_str)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some((
+                    name.to_owned(),
+                    value_number(item.get("offset")).unwrap_or_default() as u32,
+                ))
+            })
+            .collect();
+    }
     result.style_name = result
         .style_id
         .as_deref()
@@ -6075,18 +6784,30 @@ fn lower_paragraph_attrs(
     result.doc_grid_pitch_px = env
         .doc_grid_pitch_px
         .filter(|pitch| pitch.is_finite() && *pitch > 0.0);
-    lower_paragraph_indent(values, list_state, &mut result);
+    result.doc_grid_char_space_px = env.doc_grid_char_space_px;
+    lower_paragraph_indent(values, list_state, env, &mut result);
     lower_paragraph_tabs(values, &mut result);
 
     result.has_source_content = true_property(values, "hasSourceContent");
     result.keep_next = true_property(values, "keepNext");
     result.keep_lines = true_property(values, "keepLines");
+    result.suppress_line_numbers = true_property(values, "suppressLineNumbers");
     result.widow_control = false_property(values, "widowControl");
     result.page_break_before = true_property(values, "pageBreakBefore");
     result.page_break_before_run = true_property(values, "pageBreakBeforeRun");
     result.contextual_spacing = true_property(values, "contextualSpacing");
     result.bidi = true_property(values, "bidi");
-    result.snap_to_grid = paragraph_snap_to_grid(values);
+    // A paragraph mark is a run. With a character grid its own opt-out
+    // cancels character tracking, not the paragraph's line grid.
+    result.snap_to_grid = if env.grid_base_pt.is_some() || env.doc_grid_char_space_px.is_some() {
+        false_property(values, "snapToGrid")
+    } else {
+        paragraph_snap_to_grid(values)
+    };
+    result.overflow_punct = false_property(values, "overflowPunct");
+    if result.snap_to_grid != Some(false) && false_property(values, "adjustRightInd").is_none() {
+        result.grid_base_pt = env.grid_base_pt;
+    }
     // East Asian auto-spacing opt-outs (w:autoSpaceDE / w:autoSpaceDN, both
     // default on).
     result.auto_space_de = false_property(values, "autoSpaceDE");
@@ -6120,9 +6841,12 @@ fn lower_paragraph_attrs(
             h_ansi: fonts.h_ansi.filter(|font| !font.is_empty()),
             ascii_theme: fonts.ascii_theme,
             h_ansi_theme: fonts.h_ansi_theme,
+            east_asia: fonts.east_asia.filter(|font| !font.is_empty()),
+            east_asia_theme: fonts.east_asia_theme,
             ..RunFontSlots::default()
         };
         resolve_font_slots(&mut slots, env);
+        result.list_marker_east_asia = slots.east_asia;
         result.list_marker_font_family = slots
             .ascii
             .or(slots.h_ansi)
@@ -6269,10 +6993,12 @@ fn lower_paragraph_border(
     };
     Some(BorderStyle {
         style: Some(css_style.to_owned()),
+        // Paragraph border sizes are eighths of a point. Keep subpixel
+        // widths: this stroke also contributes to the vertical flow.
         width: Some(
-            ((map_number(border, "size").unwrap_or(0.0) / 8.0) * 1.333)
-                .round()
-                .max(1.0),
+            map_number(border, "size")
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .map_or(1.0, |size| size / 6.0),
         ),
         color: border
             .get("color")
@@ -6330,8 +7056,7 @@ fn lower_paragraph_spacing(
         && true_property(values, "pageBreakBeforeRun") == Some(true))
         || (can_start_page
             && env.compatibility_flags.compatibility_mode >= 15
-            && (true_property(values, "pageBreakBeforeRun") == Some(true)
-                || true_property(values, "pageBreakBefore") == Some(true)));
+            && true_property(values, "pageBreakBefore") == Some(true));
     let spacing_map = values.get("spacing").and_then(any_map);
     let auto_before = paragraph_auto_spacing(values, "beforeAutospacing");
     let auto_after = paragraph_auto_spacing(values, "afterAutospacing");
@@ -6395,7 +7120,13 @@ fn lower_paragraph_spacing(
             if matches!(line_rule.as_deref(), Some("exact" | "atLeast")) {
                 spacing.line = Some(twips_to_pixels(line));
                 spacing.line_unit = Some("px".to_owned());
-                spacing.line_rule = line_rule;
+                // A zero twip height lets content set the line box, even
+                // for exact. Only a zero multiple collapses the line.
+                spacing.line_rule = if line == 0.0 {
+                    Some("atLeast".to_owned())
+                } else {
+                    line_rule
+                };
             } else {
                 spacing.line = Some(line / 240.0);
                 spacing.line_unit = Some("multiplier".to_owned());
@@ -6421,6 +7152,7 @@ fn lower_paragraph_spacing(
 fn lower_paragraph_indent(
     values: &BTreeMap<String, Any>,
     list_state: &ListState,
+    env: &RenderEnv,
     result: &mut ParagraphAttrs,
 ) {
     let indent_map = values.get("indent").and_then(any_map);
@@ -6436,8 +7168,62 @@ fn lower_paragraph_indent(
         .or_else(|| indent_map.and_then(|map| map_bool(map, "hanging")))
         .unwrap_or(false);
 
+    // MS-OI29500 §2.1.44: zero cancels earlier character units only.
+    // Keep the effective physical indent, including an explicit zero.
+    if let Some(chars) = value_number(values.get("indentFirstLineChars"))
+        && chars != 0.0
+        && let Some(size) = paragraph_chain_size(env, values)
+    {
+        // Use the style advance, as for a character grid. Spacing applied
+        // only to the paragraph mark does not set the paragraph's pitch.
+        let mark_spacing = values
+            .get("_originalFormatting")
+            .and_then(any_map)
+            .and_then(|attrs| attrs.get("runProperties"))
+            .and_then(any_map)
+            .and_then(|props| map_number(props, "spacing"));
+        let spacing = values
+            .get("defaultTextFormatting")
+            .and_then(any_map)
+            .and_then(|props| map_number(props, "spacing"))
+            .filter(|_| mark_spacing.is_none())
+            .unwrap_or_default();
+        let scale = if env
+            .compatibility_flags
+            .balance_single_byte_double_byte_width
+        {
+            10.0
+        } else {
+            20.0
+        };
+        let pitch = size + spacing / scale;
+        first_line = Some(chars * (if pitch > 0.0 { pitch } else { size }) / 5.0);
+        hanging = chars < 0.0;
+    }
     let joined = true_property(values, crate::list_definitions::LIST_LEVEL_INDENTS).is_some();
-    if let (Some(list), None, false) = (resolve_list_identity(values), left, joined) {
+    // A character-unit left indent on a paragraph or its style can suppress
+    // a level's physical left indent. Do not turn just the remaining level
+    // hanging value into a new tab stop. Preserve an explicit first line.
+    if !joined
+        && left.is_none()
+        && hanging
+        && values.contains_key("listAbstractNumId")
+        && values
+            .get("_originalFormatting")
+            .and_then(any_map)
+            .is_none_or(|fmt| {
+                map_number(fmt, "indentFirstLine").is_none()
+                    && map_number(fmt, "indentFirstLineChars").is_none()
+            })
+        && let (Some(_), Some((level_first, true))) = list_state.level_indent(values)
+        && first_line == Some(level_first)
+    {
+        first_line = None;
+        hanging = false;
+    }
+    if let (Some(list), None, false) = (resolve_list_identity(values), left, joined)
+        && !values.contains_key("listAbstractNumId")
+    {
         left = Some((list.level() + 1.0) * 720.0);
         if first_line.is_none() {
             first_line = Some(-360.0);
@@ -6578,20 +7364,32 @@ fn lower_paragraph_defaults(
     env: &RenderEnv,
 ) {
     result.default_font_size = Some(paragraph_default_font_size(values, env));
+    result.default_font_family = env.doc_default_font_family.clone();
     result.run_font_size = env.chain_font_size(paragraph_style_id(values).as_deref());
     let Some(Any::Map(defaults)) = values.get("defaultTextFormatting") else {
         return;
     };
+    if result.bidi == Some(true)
+        && let Some(size) = map_number(defaults, "fontSizeCs")
+    {
+        result.default_font_size = Some(font_size_pt(size));
+    }
     if let Some(Any::Map(fonts)) = defaults.get("fontFamily") {
         let mut slots = RunFontSlots {
             ascii: map_string(fonts, "ascii"),
             h_ansi: map_string(fonts, "hAnsi"),
+            cs: map_string(fonts, "cs"),
+            cs_theme: map_string(fonts, "csTheme"),
             ascii_theme: map_string(fonts, "asciiTheme"),
             h_ansi_theme: map_string(fonts, "hAnsiTheme"),
             ..RunFontSlots::default()
         };
         resolve_font_slots(&mut slots, env);
-        result.default_font_family = slots.ascii.or(slots.h_ansi);
+        result.default_font_family = slots
+            .cs
+            .filter(|family| result.bidi == Some(true) && !family.is_empty())
+            .or(slots.ascii)
+            .or(slots.h_ansi);
     }
 }
 
@@ -6609,6 +7407,7 @@ fn paragraph_run_defaults(
 ) -> RunFormatting {
     let mut result = RunFormatting {
         font_size: Some(chain_size.unwrap_or(10.0)),
+        font_family: env.doc_default_font_family.clone(),
         ..RunFormatting::default()
     };
     let empty = HashMap::new();
@@ -7238,6 +8037,169 @@ mod tests {
     }
 
     #[test]
+    fn cached_toc_row_can_link_the_prefix_and_title_separately() {
+        let mut row = json!({"fieldType":"TOC","structuredResult":{"inline":[
+            {"fieldType":"HYPERLINK","instruction":r"HYPERLINK \l Chap","structuredResult":{"inline":[
+                {"type":"run","content":[{"type":"text","text":"章"},{"type":"text","text":"二"}]}
+            ]}},
+            {"fieldType":"HYPERLINK","instruction":r"HYPERLINK \l Topic","structuredResult":{"inline":[
+                {"type":"run","content":[{"type":"text","text":"算法"},{"type":"tab"}]},
+                {"type":"complexField","fieldType":"PAGEREF","instruction":r"PAGEREF Topic \h"}
+            ]}}
+        ]}});
+        let entry = linked_field_entry(&row, "章二算法\t8").unwrap();
+        assert_eq!(entry.prefixes[0].0.href, "#Chap");
+        assert_eq!(entry.prefixes[0].1, "章二");
+        assert_eq!(entry.anchor, "Topic");
+        assert_eq!(entry.label, "算法");
+        assert_eq!(entry.page, "8");
+        assert!(linked_field_entry(&row, "旧算法\t8").is_none());
+        row["structuredResult"]["inline"][0]["instruction"] = json!("HYPERLINK javascript:bad");
+        assert!(linked_field_entry(&row, "章二算法\t8").is_none());
+    }
+
+    #[test]
+    fn hyperlink_field_only_splits_matching_plain_cached_soft_breaks() {
+        let model = |kind: &str| {
+            json!({"structuredResult":{"inline":[{"type":"run","content":[
+                {"type":"text","text":"题"},{"type":"break","breakType":kind},{"type":"text","text":"site"}
+            ]}]}})
+        };
+        assert_eq!(
+            linked_field_lines(&model("textWrapping"), "题site").unwrap(),
+            ["题", "site"]
+        );
+        assert!(linked_field_lines(&model("page"), "题site").is_none());
+        assert!(linked_field_lines(&model("textWrapping"), "新题site").is_none());
+    }
+
+    #[test]
+    fn reference_links_require_a_real_switch_and_preserve_unicode_names() {
+        for (kind, code, target) in [
+            (
+                "REF",
+                r#"ref "标题一" \n \h \* MERGEFORMAT"#,
+                Some("#标题一"),
+            ),
+            ("PAGEREF", r"PageRef _Part42 \h", Some("#_Part42")),
+            ("NOTEREF", r"NOTEREF إحالة \f \H", Some("#إحالة")),
+            ("HYPERLINK", r#"HYPERLINK \l "Local""#, Some("#Local")),
+            ("HYPERLINK", r##"HYPERLINK "#Local""##, Some("#Local")),
+            ("REF", r"REF _Part42 \p", None),
+            ("REF", r"REF \h", None),
+            ("REF", r#"REF title \d "word \h end""#, None),
+            ("REF", r"REF title \hello", None),
+            ("REF", r"PAGEREF x \h", None),
+        ] {
+            let mut fmt = RunFormatting::default();
+            apply_hyperlink_field(&mut fmt, Some(kind), Some(code));
+            assert_eq!(
+                fmt.hyperlink.as_ref().map(|link| link.href.as_str()),
+                target,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_script_style_uses_cs_only_for_a_uniform_result() {
+        let base = RunFormatting {
+            font_family: Some("Body".into()),
+            font_slots: Some(RunFontSlots {
+                cs: Some("Complex".into()),
+                ..Default::default()
+            }),
+            font_size: Some(11.0),
+            font_size_cs: Some(14.0),
+            bold_cs: Some(true),
+            italic: Some(true),
+            italic_cs: Some(false),
+            ..Default::default()
+        };
+        for value in ["عنوان", "שָׁלוֹם", "शीर्षक"] {
+            let mut format = base.clone();
+            apply_field_script_style(&mut format, value);
+            assert_eq!(format.font_family.as_deref(), Some("Complex"));
+            assert_eq!(format.font_size, Some(14.0));
+            assert_eq!(format.bold, Some(true));
+            assert_eq!(format.italic, Some(false));
+            assert_eq!(format.rtl, None);
+        }
+        for value in ["", "7", "Chapter", "السعر 2", "Aס", "名称"] {
+            let mut format = base.clone();
+            apply_field_script_style(&mut format, value);
+            assert_eq!(format, base);
+        }
+    }
+
+    #[test]
+    fn hyperlink_field_exposes_only_its_safe_address_on_the_original_atom() {
+        let instruction =
+            r#" HYPERLINK "https://example.test/p?a=1&b=2" \t "https://frame.test/" \o "Read" "#;
+        let doc = EditingDoc::new(64);
+        doc.create_story("body", "", "Normal", "left").unwrap();
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::InsertEmbed {
+                index: 0,
+                kind: "field".to_owned(),
+                payload: vec![
+                    ("instruction".to_owned(), Any::from(instruction)),
+                    ("fieldType".to_owned(), Any::from("HYPERLINK")),
+                    ("displayText".to_owned(), Any::from("作者")),
+                ],
+                attrs: Attrs::new(),
+            }],
+            &EditCtx::local("", DATE),
+        )
+        .unwrap();
+        let original = doc.encode_state_as_update_v1();
+        let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+        let LayoutBlock::Paragraph(p) = &blocks[0] else {
+            panic!()
+        };
+        let [Run::Field(f)] = p.runs.as_slice() else {
+            panic!()
+        };
+        let link = f.fmt.hyperlink.as_ref().unwrap();
+        assert_eq!(link.href, "https://example.test/p?a=1&b=2");
+        assert_eq!(link.tooltip.as_deref(), Some("Read"));
+        assert_eq!(link.no_default_style, Some(true));
+        assert_eq!(f.fallback.as_deref(), Some("作者"));
+        assert_eq!(f.instruction.as_deref(), Some(instruction));
+        assert_eq!(f.pm_end.unwrap() - f.pm_start.unwrap(), 1.0);
+        assert_eq!(original, doc.encode_state_as_update_v1());
+    }
+
+    #[test]
+    fn hyperlink_field_keeps_existing_links_and_rejects_unsafe_destinations() {
+        let mut fmt = RunFormatting::default();
+        for input in [
+            r#"HYPERLINK "javascript:alert(1)""#,
+            "HYPERLINK \"java\tscript:bad\"",
+            r#"HYPERLINK "data:text/plain,x""#,
+            r#"HYPERLINK "file:///tmp/jump""#,
+            r#"HYPERLINK \l "" "#,
+            r#"HYPERLINK \t "https://frame.test/""#,
+            r#"OTHER "https://example.test/""#,
+        ] {
+            apply_hyperlink_field(&mut fmt, Some("HYPERLINK"), Some(input));
+            assert!(fmt.hyperlink.is_none(), "{input}");
+        }
+        apply_hyperlink_field(
+            &mut fmt,
+            Some("HYPERLINK"),
+            Some(r#"hyperlink HTTP://example.test/page \l "Part""#),
+        );
+        apply_hyperlink_field(
+            &mut fmt,
+            Some("HYPERLINK"),
+            Some("HYPERLINK https://other.test/"),
+        );
+        assert_eq!(fmt.hyperlink.unwrap().href, "HTTP://example.test/page#Part");
+    }
+
+    #[test]
     fn a_field_without_nested_results_renders_its_stored_label_in_both_modes() {
         let result = json!([{"type": "run", "content": [{"type": "text", "text": 42}]}]);
         let field = json!({
@@ -7666,6 +8628,27 @@ mod tests {
     }
 
     #[test]
+    fn zero_multiple_collapses_but_zero_twips_use_the_content_height() {
+        for (rule, value, expected, unit) in [
+            ("auto", 0.0, "auto", "multiplier"),
+            ("exact", 0.0, "atLeast", "px"),
+            ("atLeast", 0.0, "atLeast", "px"),
+            ("exact", 1.0, "exact", "px"),
+        ] {
+            let values = BTreeMap::from([
+                ("lineSpacingRule".to_owned(), Any::from(rule)),
+                ("lineSpacing".to_owned(), Any::Number(value)),
+            ]);
+            let mut attrs = ParagraphAttrs::default();
+            lower_paragraph_spacing(&values, &mut attrs, &RenderEnv::default(), false);
+            let spacing = attrs.spacing.unwrap();
+            assert_eq!(spacing.line_rule.as_deref(), Some(expected));
+            assert_eq!(spacing.line_unit.as_deref(), Some(unit));
+            assert_eq!(values["lineSpacingRule"], Any::from(rule));
+        }
+    }
+
+    #[test]
     fn hard_break_spacing_suppression_clears_line_units_without_changing_authored_values() {
         let values = BTreeMap::from([
             ("spaceBeforeLines".to_owned(), Any::Number(200.0)),
@@ -7898,6 +8881,33 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_borders_preserve_fractional_widths_for_flow_and_paint() {
+        for (size, width) in [(4.0, 2.0 / 3.0), (8.0, 4.0 / 3.0)] {
+            let border = HashMap::from([
+                ("style".to_owned(), Any::String("single".into())),
+                ("size".to_owned(), Any::Number(size)),
+                ("space".to_owned(), Any::Number(3.0)),
+            ]);
+            let edge = lower_paragraph_border(&border, &RenderEnv::default()).unwrap();
+            assert_eq!(edge.width, Some(width));
+            assert_eq!(edge.space, Some(4.0));
+        }
+    }
+
+    #[test]
+    fn floating_table_offsets_default_to_the_column_and_page_margins() {
+        let mut source = HashMap::from([("tblpY".to_owned(), Any::Number(540.0))]);
+        let defaulted = lower_floating_table(&source);
+        assert_eq!(defaulted.horz_anchor.as_deref(), Some("text"));
+        assert_eq!(defaulted.vert_anchor.as_deref(), Some("margin"));
+        source.insert("horzAnchor".to_owned(), Any::String("page".into()));
+        source.insert("vertAnchor".to_owned(), Any::String("text".into()));
+        let explicit = lower_floating_table(&source);
+        assert_eq!(explicit.horz_anchor.as_deref(), Some("page"));
+        assert_eq!(explicit.vert_anchor.as_deref(), Some("text"));
+    }
+
+    #[test]
     fn table_cell_edges_preserve_fractional_borders_and_explicit_zero_padding() {
         let border = std::collections::HashMap::from([
             ("style".to_owned(), Any::String("single".into())),
@@ -7918,6 +8928,69 @@ mod tests {
         let padding = lower_cell_padding(&cell, Some(&table), DefaultCellMargins([0.0; 4]));
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
+    }
+
+    #[test]
+    fn character_indents_follow_the_current_style_size_without_an_implicit_list_tab() {
+        let values = BTreeMap::from([
+            ("indentFirstLine".into(), Any::Number(800.0)),
+            ("indentFirstLineChars".into(), Any::Number(150.0)),
+            ("listAbstractNumId".into(), Any::Number(4.0)),
+            ("listNumId".into(), Any::Number(1.0)),
+            ("listLevel".into(), Any::Number(0.0)),
+        ]);
+        for size in [12.0, 16.0] {
+            let env = RenderEnv {
+                doc_default_font_size: Some(size),
+                ..Default::default()
+            };
+            let mut attrs = ParagraphAttrs::default();
+            lower_paragraph_indent(&values, &ListState::default(), &env, &mut attrs);
+            let indent = attrs.indent.unwrap();
+            assert_eq!(indent.first_line, Some(size * 2.0));
+            assert_eq!(indent.left, None);
+        }
+    }
+
+    #[test]
+    fn character_indents_use_style_spacing_and_respect_physical_resets() {
+        let resolved = |chars: f64, twips: f64, balance: bool, mark: bool| {
+            let formatting = any_map([("spacing", Any::Number(10.0))]);
+            let mut values = BTreeMap::from([
+                ("indentFirstLine".into(), Any::Number(twips)),
+                ("indentFirstLineChars".into(), Any::Number(chars)),
+                ("defaultTextFormatting".into(), formatting.clone()),
+            ]);
+            if mark {
+                values.insert(
+                    "_originalFormatting".into(),
+                    any_map([("runProperties", formatting)]),
+                );
+            }
+            let mut env = RenderEnv {
+                doc_default_font_size: Some(12.0),
+                ..Default::default()
+            };
+            env.compatibility_flags
+                .balance_single_byte_double_byte_width = balance;
+            let mut attrs = ParagraphAttrs::default();
+            lower_paragraph_indent(&values, &ListState::default(), &env, &mut attrs);
+            attrs.indent.unwrap()
+        };
+        assert_eq!(resolved(0.0, 600.0, true, false).first_line, Some(40.0));
+        assert_eq!(resolved(0.0, 0.0, true, false).first_line, Some(0.0));
+        assert_eq!(resolved(150.0, 480.0, true, false).first_line, Some(26.0));
+        assert_eq!(resolved(150.0, 480.0, false, false).first_line, Some(25.0));
+        assert_eq!(resolved(150.0, 480.0, true, true).first_line, Some(24.0));
+        assert_eq!(resolved(-150.0, -480.0, true, false).hanging, Some(26.0));
+    }
+
+    #[test]
+    fn automatic_table_margins_survive_a_state_only_restore() {
+        let properties =
+            std::collections::HashMap::from([("widthType".to_owned(), Any::from("auto"))]);
+        let margins = style_cell_margins(&properties, &RenderEnv::default(), None);
+        assert_eq!(margins.0, [0.0, 108.0, 0.0, 108.0]);
     }
 
     #[test]
@@ -8042,6 +9115,19 @@ mod tests {
             &EditCtx::local("", DATE),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn literal_line_separator_only_changes_display_text() {
+        let doc = EditingDoc::new(44);
+        let text = "One\u{2028}two";
+        replace_story_with_paragraph(&doc, "body", "p", text);
+        let blocks = serde_json::to_value(
+            yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blocks[0]["runs"][0]["text"], "One two");
+        assert_eq!(doc.paragraphs("body").unwrap()[0].text, text);
     }
 
     #[test]
@@ -8570,20 +9656,23 @@ mod tests {
 
     #[test]
     fn a_lone_note_ref_marks_its_ordinal_not_its_id() {
-        for key in ["footnoteRefId", "endnoteRefId"] {
+        for (key, expected) in [("footnoteRefId", ["1"]), ("endnoteRefId", ["i"])] {
             let doc = note_ref_doc(7301, |index, _| note_ref_embed(index, key, 2.0), 1);
-            assert_eq!(note_ref_marks(&doc), ["1"], "{key}");
+            assert_eq!(note_ref_marks(&doc), expected, "{key}");
             let doc = note_ref_doc(7302, |index, _| inline_control_note_ref(index, key, 2.0), 1);
-            assert_eq!(note_ref_marks(&doc), ["1"], "inline control {key}");
+            assert_eq!(note_ref_marks(&doc), expected, "inline control {key}");
         }
     }
 
     #[test]
     fn note_refs_out_of_id_order_mark_their_document_order() {
         let ids = [7.0, 3.0, 5.0];
-        for key in ["footnoteRefId", "endnoteRefId"] {
+        for (key, expected) in [
+            ("footnoteRefId", ["1", "2", "3"]),
+            ("endnoteRefId", ["i", "ii", "iii"]),
+        ] {
             let doc = note_ref_doc(7303, |index, slot| note_ref_embed(index, key, ids[slot]), 3);
-            assert_eq!(note_ref_marks(&doc), ["1", "2", "3"], "{key}");
+            assert_eq!(note_ref_marks(&doc), expected, "{key}");
         }
         let doc = note_ref_doc(
             7304,
@@ -8604,7 +9693,7 @@ mod tests {
             },
             3,
         );
-        assert_eq!(note_ref_marks(&doc), ["1", "1", "2"]);
+        assert_eq!(note_ref_marks(&doc), ["1", "i", "2"]);
     }
 
     #[test]
@@ -9756,6 +10845,36 @@ mod tests {
         assert!(!formatting_equal(&finite, &pos_inf));
         assert!(formatting_equal(&nan_comments, &nan_comments2));
         assert!(!formatting_equal(&nan_comments, &nan_in_field));
+    }
+
+    #[test]
+    fn inline_image_rotation_reserves_authored_overhangs_only_while_current() {
+        let mut values = HashMap::from([
+            ("width".to_owned(), Any::Number(80.0)),
+            ("height".to_owned(), Any::Number(40.0)),
+            ("transform".to_owned(), Any::String("rotate(90deg)".into())),
+        ]);
+        let bounds = |values: &HashMap<String, Any>| {
+            lower_image_values(values, &RunFormatting::default(), &RenderEnv::default())
+                .rotation_bounds
+                .unwrap()
+        };
+        let geometric = bounds(&values);
+        assert!((geometric["width"].as_f64().unwrap() - 40.0).abs() < 1e-6);
+        values.insert("effectExtentTop".into(), Any::Number(21.0));
+        values.insert("effectExtentBottom".into(), Any::Number(19.0));
+        assert_eq!(
+            bounds(&values),
+            serde_json::json!({"width":80.0,"height":80.0,"offsetX":0.0,"offsetY":21.0})
+        );
+        values.insert(
+            "position".into(),
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+        );
+        assert_eq!(bounds(&values), geometric);
+        values.remove("position");
+        values.insert("width".into(), Any::Number(120.0));
+        assert!((bounds(&values)["width"].as_f64().unwrap() - 40.0).abs() < 1e-6);
     }
 
     #[test]

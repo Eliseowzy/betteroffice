@@ -603,3 +603,25 @@ fn latin_lines_paint_as_before_and_still_echo() {
     assert_eq!(glyph_runs(&list).len(), "office AV Wave".chars().count());
     assert!(glyph_runs(&list).iter().all(|run| run.echo.is_some()));
 }
+
+#[test]
+fn plain_text_with_one_face_keeps_cluster_positions_in_a_single_echo_run() {
+    let fixture = fixture(LATIN);
+    let text = "office AV Wave";
+    let mut built = build(&fixture, json!([text_run(text, 1)]), json!({}), FRAG_WIDTH);
+    built.input["fontChains"] = json!({"face|0|0": [fixture.latin.to_u32()]});
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(runs.len(), 1);
+    let run = runs[0];
+    assert_eq!(run.text, text);
+    assert!(run.echo.as_ref().is_some_and(|echo| echo.primary_font));
+    assert_eq!(run.glyphs.len(), text.len());
+    let before = reshaped(&fixture, &built);
+    for (index, (glyph, old)) in run.glyphs.iter().zip(glyph_runs(&before)).enumerate() {
+        assert_eq!(glyph.cluster as usize, index);
+        assert_eq!(glyph.id, old.glyphs[0].id);
+        assert_eq!(glyph.x, old.glyphs[0].x);
+        assert_eq!(glyph.advance, old.glyphs[0].advance);
+    }
+}

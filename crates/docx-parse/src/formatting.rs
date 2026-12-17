@@ -638,6 +638,9 @@ pub struct ParagraphFormatting {
     /// (snap when a grid is active); `Some(false)` opts the paragraph out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap_to_grid: Option<bool>,
+    /// Direct `w:overflowPunct` (§17.3.1.21).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overflow_punct: Option<bool>,
     /// Direct `w:autoSpaceDE` on pPr (§17.3.1.11) — the space Word inserts
     /// between East Asian and Latin text. `None` is the OOXML default (on).
     #[serde(rename = "autoSpaceDE", skip_serializing_if = "Option::is_none")]
@@ -748,6 +751,7 @@ pub fn parse_paragraph_properties(
     value.suppress_line_numbers = boolean_child(p_pr, "suppressLineNumbers");
     value.suppress_auto_hyphens = boolean_child(p_pr, "suppressAutoHyphens");
     value.snap_to_grid = boolean_child(p_pr, "snapToGrid");
+    value.overflow_punct = boolean_child(p_pr, "overflowPunct");
     value.auto_space_de = boolean_child(p_pr, "autoSpaceDE");
     value.auto_space_dn = boolean_child(p_pr, "autoSpaceDN");
     value.adjust_right_ind = boolean_child(p_pr, "adjustRightInd");
@@ -1033,6 +1037,9 @@ pub struct TableFormatting {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRowFormatting {
+    /// Row-local table defaults from w:tblPrEx, a sibling of w:trPr.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_margin_exceptions: Option<CellMargins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1745,13 +1752,15 @@ mod tests {
         );
         assert_eq!(save(&off), off);
         let spaced = save(
-            r#"<w:pPr><w:autoSpaceDE w:val="0"/><w:autoSpaceDN/><w:bidi/><w:adjustRightInd w:val="0"/><w:snapToGrid w:val="0"/><w:spacing w:after="200"/><w:ind w:left="720"/></w:pPr>"#,
+            r#"<w:pPr><w:overflowPunct/><w:autoSpaceDE w:val="0"/><w:autoSpaceDN/><w:bidi/><w:adjustRightInd w:val="0"/><w:snapToGrid w:val="0"/><w:spacing w:after="200"/><w:ind w:left="720"/></w:pPr>"#,
         );
         assert_eq!(
             spaced,
-            "<w:pPr><w:autoSpaceDE w:val=\"0\"/><w:autoSpaceDN/><w:bidi/><w:adjustRightInd w:val=\"0\"/><w:snapToGrid w:val=\"0\"/><w:spacing w:after=\"200\"/><w:ind w:left=\"720\"/></w:pPr>"
+            "<w:pPr><w:overflowPunct/><w:autoSpaceDE w:val=\"0\"/><w:autoSpaceDN/><w:bidi/><w:adjustRightInd w:val=\"0\"/><w:snapToGrid w:val=\"0\"/><w:spacing w:after=\"200\"/><w:ind w:left=\"720\"/></w:pPr>"
         );
         assert_eq!(save(&spaced), spaced);
+        let disabled = r#"<w:pPr><w:overflowPunct w:val="0"/></w:pPr>"#;
+        assert_eq!(save(disabled), disabled);
         let bare = save(r#"<w:pPr><w:adjustRightInd/></w:pPr>"#);
         assert_eq!(bare, "<w:pPr><w:adjustRightInd/></w:pPr>");
         let absent = save(r#"<w:pPr><w:bidi/></w:pPr>"#);

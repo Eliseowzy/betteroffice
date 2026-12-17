@@ -1662,6 +1662,27 @@ fn plan_paragraph(
             return Err(context.restyle("source style or numbering"));
         }
     }
+    // A leading break can belong to the preceding source paragraph. Only changes
+    // to these atoms require the writer's story-wide break handling.
+    let flow_break = |unit: &UnitV1| {
+        matches!(unit, UnitV1::Atom { atom_kind, .. }
+            if matches!(atom_kind.as_str(), "pageBreak" | "columnBreak"))
+    };
+    let leading = before
+        .units
+        .iter()
+        .take_while(|unit| flow_break(unit))
+        .count();
+    if leading > 0
+        && after.units.starts_with(&before.units[..leading])
+        && !before.units[leading..].iter().any(flow_break)
+        && !after.units[leading..].iter().any(flow_break)
+    {
+        return Err(context.legacy(
+            PatchErrorCode::UnsupportedStructure,
+            "key:retainedFlowBreak unsupported atom",
+        ));
+    }
     if let Some(detail) = unsupported(&before, context.package_depth)
         .or_else(|| unsupported(&after, context.package_depth))
     {
@@ -1767,12 +1788,36 @@ fn plan_paragraph(
                 ));
             }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
+                let image_only = removed.is_empty()
+                    && inserted.iter().all(
+                        |token| matches!(&token.content, Content::Atom(kind, _) if kind == "image"),
+                    )
+                    && old[..i] == new[..previous.1]
+                    && old[i..] == new[j..]
+                    && context.seeded_markers == context.live_markers;
                 return Err(context.legacy(
                     PatchErrorCode::UnsupportedStructure,
-                    "marker: edit touches an atom",
+                    if image_only {
+                        "drawing: inserted image"
+                    } else {
+                        "marker: edit touches an atom"
+                    },
                 ));
             }
-            let donor = donors.donor(previous.0, i, &context)?;
+            // Never take formatting from text on the other side of a drawing.
+            // New text at a drawing edge uses its own run and the paragraph mark.
+            let drawing = |token: &Token| {
+                matches!(&token.content, Content::Atom(kind, _) if matches!(kind.as_str(),
+                    "image" | "shape" | "shapeGroup" | "chart" | "opaqueDrawing" | "horizontalRule"))
+            };
+            let drawing_edge = removed.is_empty()
+                && ((i == 0 && old.first().is_some_and(drawing))
+                    || (i == old.len() && old.last().is_some_and(drawing)));
+            let donor = if drawing_edge {
+                DonorV1::Pilcrow
+            } else {
+                donors.donor(previous.0, i, &context)?
+            };
             let donor = if let Some(recorded) = recorded_donor {
                 if recorded != donor {
                     return Err(unproven_paragraph(context.ordinal));
@@ -1782,9 +1827,12 @@ fn plan_paragraph(
                 donor
             };
             let mark_attrs = mark_attrs(&before);
-            let donor_attrs = donors
-                .text_donor(previous.0, i)
-                .map_or(&mark_attrs, |at| old[at].attrs.as_ref());
+            let donor_text = if drawing_edge {
+                None
+            } else {
+                donors.text_donor(previous.0, i)
+            };
+            let donor_attrs = donor_text.map_or(&mark_attrs, |at| old[at].attrs.as_ref());
             if removed
                 .iter()
                 .any(|token| token.attrs.get("hyperlink") != donor_attrs.get("hyperlink"))
@@ -1811,14 +1859,45 @@ fn plan_paragraph(
                 let same_run = previous_insert
                     .is_some_and(|previous| Rc::ptr_eq(&inserted[previous].attrs, &token.attrs));
                 if !same_run {
-                    let donor_inherit = donors
-                        .text_donor(previous.0, i)
-                        .map_or(&seeded_mark, |at| old_inherit[at].as_ref());
+                    let donor_inherit =
+                        donor_text.map_or(&seeded_mark, |at| old_inherit[at].as_ref());
                     if token.attrs.get("runStyle") != donor_attrs.get("runStyle")
                         || (!patchable_restyle && inherit.as_ref() != donor_inherit)
                     {
                         return Err(context.restyle("inserted run inheritance"));
                     }
+                    // An empty paragraph has no text donor. A hint already present on
+                    // the mark, or an inherited grid setting, need no formatting edit.
+                    let mut carry;
+                    let donor_attrs = if old.is_empty() {
+                        carry = donor_attrs.clone();
+                        if let Some(hint) = before
+                            .carriers
+                            .get("_originalFormatting")
+                            .and_then(|format| format.pointer("/runProperties/fontFamily/hint"))
+                            && token.attrs.get("fontFamily").and_then(|v| v.get("hint"))
+                                == Some(hint)
+                        {
+                            carry.insert("fontFamily".into(), json!({"hint":hint}));
+                        }
+                        if let Some(effects) = before
+                            .carriers
+                            .get("_originalFormatting")
+                            .and_then(|format| format.pointer("/runProperties/modernEffects"))
+                            && let Some(mark) = token.attrs.get("modernTextEffects")
+                            && mark == &json!({"effects": effects})
+                        {
+                            carry.insert("modernTextEffects".into(), mark.clone());
+                        }
+                        if let Some(snap) = inherit.get("snapToGrid")
+                            && Some(snap) == token.attrs.get("snapToGrid")
+                        {
+                            carry.insert("snapToGrid".into(), snap.clone());
+                        }
+                        &carry
+                    } else {
+                        donor_attrs
+                    };
                     let changes = deltas(donor_attrs, &token.attrs);
                     widened.set(widened.get() || widens(&changes));
                     validate_theme_fonts(donor_attrs, &changes, &context, rules)?;
@@ -2112,6 +2191,16 @@ fn validate_markers(
                 .and_then(Value::as_u64)
                 .and_then(|at| u32::try_from(at).ok())
                 .ok_or_else(failure)?;
+            // Leading text and text appended after a drawing can follow existing
+            // bookmarks. Their live identity and offsets must still agree below.
+            if let [edit] = edits
+                && edit.from == at
+                && edit.to == at
+                && ((at == 0 && matches!(edit.donor, DonorV1::Pilcrow | DonorV1::At { at: 0 }))
+                    || (at == offset && edit.donor == DonorV1::Pilcrow))
+            {
+                continue;
+            }
             let moved = shifted_marker(at, edits).ok_or_else(failure)?;
             marker["offset"] = json!(moved);
         }
@@ -2181,6 +2270,39 @@ mod tests {
             let spanning = json!({ key: {"inline": [], "blockCount": 1} });
             assert!(!closed_complex_field(&payload(spanning), 0), "{key}");
         }
+    }
+
+    #[test]
+    fn only_an_unchanged_prefix_of_flow_breaks_avoids_story_wide_break_handling() {
+        let atom = |kind: &str| StorySegment {
+            content: SegmentContent::OtherEmbed {
+                kind: kind.to_owned(),
+                payload: BTreeMap::new(),
+            },
+            attributes: BTreeMap::new(),
+        };
+        let mut before = paragraph("old", json!({}));
+        before.insert(0, atom("pageBreak"));
+        before.insert(1, atom("columnBreak"));
+        before.insert(3, atom("shape"));
+        let mut after = before.clone();
+        after[2].content = SegmentContent::Text("new".to_owned());
+        let reason = |after: &[StorySegment]| {
+            diff_paragraph_v1(&before, after, context())
+                .unwrap_err()
+                .detail
+        };
+        assert!(reason(&after).starts_with("key:retainedFlowBreak"));
+        for i in [0, 1, 3] {
+            let mut inserted = after.clone();
+            inserted.insert(i, atom("pageBreak"));
+            assert!(reason(&inserted).starts_with("key:pageBreak"));
+        }
+        let mut moved = after.clone();
+        moved.swap(1, 2);
+        assert!(reason(&moved).starts_with("key:pageBreak"));
+        after.remove(1);
+        assert!(reason(&after).starts_with("key:pageBreak"));
     }
 
     #[test]

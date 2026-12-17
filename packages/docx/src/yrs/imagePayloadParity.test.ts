@@ -30,12 +30,12 @@ const PICTURE =
   '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>';
 
 /** A VML rule picture and a DrawingML picture, both sized off the 96 dpi pixel grid, then a text paragraph. */
-function picturesPackage(): Uint8Array<ArrayBuffer> {
+function picturesPackage(picture = PICTURE): Uint8Array<ArrayBuffer> {
   const parts = new Map<string, Uint8Array>([
     ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')],
     ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>`)],
     ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="${OFFICE}/image" Target="media/image1.png"/></Relationships>`)],
-    ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${OFFICE}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r>${RULE}</w:r></w:p><w:p><w:r>${PICTURE}</w:r></w:p><w:p><w:r><w:t>x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`)],
+    ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${OFFICE}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r>${RULE}</w:r></w:p><w:p><w:r>${picture}</w:r></w:p><w:p><w:r><w:t>x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`)],
     ['word/media/image1.png', PNG],
   ]);
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
@@ -63,6 +63,27 @@ describe('picture payload parity', () => {
       expect([native[0].width, native[0].height].map((px) => Number.isInteger(px))).toEqual([false, false]);
       expect(native[1]).toMatchObject({ width: 1234567 / 914400 * 96, distTop: 12345 / 914400 * 96, effectExtentLeft: 1000 / 914400 * 96 });
       expect(imagePayloads(projected)).toEqual(native);
+    } finally {
+      engine.destroy();
+      projected.destroy();
+    }
+  });
+
+  it('preserves the anchor mode and drawing run size in both seeds', async () => {
+    const floating = PICTURE.replace('<wp:inline ', '<wp:anchor simplePos="1" ')
+      .replace('<wp:extent', '<wp:simplePos x="38100" y="76200"/><wp:extent')
+      .replace('<wp:docPr', '<wp:wrapNone/><wp:docPr')
+      .replace('</wp:inline>', '</wp:anchor>');
+    const bytes = picturesPackage('<w:rPr><w:sz w:val="34"/></w:rPr>' + floating);
+    const engine = await createYrsSession({ clientId: 47105 });
+    const projected = await createYrsSession({ clientId: 47105 });
+    try {
+      engine.seedFromDocx(bytes);
+      documentToYrs(projected, await parseDocx(bytes.buffer, { preloadFonts: false }));
+      const segments = projected.storySegments('body');
+      expect(segments).toEqual(engine.storySegments('body'));
+      expect(segments.filter(segment => segment.kind === 'embed' && segment.embedKind === 'image')[1])
+        .toMatchObject({ attributes: { fontSize: { size: 34 } }, payload: { position: { useSimplePos: true } } });
     } finally {
       engine.destroy();
       projected.destroy();

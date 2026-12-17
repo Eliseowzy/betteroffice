@@ -457,6 +457,14 @@ function runMarks(
   const marks = formattingToMarks(
     mergeTextFormatting(mergeStyleRunFormatting(styleFormatting, runStyleFormatting), run.formatting)
   );
+  if (run.formatting?.language || runStyleFormatting?.language) {
+    const language: Attrs = {};
+    for (const slot of ['bidi', 'eastAsia', 'latin'] as const) {
+      const value = run.formatting?.language?.[slot] ?? runStyleFormatting?.language?.[slot];
+      if (value !== undefined) language[slot] = value;
+    }
+    if (Object.keys(language).length) marks.push({ name: 'language', attrs: language });
+  }
   const styleId = run.formatting?.styleId;
   const styleName = styleId ? styleResolver?.getStyle(styleId)?.name : undefined;
   if ([styleId, styleName].some((name) => /^(?:Followed)?Hyperlink$/i.test(name ?? ''))) {
@@ -554,6 +562,7 @@ function imagePayload(image: Image): Attrs {
     distRight: image.wrap.distR != null ? emuPixels(image.wrap.distR) : null,
     position: image.position
       ? {
+          ...(image.position.useSimplePos ? { useSimplePos: true } : {}),
           relativeHeight: image.position.relativeHeight,
           behindDoc: image.position.behindDoc,
           horizontal: image.position.horizontal
@@ -905,7 +914,35 @@ function mathPayload(math: MathEquation): Attrs {
   };
 }
 
+function linkedPageReference(hyperlink: Hyperlink) {
+  const runs = hyperlink.structuredChildren ?? hyperlink.children;
+  const start = runs.findIndex(run => run.type === 'run' && run.content.some(item => item.type === 'fieldChar'));
+  const label = runs[start - 1];
+  if (label?.type !== 'run' || label.content.at(-1)?.type !== 'tab') return;
+  const tail = runs.slice(start);
+  if (tail.some(run => run.type !== 'run')) return;
+  const parts = tail.flatMap(run => run.type === 'run' ? run.content : []);
+  const first = parts[0];
+  const last = parts.at(-1);
+  if (first?.type !== 'fieldChar' || first.charType !== 'begin' || first.fldLock ||
+      last?.type !== 'fieldChar' || last.charType !== 'end') return;
+  let instruction = '';
+  let cached = '';
+  let result = false;
+  for (const part of parts.slice(1, -1)) {
+    if (!result && part.type === 'instrText') instruction += part.text;
+    else if (!result && part.type === 'fieldChar' && part.charType === 'separate') result = true;
+    else if (result && part.type === 'text') cached += part.text;
+    else return;
+  }
+  if (!cached || !/^\s*PAGEREF(?:\s|$)/i.test(instruction)) return;
+  const tabs = runs.slice(0, start).reduce((sum, run) =>
+    run.type === 'run' ? sum + run.content.filter(item => item.type === 'tab').length : sum, 0);
+  return { instruction: instruction.trim(), cached, tabs };
+}
+
 function hyperlinkMark(hyperlink: Hyperlink): MarkDescriptor {
+  const pageRef = linkedPageReference(hyperlink);
   return {
     name: 'hyperlink',
     attrs: {
@@ -913,6 +950,7 @@ function hyperlinkMark(hyperlink: Hyperlink): MarkDescriptor {
       tooltip: hyperlink.tooltip ?? null,
       rId: hyperlink.rId ?? null,
       ...(typeof hyperlink.history === 'boolean' ? { history: hyperlink.history } : {}),
+      ...(pageRef ? { pageRef } : {}),
     },
   };
 }
@@ -983,7 +1021,8 @@ function fieldToUnits(
 function noteRefUnit(
   id: number,
   noteType: 'footnote' | 'endnote',
-  marks: readonly MarkDescriptor[]
+  marks: readonly MarkDescriptor[],
+  customMarkFollows?: boolean
 ): EmbedUnit {
   const noteMark: MarkDescriptor = {
     name: 'footnoteRef',
@@ -992,19 +1031,25 @@ function noteRefUnit(
   const allMarks = [...marks, noteMark];
   return embedUnit(
     'noteRef',
-    noteType === 'endnote' ? { endnoteRefId: id } : { footnoteRefId: id },
+    {
+      ...(noteType === 'endnote' ? { endnoteRefId: id } : { footnoteRefId: id }),
+      ...(customMarkFollows !== undefined ? { customMarkFollows } : {}),
+    },
     allMarks
   );
 }
 
-/** The tracked insertion or deletion a drawing keeps from its run. */
 function trackedMarks(marks: readonly MarkDescriptor[]): MarkDescriptor[] {
-  return marks.filter((mark) => mark.name === 'insertion' || mark.name === 'deletion' || mark.name === 'hyperlink');
+  return marks.filter((mark) =>
+    mark.name === 'fontSize' || mark.name === 'insertion' || mark.name === 'deletion' || mark.name === 'hyperlink'
+  );
 }
 
-function drawingMarks(marks: readonly MarkDescriptor[]): MarkDescriptor[] {
+function drawingMarks(marks: readonly MarkDescriptor[], image = false): MarkDescriptor[] {
   return marks.filter((mark) =>
-    mark.name === 'hidden' || mark.name === 'insertion' || mark.name === 'deletion' || mark.name === 'hyperlink'
+    mark.name === 'fontSize' || mark.name === 'hidden' ||
+    (image && mark.name === 'characterSpacing' && typeof mark.attrs.position === 'number' && mark.attrs.position < 0) ||
+    mark.name === 'insertion' || mark.name === 'deletion' || mark.name === 'hyperlink'
   );
 }
 
@@ -1068,7 +1113,7 @@ function runContentToUnits(
         }, marks.filter((mark) => mark.name === 'insertion' || mark.name === 'deletion')),
       ];
     case 'drawing':
-      return [embedUnit('image', { ...imagePayload(content.image), ...(content.drawing ? { docPr: content.drawing } : {}) }, trackedMarks(marks))];
+      return [embedUnit('image', { ...imagePayload(content.image), ...(content.drawing ? { docPr: content.drawing } : {}) }, drawingMarks(marks, true))];
     case 'horizontalRule':
       return [embedUnit('horizontalRule', { rule: content.rule }, marks)];
     case 'shape':
@@ -1083,11 +1128,11 @@ function runContentToUnits(
         ...(content.previews?.length ? { previews: content.previews.map(imagePayload) } : {}),
         ...(content.textBox ? { textBoxJson: JSON.stringify(content.textBox, withoutSourceOrdinal) } : {}),
         ...(content.drawing ? { docPr: content.drawing } : {}),
-      }, drawingMarks(marks))];
+      }, drawingMarks(marks, !!content.preview || !!content.previews?.length))];
     case 'footnoteRef':
-      return [noteRefUnit(content.id, 'footnote', marks)];
+      return [noteRefUnit(content.id, 'footnote', marks, content.customMarkFollows)];
     case 'endnoteRef':
-      return [noteRefUnit(content.id, 'endnote', marks)];
+      return [noteRefUnit(content.id, 'endnote', marks, content.customMarkFollows)];
     default:
       return [];
   }
@@ -1446,13 +1491,24 @@ function paragraphAttrs(
     const cancelsFirst = styleIndents?.indentFirstLine != null;
     const inheritedFirst = cancelsFirst ? 0 : inheritedFirstIndent?.indentFirstLine;
     const inheritedHanging = cancelsFirst ? undefined : inheritedFirstIndent?.hangingIndent;
+    if (firstLine == null && !cancelsFirst && !numberingRemoved) {
+      const chars = formatting?.indentFirstLineChars ?? stylePpr?.indentFirstLineChars;
+      if (typeof chars === 'number') attrs.indentFirstLineChars = chars;
+    }
     attrs.indentFirstLine = firstLine ?? inheritedFirst ?? null;
-    attrs.hangingIndent = cancelsStyleIndents
-      ? (firstLine != null ? hanging : inheritedHanging) ?? false
-      : hanging ?? inheritedHanging ?? false;
+    attrs.hangingIndent = (firstLine != null ? hanging : inheritedHanging) ?? false;
     attrs.borders = formatting?.borders ?? stylePpr?.borders ?? null;
     attrs.shading = formatting?.shading ?? stylePpr?.shading ?? null;
-    attrs.tabs = formatting?.tabs ?? stylePpr?.tabs ?? null;
+    const directTabs = formatting?.tabs;
+    const styleTabs = stylePpr?.tabs;
+    if (directTabs?.length && styleTabs?.length) {
+      const replaced = new Set(directTabs.map((tab) => tab.position));
+      attrs.tabs = [...directTabs, ...styleTabs.filter((tab) => !replaced.has(tab.position))].sort(
+        (a, b) => a.position - b.position,
+      );
+    } else {
+      attrs.tabs = directTabs ?? styleTabs ?? null;
+    }
     attrs.pageBreakBefore = formatting?.pageBreakBefore ?? stylePpr?.pageBreakBefore ?? null;
     attrs.keepNext = formatting?.keepNext ?? stylePpr?.keepNext ?? null;
     attrs.keepLines = formatting?.keepLines ?? stylePpr?.keepLines ?? null;

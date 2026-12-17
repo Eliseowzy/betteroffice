@@ -10,6 +10,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
     let mut tabs = None;
     if let Some(attrs) = &block.attrs {
         let ParagraphAttrs {
+            bookmark_starts: _,
             leading_inline_box: None,
             justification_mode: _,
             has_source_content: _,
@@ -20,6 +21,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             indent: _,
             keep_next: _,
             keep_lines: _,
+            suppress_line_numbers: _,
             widow_control: _,
             page_break_before: _,
             page_break_before_run: _,
@@ -30,14 +32,17 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             contextual_spacing: _,
             bidi: _,
             borders,
+            grouped_border_before: _,
+            grouped_border_after: _,
             shading: None,
             tabs: paragraph_tabs,
             num_pr: _,
             list_marker,
-            list_is_bullet: _,
+            list_is_bullet,
             list_marker_hidden,
             list_marker_font_family: _,
-            list_marker_font_size: _,
+            list_marker_east_asia: _,
+            list_marker_font_size,
             list_marker_bold: _,
             list_marker_italic: _,
             list_marker_color: _,
@@ -49,10 +54,13 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             default_font_family: _,
             suppress_empty_paragraph_height: _,
             snap_to_grid: _,
+            overflow_punct: _,
             auto_space_de: _,
             auto_space_dn: _,
             compress_punctuation: _,
             doc_grid_pitch_px: _,
+            doc_grid_char_space_px: _,
+            grid_base_pt: _,
             p_pr_ins: None,
             p_pr_del: None,
             p_pr_change: _,
@@ -61,10 +69,15 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             return None;
         };
         if !horizontal_rules.is_empty()
-            || (list_marker
+            // Inherited bullets occupy the text line's font box. Keep a full
+            // pitch for independently sized or revised markers. A continuation
+            // line paints no marker.
+            || (line.head_run == 0 && line.head_char == 0 && list_marker
                 .as_ref()
                 .is_some_and(|marker| !marker.is_empty())
-                && *list_marker_hidden != Some(true))
+                && *list_marker_hidden != Some(true)
+                && (*list_is_bullet != Some(true) || list_marker_font_size.is_some()
+                    || attrs.list_marker_revision.is_some()))
         {
             return None;
         }
@@ -89,6 +102,16 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
         tabs = paragraph_tabs.as_ref();
     }
 
+    // A bare paragraph mark has no run to index. At a page edge Word can
+    // leave its last grid interval unfinished, but an ungridded blank line
+    // still occupies its authored spacing.
+    if block.runs.is_empty() {
+        let attrs = block.attrs.as_ref()?;
+        return (attrs.has_source_content != Some(true)
+            && attrs.snap_to_grid != Some(false)
+            && attrs.doc_grid_pitch_px.is_some_and(|pitch| pitch > 0.0))
+        .then_some(line.descent);
+    }
     let mut bottom = line.descent;
     for run in block.runs.get(line.head_run..=line.tail_run)? {
         let (fmt, tab, text) = match run {
@@ -101,6 +124,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             _ => return None,
         };
         let RunFormatting {
+            display_code: _,
             bold: _,
             italic: _,
             underline,
@@ -138,6 +162,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             hyperlink: _,
             footnote_ref_id: _,
             endnote_ref_id: _,
+            custom_mark_follows: _,
             comment_ids,
             is_insertion: None | Some(false),
             is_deletion: None | Some(false),

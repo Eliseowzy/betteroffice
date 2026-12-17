@@ -23,7 +23,7 @@ use crate::read_types::{
     block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
     payload_str as any_str,
 };
-use crate::seed::{SourceMetadata, numeric_field_instruction};
+use crate::seed::{SourceMetadata, suppressed_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
 use crate::{
@@ -1518,7 +1518,7 @@ impl<'a> Exporter<'a> {
             for (kind, map) in &paragraph.embeds {
                 let Some(map) = map else { continue };
                 if kind != "field"
-                    || !numeric_field_instruction(
+                    || !suppressed_field_instruction(
                         &map_string(map, txn, "instruction").unwrap_or_default(),
                     )
                 {
@@ -3012,7 +3012,7 @@ impl<'a> Exporter<'a> {
                 let kind = map_string(map, views.txn(), KIND_KEY);
                 controls += usize::from(kind.as_deref() == Some("sdt"));
                 if kind.as_deref() == Some("field")
-                    && numeric_field_instruction(
+                    && suppressed_field_instruction(
                         &map_string(map, views.txn(), "instruction").unwrap_or_default(),
                     )
                     && matches!(
@@ -3139,7 +3139,7 @@ impl<'a> Exporter<'a> {
                     let control_id = (kind == "sdt")
                         .then(|| inline_control_id(&ctx.story, &paragraph.para_id, controls - 1));
                     let hides_result = kind == "field"
-                        && numeric_field_instruction(
+                        && suppressed_field_instruction(
                             &any_text(payload.get("instruction")).unwrap_or_default(),
                         )
                         && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(_)));
@@ -3472,7 +3472,7 @@ impl<'a> Exporter<'a> {
         } || present(payload.get("resultProjection")).is_some();
         let nodes = data.as_ref().map(result_nodes).unwrap_or_default();
         let projected = self.projected_result.take();
-        let hides_blocks = numeric_field_instruction(&instruction)
+        let hides_blocks = suppressed_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
         let cached_result = if hides_blocks {
             let mut blocks = Vec::new();

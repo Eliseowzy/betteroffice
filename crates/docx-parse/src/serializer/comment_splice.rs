@@ -1046,23 +1046,12 @@ pub(super) fn source_comments(
 ) -> Result<Vec<Comment>, ParseError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
-    let settings = crate::settings::parse_settings(
+    let (_, theme, styles) = crate::styles::parse_style_parts(
         find_part(parts, "word/settings.xml").map(|(_, bytes)| bytes),
-        "word/settings.xml",
-        &mut budget,
-    )?;
-    let mut theme = crate::theme::parse_theme(
         find_part(parts, "word/theme/theme1.xml").map(|(_, bytes)| bytes),
-        "word/theme/theme1.xml",
+        find_part(parts, "word/styles.xml").filter(|(_, xml)| !xml.is_empty()),
         &mut budget,
     )?;
-    crate::theme::apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-    let styles = find_part(parts, "word/styles.xml")
-        .filter(|(_, xml)| !xml.is_empty())
-        .map(|(path, xml)| {
-            crate::styles::parse_style_definitions(xml, Some(&theme), path, &mut budget)
-        })
-        .transpose()?;
     let style_map: StyleMap = styles
         .as_ref()
         .map(|definitions| {

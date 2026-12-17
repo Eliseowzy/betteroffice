@@ -56,6 +56,7 @@ pub(super) fn markers(
     code: PatchErrorCode,
 ) -> Result<(), Failure> {
     let mut bookmarks = Vec::new();
+    let mut field_bookmarks: BTreeMap<usize, [Vec<Value>; 2]> = BTreeMap::new();
     let mut comments = Vec::new();
     let mut drawing_end = 0;
     for node in &lowered.xml.nodes {
@@ -107,10 +108,71 @@ pub(super) fn markers(
                     }
                 }
             }
-            bookmarks.push(bookmark);
+            if let Some(&field) = lowered.field_bookmarks.get(&node.span.start) {
+                let record = bookmark.as_object_mut().unwrap();
+                record.remove("offset");
+                record.remove("kind");
+                record.insert("type".into(), json!(node.local));
+                field_bookmarks.entry(field.0).or_default()[usize::from(field.1)].push(bookmark);
+            } else {
+                bookmarks.push(bookmark);
+            }
         } else if let Some(id) = number("w:id") {
             comments.push((offset, id.to_string(), node.word("commentRangeEnd")));
         }
+    }
+    // Direct markers inside a retained complex field live in its structured
+    // inline payload. Verify their order and attributes on both write passes.
+    for (at, cell) in lowered.cells.iter().enumerate() {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = &cell.unit
+        else {
+            continue;
+        };
+        if !cell.retained || atom_kind != "field" {
+            continue;
+        }
+        let invalid = || Failure::new(code, "source field bookmarks differ from plan");
+        let Some(data) = payload.get("fieldData").and_then(Value::as_str) else {
+            continue;
+        };
+        let actual = field_bookmarks.remove(&at).unwrap_or_default();
+        if actual.iter().all(Vec::is_empty) && !data.contains("bookmark") {
+            continue;
+        }
+        let field: Value = serde_json::from_str(data).map_err(|_| invalid())?;
+        for (side, bookmarks) in ["structuredCode", "structuredResult"]
+            .into_iter()
+            .zip(actual)
+        {
+            let mut markers = field
+                .get(side)
+                .and_then(|s| s.get("inline"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|node| {
+                    matches!(
+                        node.get("type").and_then(Value::as_str),
+                        Some("bookmarkStart" | "bookmarkEnd")
+                    )
+                });
+            if !bookmarks.iter().all(|marker| {
+                markers
+                    .next()
+                    .is_some_and(|item| same_marker_value(marker, item))
+            }) || markers.next().is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    if !field_bookmarks.is_empty() {
+        return Err(Failure::new(
+            code,
+            "missing retained field data for source bookmarks",
+        ));
     }
     comments.sort_unstable();
     for (key, actual) in [

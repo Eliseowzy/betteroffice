@@ -76,7 +76,7 @@ fn layout(bytes: &[u8]) -> Value {
                 &json!({
                     "bodyStory": "body", "renderEnv": {},
                     "regions": {
-                        "sections": [{"properties": package.document.final_section_properties}],
+                        "sections": package.document.sections,
                         "settings": package.settings
                     },
                     "measurement": {
@@ -148,4 +148,25 @@ fn even_and_odd_pages_reserve_only_the_referenced_kind() {
     assert_body_margins(&output, [(30.0, 30.0), (63.2, 63.2), (30.0, 30.0)]);
     let output = layout(&document(Some("even"), Some("even"), false, false));
     assert_body_margins(&output, [(30.0, 30.0); 3]);
+}
+
+#[test]
+fn page_background_reserves_a_normal_line_without_a_new_editable_header_block() {
+    let bytes = document(Some("default"), Some("default"), false, false);
+    let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+    let (_, body) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    *body = std::str::from_utf8(body)
+        .unwrap()
+        .replace("<w:body>", r#"<w:background w:color="FFFFFF"/><w:body>"#)
+        .into_bytes();
+    let output = layout(&ooxml_opc::rezip_parts(&parts).unwrap());
+    let variants = output["headersFooters"]["variants"].as_array().unwrap();
+    let header = variants.iter().find(|v| v["kind"] == "header").unwrap();
+    assert_eq!(header["measured"].as_array().unwrap().len(), 1);
+    let height = header["flowHeight"].as_f64().unwrap();
+    assert!(height > 32.0, "{height}");
+    assert_body_margins(&output, [(47.2 + height, 63.2); 3]);
 }

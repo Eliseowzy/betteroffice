@@ -1032,6 +1032,7 @@ impl Visit for docx_parse::shape::Shape {
             drawing_run_xml,
             drawing_model,
             text_box,
+            layout_in_cell,
             id,
             name,
             size,
@@ -1057,7 +1058,13 @@ impl Visit for docx_parse::shape::Shape {
             hidden,
             relative_height,
         } = self;
-        scalars!(text_box, decorative, hidden, relative_height);
+        scalars!(
+            text_box,
+            layout_in_cell,
+            decorative,
+            hidden,
+            relative_height
+        );
         if let Some(model) = drawing_model {
             collector.at("drawingModel", |collector| collector.model(model));
         }
@@ -1756,7 +1763,7 @@ record!(docx_parse::formatting::ParagraphFormatting {
     indent_right, indent_first_line, hanging_indent, indent_left_chars, indent_right_chars,
     indent_first_line_chars, hanging_indent_chars, keep_next, keep_lines, widow_control,
     page_break_before, contextual_spacing, outline_level,
-    suppress_line_numbers, suppress_auto_hyphens, snap_to_grid, auto_space_de,
+    suppress_line_numbers, suppress_auto_hyphens, snap_to_grid, overflow_punct, auto_space_de,
     auto_space_dn, adjust_right_ind,
 });
 
@@ -2064,6 +2071,7 @@ record!(docx_parse::formatting::TableMeasurement {
 } skip { value });
 
 record!(docx_parse::formatting::TableRowFormatting {
+    cell_margin_exceptions => "cellMarginExceptions",
     height,
     height_rule => "heightRule",
     justification,

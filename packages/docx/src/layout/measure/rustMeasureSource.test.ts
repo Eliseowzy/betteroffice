@@ -514,6 +514,8 @@ test('measurement forwards the document compatibility mode and defaults to 12', 
     engine: { registerFont: () => 1, clearFonts() {} },
   });
   expect(source.measurementConfigForRequirements([])?.compat.compatibilityMode).toBe(12);
+  source.setCompat({ ...DEFAULT_COMPATIBILITY_FLAGS, balanceSingleByteDoubleByteWidth: true });
+  expect(source.measurementConfigForRequirements([])?.compat.balanceSingleByteDoubleByteWidth).toBe(true);
   for (const compatibilityMode of [11, 12, 14, 15, 16]) {
     source.setCompat({ ...DEFAULT_COMPATIBILITY_FLAGS, compatibilityMode });
     expect(source.measurementConfigForRequirements([])?.compat.compatibilityMode).toBe(

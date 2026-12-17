@@ -5,7 +5,7 @@
 
 Keys are "<family lowercase>|<bold 0/1>|<italic 0/1>", matching the engine's font-chain
 keys. Every localized family name in a face's name table is indexed (宋体 and SimSun
-both reach Simsun.ttc). Word's own bundled fonts win over system fonts, as in Word.
+both reach Simsun.ttc). Prefer bundled fonts except for Times New Roman, whose system face has Word's line gap.
 Collection faces are extracted to standalone .ttf files under CACHE, since the engine
 reads only the first face of a file.
 """
@@ -67,7 +67,10 @@ def main() -> None:
                     b, i = style(font)
                     for family in names(font, {1, 16}):
                         key = f"{family.lower()}|{b}|{i}"
-                        index.setdefault(key, face_path)
+                        if family.lower() == "times new roman" and directory == "/System/Library/Fonts/Supplemental":
+                            index[key] = face_path
+                        else:
+                            index.setdefault(key, face_path)
             except Exception as e:  # unreadable or unsupported file: skip it
                 print(f"skip {path}: {e}", file=sys.stderr)
     json.dump(index, open(sys.argv[1], "w"), ensure_ascii=False, indent=0, sort_keys=True)

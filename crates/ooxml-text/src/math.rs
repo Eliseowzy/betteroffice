@@ -659,12 +659,12 @@ impl Layouter {
         let t = if has_bar { RULE * size } else { 0.0 };
         let axis = AXIS * size;
         let gap = if display {
-            3.0 * RULE * size
+            1.5 * RULE * size
         } else {
             RULE * size
         };
-        let mut up = size * if display { 0.70 } else { 0.58 };
-        let mut down = size * if display { 0.70 } else { 0.50 };
+        let mut up = size * if display { 0.75 } else { 0.58 };
+        let mut down = size * if display { 0.65 } else { 0.50 };
         up = up.max(axis + t / 2.0 + gap + n.d);
         down = down.max(d.a + gap + t / 2.0 - axis);
         let w = n.w.max(d.w);
@@ -895,13 +895,13 @@ impl Layouter {
             head.d = op.d;
             let op_w = op.w;
             if let Some(sup) = sup {
-                let up = op.a + gap + sup.d;
+                let up = (op.a + gap + sup.d).max(1.475 * size);
                 head.a = up + sup.a;
                 let sw = sup.w;
                 head.put(sup, (w - sw) / 2.0, -up);
             }
             if let Some(sub) = sub {
-                let down = op.d + gap + sub.a;
+                let down = (op.d + gap + sub.a).max(1.25 * size);
                 head.d = down + sub.d;
                 let sw = sub.w;
                 head.put(sub, (w - sw) / 2.0, down);

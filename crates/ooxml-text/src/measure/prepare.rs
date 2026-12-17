@@ -73,9 +73,12 @@ impl TextContent {
             has_visible_text: false,
         };
         for ch in chars {
-            content.only_plain_spaces &= ch == ' ';
+            // Word's em, en and quarter-em spaces behave like ordinary
+            // formatting spaces for line height, retaining their own width.
+            let plain = matches!(ch, ' ' | '\u{2002}' | '\u{2003}' | '\u{2005}');
+            content.only_plain_spaces &= plain;
             match ch {
-                ' ' => {}
+                _ if plain => {}
                 '\u{a0}' | '\u{2007}' | '\u{202f}' => content.has_nbsp = true,
                 ch if ch.is_whitespace() => content.has_other_whitespace = true,
                 ch if needs_glyph(ch) => content.has_visible_text = true,
@@ -98,9 +101,10 @@ pub(super) struct CharAdv {
     pub source_chars: u32,
     pub advance: f32,
     pub is_space: bool,
+    pub may_overflow: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
-    /// A space beside East Asian text, which a justified line does not squeeze.
+    /// A space beside East Asian text, subject to the compatibility-mode shrink limit.
     pub ea_space: bool,
     pub(super) content: TextContent,
     pub level: u8,
@@ -110,6 +114,7 @@ pub(super) struct CharAdv {
     pub baseline_shift_px: f32,
     /// Most this cluster's advance can give up when a line is tight.
     pub shrink: f32,
+    pub auto_space_after: f32,
 }
 
 impl CharAdv {
@@ -386,7 +391,7 @@ fn prepare_runs_inner(
         }
     }
     apply_auto_space(input, &mut prepared);
-    mark_east_asian_spaces(input, &mut prepared);
+    mark_east_asian_spaces(store, input, &mut prepared);
     apply_punctuation_compression(input, &mut prepared);
     Ok(prepared)
 }
@@ -397,6 +402,14 @@ fn apply_punctuation_compression(input: &MeasureRequest<'_>, prepared: &mut [Pre
     if !spacing.compress_punctuation {
         return;
     }
+    // Modern Word can hang a mark after fitting the interior punctuation.
+    // Cell borders do not provide the whitespace of a page margin.
+    let allow_overflow = !input.in_table_cell
+        && input
+            .compat
+            .compatibility_mode
+            .is_some_and(|mode| mode >= 15.0)
+        && attrs.is_some_and(|a| a.overflow_punct != Some(false));
     for (run_index, run) in prepared.iter_mut().enumerate() {
         let PreparedRun::Text(text) = run else {
             continue;
@@ -407,13 +420,14 @@ fn apply_punctuation_compression(input: &MeasureRequest<'_>, prepared: &mut [Pre
         let Some(source) = run.text.as_deref() else {
             continue;
         };
-        if !spacing.compresses_for(
-            run.language
-                .as_ref()
-                .and_then(|lang| lang.east_asia.as_deref()),
-        ) {
+        let language = run
+            .language
+            .as_ref()
+            .and_then(|lang| lang.east_asia.as_deref());
+        if !spacing.compresses_for(language) {
             continue;
         }
+        let hanging = language.filter(|_| allow_overflow).map(overflow_characters);
         let offsets = utf16_chars(source);
         for cluster in &mut text.chars {
             if cluster.source_chars != 1 {
@@ -424,7 +438,27 @@ fn apply_punctuation_compression(input: &MeasureRequest<'_>, prepared: &mut [Pre
             };
             let size_px = pt_to_px(cluster.font_size_pt);
             if let Some(trim) = spacing.punctuation_trim(ch, cluster.advance, size_px) {
-                cluster.shrink += trim.trim;
+                // The opening glyph starts at the paragraph indent. Its outer
+                // bearing is not interior whitespace available to shrink.
+                if trim.shift < 0.0 && run_index == 0 && cluster.utf16_offset == 0 {
+                    continue;
+                }
+                // In modern centered table labels, full-width separators
+                // retain more of their side bearing than an edge comma.
+                let separator = input.in_table_cell
+                    && matches!(ch, '：' | '；')
+                    && input
+                        .compat
+                        .compatibility_mode
+                        .is_some_and(|mode| mode >= 15.0)
+                    && attrs.and_then(|a| a.alignment.as_deref()) == Some("center");
+                cluster.shrink += if separator {
+                    0.5 * trim.trim
+                } else {
+                    trim.trim
+                };
+                cluster.may_overflow =
+                    trim.shift == 0.0 && hanging.is_some_and(|chars| chars.contains(ch));
             }
         }
     }
@@ -626,6 +660,7 @@ fn apply_auto_space(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
             && let Some(cluster) = text.chars.get_mut(cluster_index)
         {
             cluster.advance += extra;
+            cluster.auto_space_after = extra;
             if compress {
                 cluster.shrink += extra * AUTO_SPACE_SHRINK;
             }
@@ -633,49 +668,141 @@ fn apply_auto_space(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
     }
 }
 
-fn mark_east_asian_spaces(input: &MeasureRequest<'_>, prepared: &mut [PreparedRun]) {
-    let mut entries: Vec<(usize, usize, char)> = Vec::new();
-    for (run_index, run) in prepared.iter().enumerate() {
-        let PreparedRun::Text(text) = run else {
-            entries.push((usize::MAX, 0, '\0'));
-            continue;
-        };
-        let Some(source) = input
-            .block
-            .runs
-            .get(run_index)
-            .and_then(|run| run.text.as_deref())
-        else {
-            entries.push((usize::MAX, 0, '\0'));
-            continue;
-        };
-        let offsets = utf16_chars(source);
-        let mut order: Vec<usize> = (0..text.chars.len()).collect();
-        order.sort_by_key(|&index| text.chars[index].utf16_offset);
-        for index in order {
-            let ch = char_at(&offsets, text.chars[index].utf16_offset).unwrap_or('\0');
-            entries.push((run_index, index, ch));
-        }
+/// Resolve spaces after shaping. A run may use the Latin slot for a blank
+/// between fixed-pitch East Asian characters, even across formatting changes.
+fn mark_east_asian_spaces(
+    store: &FontStore,
+    input: &MeasureRequest<'_>,
+    prepared: &mut [PreparedRun],
+) {
+    if !input
+        .block
+        .runs
+        .iter()
+        .any(|run| run.text.as_deref().is_some_and(|text| text.contains(' ')))
+    {
+        return;
     }
-    let mut flagged: Vec<(usize, usize)> = Vec::new();
-    for (position, &(run_index, index, ch)) in entries.iter().enumerate() {
-        if ch != ' ' || run_index == usize::MAX {
+    let balance = input.compat.balance_single_byte_double_byte_width;
+    let mark = |cluster: &mut CharAdv, scale: f32| {
+        cluster.ea_space = true;
+        cluster.advance = cluster
+            .advance
+            .max(pt_to_px(cluster.font_size_pt) * scale * 0.5);
+    };
+    let mut pending: Vec<(&mut CharAdv, f32)> = Vec::new();
+    let mut after_inline_object = false;
+    let mut after_east_asian = false;
+    let mut left_face = None;
+    let mut independent_padding = true;
+    let mut after_tab = false;
+    let mut left_punctuation = false;
+    let mut after_marker = input.block.attrs.as_ref().is_some_and(|a| {
+        !a.list_marker_hidden && a.list_marker.as_ref().is_some_and(|s| !s.is_empty())
+    });
+    for (source, run) in input.block.runs.iter().zip(prepared) {
+        let (PreparedRun::Text(text), Some(value)) = (run, source.text.as_deref()) else {
+            pending.clear();
+            independent_padding = true;
+            after_tab = source.kind == "tab";
+            // Inline math carries a baseline depth. Its following padding
+            // uses the same balanced half-width metric as displayed fields.
+            after_inline_object = balance && source.baseline_depth.is_some();
+            after_east_asian = false;
+            left_face = None;
+            left_punctuation = false;
+            after_marker = false;
             continue;
-        }
-        let beside = |other: Option<&(usize, usize, char)>| {
-            other.is_some_and(|&(run, _, c)| run != usize::MAX && is_east_asian_text(c))
         };
-        if beside(position.checked_sub(1).and_then(|i| entries.get(i)))
-            || beside(entries.get(position + 1))
-        {
-            flagged.push((run_index, index));
-        }
-    }
-    for (run_index, index) in flagged {
-        if let Some(PreparedRun::Text(text)) = prepared.get_mut(run_index)
-            && let Some(cluster) = text.chars.get_mut(index)
-        {
-            cluster.ea_space = true;
+        let blanks = balance && value.bytes().all(|ch| ch == b' ');
+        let padding_run =
+            blanks && source.font_slots.as_ref().and_then(|s| s.hint.as_deref()) != Some("default");
+        // A balanced grid keeps a run of padding spaces at half pitch even
+        // when a formatting boundary switches the font hint back to default.
+        let grid_padding = blanks
+            && after_east_asian
+            && (value.len() > 1
+                || source.font_slots.as_ref().and_then(|s| s.hint.as_deref()) == Some("eastAsia"))
+            && source.snap_to_grid != Some(false)
+            && input.block.attrs.as_ref().is_some_and(|attrs| {
+                attrs.snap_to_grid != Some(false) && attrs.doc_grid_char_space_px.is_some()
+            });
+        let fixed_padding = blanks
+            && after_east_asian
+            && source.font_slots.as_ref().is_some_and(|slots| {
+                slots
+                    .ascii
+                    .as_deref()
+                    .zip(slots.east_asia.as_deref())
+                    .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+            })
+            && left_face.is_some_and(|face| {
+                store.metrics(face).is_ok_and(|metrics| {
+                    let em = f32::from(metrics.units_per_em);
+                    store.advance_width(face, ' ').ok().flatten() == Some(em * 0.5)
+                })
+            });
+        let field = balance && source.display_code && value.chars().any(is_east_asian_text);
+        let start = field
+            .then(|| text.chars.iter().position(|c| !c.is_space))
+            .flatten();
+        let end = field
+            .then(|| text.chars.iter().rposition(|c| !c.is_space))
+            .flatten();
+        let scale = source.horizontal_scale.unwrap_or(100.0) / 100.0;
+        let mut chars = value.chars();
+        let mut same_run_east_asian = false;
+        for (index, cluster) in text.chars.iter_mut().enumerate() {
+            let ch = chars.next().unwrap_or('\0');
+            for _ in 1..cluster.source_chars {
+                chars.next();
+            }
+            if ch == ' ' {
+                cluster.ea_space = after_east_asian && pending.is_empty();
+                if balance && same_run_east_asian {
+                    mark(cluster, scale);
+                    cluster.advance += text.letter_spacing;
+                } else if after_inline_object || fixed_padding || grid_padding {
+                    mark(cluster, scale);
+                } else {
+                    independent_padding &= padding_run;
+                    pending.push((cluster, scale));
+                }
+                continue;
+            }
+            after_east_asian = is_east_asian_text(ch);
+            same_run_east_asian = after_east_asian && (ch.is_alphanumeric() || same_run_east_asian);
+            if after_east_asian && let Some((space, _)) = pending.last_mut() {
+                space.ea_space = true;
+            }
+            let face = cluster.metrics_font;
+            let ideograph = after_east_asian && ch.is_alphanumeric();
+            let balanced = balance
+                && !pending.is_empty()
+                && ideograph
+                && (after_marker
+                    || (independent_padding
+                        && pending.len() > 1
+                        && (after_tab || left_face == Some(face)))
+                    || (left_punctuation && pending.len() == 1))
+                && store.metrics(face).is_ok_and(|metrics| {
+                    let em = f32::from(metrics.units_per_em);
+                    store.advance_width(face, ' ').ok().flatten() == Some(em * 0.5)
+                        && store.advance_width(face, ch).ok().flatten() == Some(em)
+                });
+            if balanced || start == Some(index) {
+                for (space, scale) in pending.drain(..) {
+                    mark(space, scale);
+                }
+            } else {
+                pending.clear();
+            }
+            after_marker = false;
+            after_tab = false;
+            independent_padding = true;
+            left_face = ideograph.then_some(face);
+            left_punctuation = matches!(ch, '.' | ':' | ';' | ',');
+            after_inline_object = end == Some(index);
         }
     }
 }
@@ -943,6 +1070,11 @@ fn prepare_field_run(
         Some(t) if !t.is_empty() => t,
         _ => "1",
     };
+    let hint = run
+        .font_slots
+        .as_ref()
+        .and_then(|slots| slots.hint.as_deref())
+        == Some("eastAsia");
     let width = measure_plain_text(
         store,
         &chain,
@@ -951,14 +1083,14 @@ fn prepare_field_run(
         base_direction(run.rtl, input),
         input.font_chains,
         (run.bold, run.italic, family),
+        run.font_slots
+            .as_ref()
+            .and_then(|slots| slots.east_asia.as_deref()),
+        hint,
+        AutoSpace::from_options(Some(false), Some(false)),
         &run.word_features,
         |_, _, _, _| {},
     )?;
-    let hint = run
-        .font_slots
-        .as_ref()
-        .and_then(|slots| slots.hint.as_deref())
-        == Some("eastAsia");
     let metrics_font =
         if super::font_slot_use(fallback, false, hint.then_some("eastAsia")).east_asia {
             input
@@ -1064,6 +1196,9 @@ pub(super) fn measure_plain_text(
     base: crate::bidi::BaseDirection,
     font_chains: FontChains<'_>,
     style: (bool, bool, &str),
+    east_asia: Option<&str>,
+    east_asia_hint: bool,
+    auto_space: AutoSpace,
     features: &[ShapeFeature],
     mut shaped_run: impl FnMut(&str, FontId, u8, Vec<crate::ShapedGlyph>),
 ) -> Result<f32, MeasureError> {
@@ -1088,11 +1223,37 @@ pub(super) fn measure_plain_text(
         style.0,
         style.1,
     );
+    let east = east_asia
+        .filter(|s| !s.is_empty() && *s != style.2 && !text.is_ascii())
+        .and_then(|family| {
+            let ids = font_chains.chain_for(family, style.0, style.1).ok()?;
+            let resolver = styled_font_resolver(
+                font_chains.coverage_only(&ids),
+                font_chains.symbols_shape(),
+                style.0,
+                style.1,
+            );
+            Some((family, ids, resolver))
+        });
+    // For hinted field results match the same per-character font slot
+    // as painting, including combining marks and the non-breaking space.
+    let mut previous_slot = FontSlot::HAnsi;
     for (i, (byte, ch)) in text.char_indices().enumerate() {
-        let Some(font) = resolve.resolve(store, chain, ch, style.2, true) else {
+        let preferred = east
+            .as_ref()
+            .filter(|_| {
+                if !east_asia_hint {
+                    return is_east_asian_text(ch);
+                }
+                previous_slot = char_slot(ch, false, true, previous_slot);
+                previous_slot == FontSlot::EastAsia
+            })
+            .and_then(|(family, ids, resolver)| resolver.resolve(store, ids, ch, family, true));
+        let Some(font) = preferred.or_else(|| resolve.resolve(store, chain, ch, style.2, true))
+        else {
             return Err(MeasureError::Unsupported("uncovered character".to_string()));
         };
-        let shaped = if ch == '\u{2011}' {
+        let shaped = if matches!(ch, '\u{2011}' | '\u{a0}') {
             covered_character(store, font, ch)
                 .map_err(|e| MeasureError::Invalid(format!("glyph coverage failed: {e}")))?
                 .unwrap_or(ch)
@@ -1108,11 +1269,17 @@ pub(super) fn measure_plain_text(
     while seg_start < plan.len() {
         let (_, font, level, start_byte) = plan[seg_start];
         let mut seg_end = seg_start + 1;
-        while seg_end < plan.len() && plan[seg_end].1 == font && plan[seg_end].2 == level {
+        let mut gap = 0.0;
+        while seg_end < plan.len() {
+            let next = plan[seg_end];
+            gap = auto_space.extra_em(plan[seg_end - 1].0, next.0) * size_px;
+            if next.1 != font || next.2 != level || gap > 0.0 {
+                break;
+            }
             seg_end += 1;
         }
         let seg_text: String = plan[seg_start..seg_end].iter().map(|&(c, ..)| c).collect();
-        let glyphs = if features.is_empty() {
+        let mut glyphs = if features.is_empty() {
             shape_with_direction(
                 store,
                 font,
@@ -1133,6 +1300,11 @@ pub(super) fn measure_plain_text(
             )
         }
         .map_err(|e| MeasureError::Invalid(format!("shaping failed: {e}")))?;
+        if gap > 0.0
+            && let Some(last) = glyphs.last_mut()
+        {
+            last.x_advance += gap;
+        }
         width += glyphs.iter().map(|g| g.x_advance).sum::<f32>();
         let end_byte = plan.get(seg_end).map_or(text.len(), |run| run.3);
         shaped_run(&text[start_byte..end_byte], font, level, glyphs);
@@ -1141,9 +1313,39 @@ pub(super) fn measure_plain_text(
     Ok(width)
 }
 
+// A missing Han glyph may move to a different East Asian face with taller
+// ascenders and descenders. Keep the requested metrics for Latin, symbols
+// and unsupported glyphs, including the final .notdef in a fallback chain.
+fn cluster_metrics_face(
+    store: &FontStore,
+    family: &str,
+    slot: FontSlot,
+    head: FontId,
+    font: FontId,
+    ch: char,
+) -> FontId {
+    if head != font
+        && slot == FontSlot::EastAsia
+        && (store.metrics(head).is_ok_and(|m| m.east_asian_line_metrics())
+            || family.eq_ignore_ascii_case("Noto Sans CJK JP")
+            || family.eq_ignore_ascii_case("Noto Serif CJK JP"))
+        && store
+            .metrics(font)
+            .is_ok_and(|m| m.east_asian_line_metrics())
+        // An embedded subset can map the glyph with zero advance. Recover
+        // its ink from a fallback without changing the nominal line pitch.
+        && matches!(store.covers(head, ch), Ok(false))
+        && store.covers(font, ch).unwrap_or(false)
+    {
+        font
+    } else {
+        head
+    }
+}
+
 /// The faces measurement gives each character of `text` typed alone into `run`, as it
 /// resolves a run's characters: the face the character shapes with, the face its line metrics
-/// come from (the head of its `w:rFonts` slot's chain), and whether that slot is the East Asian
+/// come from, and whether that slot is the East Asian
 /// one (which shapes with the run's East Asian language). `None` for a run measurement
 /// transforms as a whole (caps, small caps, `w:cs`), and per character for one in the
 /// complex-script slot, a combining mark, or one no face of its chain takes.
@@ -1193,7 +1395,13 @@ pub fn run_character_faces(
         faces.push(entry.as_ref().and_then(|(chain, resolver)| {
             resolver
                 .resolve(store, chain, ch, family, false)
-                .map(|font| (font, chain[0], slot == FontSlot::EastAsia))
+                .map(|font| {
+                    (
+                        font,
+                        cluster_metrics_face(store, family, slot, chain[0], font, ch),
+                        slot == FontSlot::EastAsia,
+                    )
+                })
         }));
     }
     Some(faces)
@@ -1292,6 +1500,32 @@ fn scan_base_latin_coverage(store: &FontStore, input: &MeasureRequest<'_>) {
     }
 }
 
+/// Language-specific hanging punctuation per MS-OI29500 §2.1.52.
+fn overflow_characters(tag: &str) -> &'static str {
+    let mut parts = tag.split(['-', '_']);
+    let lang = parts.next().unwrap_or_default();
+    if lang.eq_ignore_ascii_case("ja") {
+        ",.’”、。」』〗），．］｝｡､"
+    } else if lang.eq_ignore_ascii_case("ko") {
+        "!%),.:;?]}¢°’”′″℃〉》」』〗〕！％），．：；？］｝￠"
+    } else if lang.eq_ignore_ascii_case("zh")
+        && parts.any(|part| {
+            ["Hant", "TW", "HK", "MO"]
+                .iter()
+                .any(|s| part.eq_ignore_ascii_case(s))
+        })
+    {
+        "!),.:;?]}’”′、。〉》」』〗〕〞﹚﹜﹞！），．：；？］｝"
+    } else if lang.eq_ignore_ascii_case("zh") {
+        "!%),.:;>?]}¢°·ˇ’”‰′″℃∶、。〃〉》」』〗〕〞﹚﹜﹞！＂％＇），．：；？］｝￠"
+    } else {
+        // Generic language defaults (for example en-US in every slot) do
+        // not turn ideographic punctuation into Latin punctuation. Only hang
+        // the full-width characters shared by the East Asian sets here.
+        "、。，．］｝"
+    }
+}
+
 /// Builds a text run's cluster advance table: validate and clamp the run's
 /// numbers, plan every character's face and casing, shape the resulting
 /// same-style subranges, fold glyph advances back onto original characters,
@@ -1317,13 +1551,31 @@ fn prepare_text_run(
         )));
     }
 
+    // Compression sets overflow together with the mark’s shrink allowance.
+    let allow_overflow =
+        input.block.attrs.as_ref().is_none_or(|a| {
+            a.overflow_punct != Some(false) && a.compress_punctuation != Some(true)
+        });
     let default_size_pt = run.font_size.unwrap_or(input.defaults.font_size);
     validate_pt_size(default_size_pt, "run.fontSize")?;
     if let Some(size) = run.font_size_cs {
         validate_pt_size(size, "run.fontSizeCs")?;
     }
 
-    let letter_spacing = run.letter_spacing.unwrap_or(0.0);
+    let grid = input
+        .block
+        .attrs
+        .as_ref()
+        .filter(|attrs| attrs.snap_to_grid != Some(false) && run.snap_to_grid != Some(false))
+        .and_then(|attrs| attrs.doc_grid_char_space_px)
+        .filter(|px| px.is_finite() && px.abs() <= 1000.0)
+        .unwrap_or(0.0);
+    let letter_spacing = run.letter_spacing.unwrap_or(0.0)
+        + if input.compat.balance_single_byte_double_byte_width {
+            grid * 0.5
+        } else {
+            grid
+        };
     if !(letter_spacing.is_finite() && letter_spacing.abs() <= 1000.0) {
         return Err(MeasureError::Unsupported(
             "letterSpacing out of range".to_string(),
@@ -1527,7 +1779,10 @@ fn prepare_text_run(
                 value: 1,
             });
         }
-        for ch in shaped.iter_mut().filter(|ch| **ch == '\u{2011}') {
+        for ch in shaped
+            .iter_mut()
+            .filter(|ch| matches!(**ch, '\u{2011}' | '\u{a0}'))
+        {
             *ch = covered_character(store, font, *ch)
                 .map_err(|e| MeasureError::Invalid(format!("glyph coverage failed: {e}")))?
                 .unwrap_or(*ch);
@@ -1558,7 +1813,7 @@ fn prepare_text_run(
                 ShapedChars::Many(shaped)
             },
             font,
-            metrics_font: chain[0],
+            metrics_font: cluster_metrics_face(store, family, slot, chain[0], font, first),
             font_size_pt,
             line_font_size_pt: base_size_pt,
             baseline_shift_px,
@@ -1578,6 +1833,13 @@ fn prepare_text_run(
     let mut seg_start = 0;
     while seg_start < plan.len() {
         let first_plan = &plan[seg_start];
+        // A run can use different Latin and East Asian languages. Hanging
+        // punctuation follows the language of the actual shaping segment.
+        let overflow = first_plan
+            .language
+            .as_deref()
+            .filter(|_| allow_overflow)
+            .map(overflow_characters);
         let font = first_plan.font;
         let seg_scale = first_plan.advance_scale;
         let seg_level = first_plan.level;
@@ -1676,21 +1938,40 @@ fn prepare_text_run(
                 .map_or(seg_end, |&(next, _)| next);
             let pc = &plan[start];
             let utf16_len = plan[start..end].iter().map(|c| c.utf16_len).sum();
+            // Balanced tracking counts a full-width character as two half-width units.
+            // The per-character spacing in advance_with_spacing already includes one.
+            let extra_spacing = if letter_spacing != 0.0
+                && input.compat.balance_single_byte_double_byte_width
+                && (pc.source == '\u{3000}' || is_east_asian_text(pc.source))
+                && !matches!(pc.source, '\u{ff61}'..='\u{ff65}')
+            {
+                letter_spacing
+            } else {
+                0.0
+            };
             chars.push(CharAdv {
                 utf16_offset: pc.utf16_offset,
                 utf16_len,
                 source_chars: (end - start) as u32,
-                advance: advance * pc.advance_scale * scale + pc.bold_extra_px,
+                advance: advance * pc.advance_scale * scale + pc.bold_extra_px + extra_spacing,
                 is_space: plan[start..end]
                     .iter()
                     .all(|item| matches!(item.shaped, ShapedChars::One(' '))),
+                // A fallback glyph (e.g. U+3000 for a missing NBSP) must
+                // not turn a nonbreaking character into trimmable whitespace.
                 is_fit_space: plan[start..end].iter().all(|item| {
                     matches!(
-                        item.shaped,
-                        ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
+                        item.source,
+                        ' '
+                        | '\u{2000}'..='\u{2006}'
+                        | '\u{2008}'..='\u{200a}'
+                        | '\u{205f}'
+                        | '\u{3000}'
                     )
                 }),
                 ea_space: false,
+                may_overflow: overflow.is_some_and(|chars| chars.contains(pc.source))
+                    && start + 1 == end,
                 content: TextContent::from_chars(plan[start..end].iter().map(|item| item.source)),
                 level: pc.level,
                 logical_order: pc.source_index as u32,
@@ -1698,6 +1979,7 @@ fn prepare_text_run(
                 metrics_font: pc.metrics_font,
                 baseline_shift_px: 0.0,
                 shrink: 0.0,
+                auto_space_after: 0.0,
             });
         }
 
@@ -1711,7 +1993,9 @@ fn prepare_text_run(
     // breaks cannot occur (control characters were refused above).
     let byte_offsets: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     let mut breaks: Vec<usize> = Vec::new();
-    if !text.is_empty() {
+    let keep_label = run.display_code
+        && super::line_filler::visible_span_width(&chars, letter_spacing) <= input.max_width;
+    if !keep_label && !text.is_empty() {
         let first_cluster = first_cluster_by_char(&chars, byte_offsets.len());
         for bo in word_break_opportunities(text) {
             if bo.byte_index == 0 || bo.byte_index >= text.len() {
@@ -1760,6 +2044,47 @@ mod tests {
     use crate::font_store::FontStore;
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/fonts/LiberationSans-Regular.ttf");
+
+    #[test]
+    fn missing_east_asian_glyph_uses_its_painted_face_for_line_metrics_and_echo() {
+        let mut store = FontStore::new();
+        let latin = store.register_slice(FIXTURE).unwrap();
+        let head = store.register_named_substitute(latin, "SimSun").unwrap();
+        let subset = store
+            .register_slice(include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf"))
+            .unwrap();
+        let font = store
+            .register_named_substitute(subset, "Microsoft YaHei")
+            .unwrap();
+        assert!(store.covers(font, '한').unwrap());
+        assert_eq!(
+            cluster_metrics_face(&store, "", FontSlot::EastAsia, head, font, '한'),
+            font
+        );
+        assert_eq!(
+            cluster_metrics_face(&store, "", FontSlot::EastAsia, head, font, '国'),
+            head
+        );
+        assert_eq!(
+            cluster_metrics_face(&store, "", FontSlot::EastAsia, latin, font, '한'),
+            latin
+        );
+        assert_eq!(
+            cluster_metrics_face(
+                &store,
+                "Noto Sans CJK JP",
+                FontSlot::EastAsia,
+                latin,
+                font,
+                '한'
+            ),
+            font
+        );
+        assert_eq!(
+            cluster_metrics_face(&store, "", FontSlot::Ascii, head, font, 'A'),
+            head
+        );
+    }
 
     struct Rng(u64);
 
@@ -1879,6 +2204,7 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    may_overflow: false,
                     ea_space: false,
                     content: TextContent::from_chars("x".chars()),
                     level: 0,
@@ -1887,6 +2213,7 @@ mod tests {
                     metrics_font: FontId(0),
                     baseline_shift_px: 0.0,
                     shrink: 0.0,
+                    auto_space_after: 0.0,
                 })
                 .collect();
             let first = first_cluster_by_char(&clusters, char_count);
@@ -1907,6 +2234,368 @@ mod tests {
             "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn balanced_grid_padding_uses_half_pitch_after_east_asian_punctuation() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let space = |prefix: &str, snap: bool| {
+            let mut input = input_with(serde_json::json!([
+                {"kind":"text", "text":prefix},
+                {"kind":"text", "text":"    ", "fontSlots":{"hint":"eastAsia"}, "snapToGrid":snap},
+                {"kind":"text", "text":"    ", "fontSlots":{"hint":"default"}, "snapToGrid":snap}
+            ]));
+            input.block.attrs = Some(
+                serde_json::from_value(serde_json::json!({"docGridCharSpacePx": -0.5})).unwrap(),
+            );
+            input.compat.balance_single_byte_double_byte_width = true;
+            let runs = prepare_runs(&store, &input.as_request()).unwrap();
+            let [_, PreparedRun::Text(t), PreparedRun::Text(next)] = runs.as_slice() else {
+                panic!()
+            };
+            let first = t.chars[0].advance_with_spacing(t.letter_spacing);
+            assert_eq!(
+                first,
+                next.chars[0].advance_with_spacing(next.letter_spacing)
+            );
+            first
+        };
+        assert_eq!(space("名字：", true), 7.75);
+        assert!(space("名字：", false) < 5.0);
+        assert!(space("Latin:", true) < 5.0);
+    }
+
+    #[test]
+    fn character_grid_adds_to_tracking_except_on_opted_out_paragraphs_or_runs() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let advances = |grid: f32, para: bool, run: bool| {
+            let mut input = input_with(serde_json::json!([
+                {"kind":"text","text":"文。2","letterSpacing":-0.4,"snapToGrid":run}
+            ]));
+            input.block.attrs = Some(
+                serde_json::from_value(serde_json::json!({
+                    "docGridCharSpacePx": grid, "snapToGrid": para,
+                    "spacing":{"line":24.0,"lineUnit":"px","lineRule":"exact"}
+                }))
+                .unwrap(),
+            );
+            input.compat.balance_single_byte_double_byte_width = true;
+            let runs = prepare_runs(&store, &input.as_request()).unwrap();
+            let PreparedRun::Text(text) = &runs[0] else {
+                panic!()
+            };
+            text.chars
+                .iter()
+                .map(|c| c.advance_with_spacing(text.letter_spacing))
+                .collect::<Vec<_>>()
+        };
+        let base = advances(0.0, true, true);
+        assert_eq!(base.len(), 3);
+        for grid in [-0.5, 0.5] {
+            let changed = advances(grid, true, true);
+            for (i, change) in [grid, grid, grid * 0.5].into_iter().enumerate() {
+                assert!((changed[i] - base[i] - change).abs() < 0.001);
+            }
+            assert_eq!(advances(grid, false, true), base);
+            assert_eq!(advances(grid, true, false), base);
+        }
+    }
+
+    #[test]
+    fn balanced_tracking_carries_over_spaces_in_the_same_east_asian_run() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        for spacing in [-0.5, 0.0, 0.5] {
+            let mut input = input_with(serde_json::json!([
+                {"kind":"text","text":"文  3 4","letterSpacing":spacing}
+            ]));
+            input.compat.balance_single_byte_double_byte_width = true;
+            let runs = prepare_runs(&store, &input.as_request()).unwrap();
+            let PreparedRun::Text(text) = &runs[0] else {
+                panic!()
+            };
+            let spaces = text
+                .chars
+                .iter()
+                .filter(|c| c.is_space)
+                .map(|c| c.advance_with_spacing(text.letter_spacing))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                spaces,
+                [
+                    8.0 + 2.0 * spacing,
+                    8.0 + 2.0 * spacing,
+                    569.0 / 128.0 + spacing
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_en_spaces_do_not_exclude_the_last_visible_word_from_the_line() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let input = input_with(serde_json::json!([
+            {"kind":"text","text":"a\u{2002}b\u{2002}"}
+        ]));
+        let runs = prepare_runs(&store, &input.as_request()).unwrap();
+        let PreparedRun::Text(text) = &runs[0] else {
+            panic!()
+        };
+        let visible = super::super::line_filler::visible_span_width(&text.chars, 0.0);
+        assert_eq!(
+            visible,
+            text.chars[..3].iter().map(|c| c.advance).sum::<f32>()
+        );
+        assert!(text.chars[1].advance > 0.0);
+    }
+
+    #[test]
+    fn balanced_tracking_distinguishes_fullwidth_clusters_from_ascii_in_one_run() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let advances = |spacing: f32, balance| {
+            let mut input = input_with(serde_json::json!([
+                {"kind":"text","text":"文１，。Ａ　2a｡","letterSpacing":spacing}
+            ]));
+            input.compat.balance_single_byte_double_byte_width = balance;
+            let runs = prepare_runs(&store, &input.as_request()).unwrap();
+            let PreparedRun::Text(text) = &runs[0] else {
+                panic!()
+            };
+            text.chars
+                .iter()
+                .map(|c| c.advance_with_spacing(text.letter_spacing))
+                .collect::<Vec<_>>()
+        };
+        let base = advances(0.0, false);
+        assert_eq!(base.len(), 9);
+        for spacing in [-0.5, 0.5] {
+            for balance in [false, true] {
+                let result = advances(spacing, balance);
+                for (i, x) in base.iter().enumerate() {
+                    let factor = if balance && i < 6 { 2.0 } else { 1.0 };
+                    assert!(
+                        (result[i] - x - spacing * factor).abs() < 0.001,
+                        "{i} {spacing} {balance}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn balanced_spaces_span_runs_but_stop_at_non_text_boundaries() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let mut input = input_with(serde_json::json!([
+            {"kind": "text", "text": "A B "},
+            {"kind": "text", "text": "  ", "horizontalScale": 50.0},
+            {"kind": "text", "text": "文"},
+            {"kind": "text", "text": "  "},
+            {"kind": "lineBreak"},
+            {"kind": "text", "text": " "},
+            {"kind": "tab"},
+            {"kind": "text", "text": "   "},
+            {"kind": "text", "text": "[输入]", "displayCode": true}
+        ]));
+        let spaces = |input: &MeasureInput| {
+            let mut result = Vec::new();
+            for run in prepare_runs(&store, &input.as_request()).unwrap() {
+                if let PreparedRun::Text(text) = run {
+                    result.extend(text.chars.iter().filter(|c| c.is_space).map(|c| c.advance));
+                }
+            }
+            result
+        };
+        let latin = 569.0 / 128.0;
+        assert_eq!(
+            spaces(&input),
+            [
+                latin,
+                latin,
+                latin / 2.0,
+                latin / 2.0,
+                latin,
+                latin,
+                latin,
+                latin,
+                latin,
+                latin
+            ]
+        );
+        input.compat.balance_single_byte_double_byte_width = true;
+        assert_eq!(
+            spaces(&input),
+            [
+                latin,
+                latin,
+                latin / 2.0,
+                latin / 2.0,
+                latin,
+                latin,
+                latin,
+                8.0,
+                8.0,
+                8.0
+            ]
+        );
+    }
+
+    #[test]
+    fn punctuation_keeps_the_preceding_script_for_balanced_spaces() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let mut input = input_with(serde_json::json!([
+            {"kind":"text","text":"文，  4， 文"}
+        ]));
+        input.compat.balance_single_byte_double_byte_width = true;
+        let prepared = prepare_runs(&store, &input.as_request()).unwrap();
+        let PreparedRun::Text(text) = &prepared[0] else {
+            panic!()
+        };
+        let spaces = text
+            .chars
+            .iter()
+            .filter(|c| c.is_space)
+            .map(|c| c.advance)
+            .collect::<Vec<_>>();
+        assert_eq!(spaces, [8.0, 8.0, 569.0 / 128.0]);
+    }
+
+    #[test]
+    fn balanced_padding_in_a_separate_run_uses_the_east_asian_faces_space_pitch() {
+        let mut store = FontStore::new();
+        let latin = store.register_slice(FIXTURE).unwrap();
+        let mut bytes = FIXTURE.to_vec();
+        let offset = bytes[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .take(u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize)
+            .find(|entry| &entry[..4] == b"hmtx")
+            .unwrap();
+        let space = u32::from_be_bytes(offset[8..12].try_into().unwrap()) as usize
+            + 4 * usize::from(store.glyph_id(latin, ' ').unwrap().unwrap());
+        let pitch = store.metrics(latin).unwrap().units_per_em / 2;
+        bytes[space..space + 2].copy_from_slice(&pitch.to_be_bytes());
+        let fixed = store.register(bytes).unwrap();
+        let width = |balance, east: &str| {
+            let mut input = input_with(serde_json::json!([
+                {"kind":"text","text":"文","fontFamily":"Fixed"},
+                {"kind":"text","text":"  ","fontSlots":{"ascii":"Liberation Sans","eastAsia":east,"hint":"default"}},
+                {"kind":"text","text":"%"}
+            ]));
+            input
+                .font_chains
+                .insert("fixed|0|0".to_owned(), vec![fixed.to_u32()]);
+            input.compat.balance_single_byte_double_byte_width = balance;
+            let prepared = prepare_runs(&store, &input.as_request()).unwrap();
+            let PreparedRun::Text(text) = &prepared[1] else {
+                panic!()
+            };
+            text.chars[0].advance
+        };
+        assert_eq!(width(true, "Fixed"), 8.0);
+        assert_eq!(width(false, "Fixed"), 569.0 / 128.0);
+        assert_eq!(width(true, "Liberation Sans"), 569.0 / 128.0);
+    }
+
+    #[test]
+    fn fullwidth_punctuation_in_latin_text_preserves_latin_space_width() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let mut input = input_with(serde_json::json!([
+            {"kind": "text", "text": "Alpha， Beta： Gamma"}
+        ]));
+        input.compat.balance_single_byte_double_byte_width = true;
+        let prepared = prepare_runs(&store, &input.as_request()).unwrap();
+        let PreparedRun::Text(text) = &prepared[0] else {
+            panic!("expected text")
+        };
+        let spaces = text
+            .chars
+            .iter()
+            .filter(|c| c.is_space)
+            .map(|c| c.advance)
+            .collect::<Vec<_>>();
+        assert_eq!(spaces, [569.0 / 128.0; 2]);
+    }
+
+    #[test]
+    fn padding_after_inline_math_is_balanced_only_in_compat_mode() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        for balance in [false, true] {
+            for depth in [None, Some(2.0)] {
+                let mut input = input_with(serde_json::json!([
+                    {"kind": "image", "width": 12, "height": 14, "baselineDepth": depth},
+                    {"kind": "text", "text": "  "},
+                    {"kind": "text", "text": " (12) (13)"}
+                ]));
+                input.compat.balance_single_byte_double_byte_width = balance;
+                let mut spaces = Vec::new();
+                for run in prepare_runs(&store, &input.as_request()).unwrap() {
+                    if let PreparedRun::Text(text) = run {
+                        spaces.extend(text.chars.iter().filter(|c| c.is_space).map(|c| c.advance));
+                    }
+                }
+                let normal = 569.0 / 128.0;
+                let pad = if balance && depth.is_some() {
+                    8.0
+                } else {
+                    normal
+                };
+                assert_eq!(spaces, [pad, pad, pad, normal]);
+            }
+        }
+    }
+
+    #[test]
+    fn field_padding_uses_the_display_script_and_respects_the_run_scale() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        for (value, expected) in [("[Title] ", 569.0 / 256.0), ("[标题] ", 4.0)] {
+            let mut input = input_with(serde_json::json!([
+                {"kind": "text", "text": "   ", "horizontalScale": 50.0},
+                {"kind": "text", "text": value, "horizontalScale": 50.0, "displayCode": true}
+            ]));
+            input.compat.balance_single_byte_double_byte_width = true;
+            for run in prepare_runs(&store, &input.as_request()).unwrap() {
+                let PreparedRun::Text(text) = run else {
+                    panic!("expected text")
+                };
+                assert_eq!(text.chars.last().unwrap().advance, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn display_label_moves_whole_unless_it_exceeds_the_column() {
+        let mut store = FontStore::new();
+        store.register_slice(FIXTURE).unwrap();
+        let mut input = input_with(serde_json::json!([
+            {"kind": "text", "text": "First name", "displayCode": true},
+            {"kind": "text", "text": "First name"}
+        ]));
+        let breaks = |input: &MeasureInput| {
+            prepare_runs(&store, &input.as_request())
+                .unwrap()
+                .into_iter()
+                .map(|run| {
+                    let PreparedRun::Text(text) = run else {
+                        panic!()
+                    };
+                    text.breaks
+                })
+                .collect::<Vec<_>>()
+        };
+        input.max_width = 300.0;
+        assert_eq!(breaks(&input), [vec![], vec![6]]);
+        input.max_width = 50.0;
+        assert_eq!(breaks(&input), [vec![6], vec![6]]);
     }
 
     #[test]

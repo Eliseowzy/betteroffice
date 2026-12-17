@@ -10,7 +10,7 @@ use crate::formatting::{
     parse_run_properties, parse_table_cell_properties, parse_table_properties,
     parse_table_row_properties,
 };
-use crate::settings::is_valid_utf8_xml_text;
+use crate::settings::{DocumentSettings, is_valid_utf8_xml_text};
 use crate::theme::Theme;
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_on_off, parse_xml};
 
@@ -116,12 +116,49 @@ pub fn parse_styles(
         return Ok(StyleMap::new());
     }
     let document = parse_xml(xml, part, budget)?;
-    parse_style_map(document.root(), theme, part, budget)
+    parse_style_map(document.root(), theme, false, part, budget)
 }
 
 pub fn parse_style_definitions(
     xml: &[u8],
     theme: Option<&Theme>,
+    part: &str,
+    budget: &mut ParseBudget<'_>,
+) -> Result<StyleDefinitions, ParseError> {
+    parse_style_definitions_with_template(xml, theme, false, part, budget)
+}
+
+/// Resolve settings, theme and paragraph styles together when importing a package.
+/// The template link is consumed here, before resolving `basedOn`, and is not
+/// part of the durable document settings or the serialization contract.
+pub fn parse_style_parts(
+    settings_xml: Option<&[u8]>,
+    theme_xml: Option<&[u8]>,
+    styles_part: Option<(&str, &[u8])>,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(DocumentSettings, Theme, Option<StyleDefinitions>), ParseError> {
+    let (settings, use_default_template) =
+        crate::settings::parse_settings_for_styles(settings_xml, "word/settings.xml", budget)?;
+    let mut theme = crate::theme::parse_theme(theme_xml, "word/theme/theme1.xml", budget)?;
+    crate::theme::apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
+    let styles = styles_part
+        .map(|(part, xml)| {
+            parse_style_definitions_with_template(
+                xml,
+                Some(&theme),
+                use_default_template,
+                part,
+                budget,
+            )
+        })
+        .transpose()?;
+    Ok((settings, theme, styles))
+}
+
+fn parse_style_definitions_with_template(
+    xml: &[u8],
+    theme: Option<&Theme>,
+    use_default_template: bool,
     part: &str,
     budget: &mut ParseBudget<'_>,
 ) -> Result<StyleDefinitions, ParseError> {
@@ -143,7 +180,7 @@ pub fn parse_style_definitions(
         def_q_format: element.parse_boolean_attribute(Some("w"), "defQFormat") == Some(true),
         count: element.parse_numeric_attribute(Some("w"), "count", 1.0),
     });
-    let styles = parse_style_map(Some(root), theme, part, budget)?
+    let styles = parse_style_map(Some(root), theme, use_default_template, part, budget)?
         .into_values()
         .collect();
     Ok(StyleDefinitions {
@@ -153,9 +190,51 @@ pub fn parse_style_definitions(
     })
 }
 
+/// w:linkStyles with no w:attachedTemplate uses the host's built-in template
+/// (ECMA-376 §17.15.1.6). Its Normal style follows the body theme. Fill only
+/// unset slots before resolving basedOn so direct and inherited overrides win.
+fn link_normal_fonts(style: &mut Style, theme: &Theme) {
+    let minor = &theme.font_scheme.minor_font;
+    if minor.latin.is_empty() && minor.ea.is_empty() && minor.cs.is_empty() {
+        return;
+    }
+    let family = style
+        .r_pr
+        .get_or_insert_default()
+        .font_family
+        .get_or_insert_default();
+    for (explicit, reference, name, slot) in [
+        (
+            &mut family.ascii,
+            &mut family.ascii_theme,
+            &minor.latin,
+            "minorHAnsi",
+        ),
+        (
+            &mut family.h_ansi,
+            &mut family.h_ansi_theme,
+            &minor.latin,
+            "minorHAnsi",
+        ),
+        (
+            &mut family.east_asia,
+            &mut family.east_asia_theme,
+            &minor.ea,
+            "minorEastAsia",
+        ),
+        (&mut family.cs, &mut family.cs_theme, &minor.cs, "minorBidi"),
+    ] {
+        if explicit.is_none() && reference.is_none() && !name.is_empty() {
+            *explicit = Some(name.clone());
+            *reference = Some(slot.to_owned());
+        }
+    }
+}
+
 fn parse_style_map(
     root: Option<&XmlElement>,
     theme: Option<&Theme>,
+    use_default_template: bool,
     part: &str,
     budget: &mut ParseBudget<'_>,
 ) -> Result<StyleMap, ParseError> {
@@ -163,7 +242,20 @@ fn parse_style_map(
     let Some(root) = root else { return Ok(styles) };
     for element in root.children_named("w", "style") {
         budget.charge_leaf_value(part)?;
-        let style = parse_style(element, theme, part, budget)?;
+        let mut style = parse_style(element, theme, part, budget)?;
+        if use_default_template
+            && let Some(theme) = theme
+            && style.default == Some(true)
+            && style.style_type == "paragraph"
+            && style.based_on.is_none()
+            && style
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Normal"))
+            && element.parse_boolean_attribute(Some("w"), "customStyle") != Some(true)
+        {
+            link_normal_fonts(&mut style, theme);
+        }
         if !style.style_id.is_empty() {
             styles.insert(style.style_id.clone(), style);
         }
@@ -412,6 +504,91 @@ mod tests {
             &mut ParseBudget::new(&limits),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn linked_normal_uses_only_vacant_theme_slots_before_style_inheritance() {
+        let parse = |settings: &str, extra: &str, fonts: &str| {
+            let limits = ParseLimits::default();
+            let mut budget = ParseBudget::new(&limits);
+            let settings = format!(
+                r#"<w:settings><w:themeFontLang w:eastAsia="zh-CN"/>{settings}</w:settings>"#
+            );
+            let theme = br#"<a:theme><a:themeElements><a:fontScheme>
+              <a:majorFont><a:latin typeface="Heading"/></a:majorFont>
+              <a:minorFont><a:latin typeface="Body Latin"/><a:ea typeface=""/>
+                <a:font script="Hans" typeface="Body East Asia"/></a:minorFont>
+            </a:fontScheme></a:themeElements></a:theme>"#;
+            let xml = format!(
+                r#"<w:styles>
+              <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Package"/></w:rPr></w:rPrDefault></w:docDefaults>
+              <w:style w:type="paragraph" w:styleId="child">
+                <w:basedOn w:val="base"/><w:rPr><w:rFonts w:ascii="Child"/></w:rPr>
+              </w:style>
+              <w:style w:type="paragraph" w:default="1" w:styleId="base" {extra}>
+                <w:name w:val="Normal"/><w:rPr><w:rFonts {fonts}/></w:rPr>
+              </w:style>
+            </w:styles>"#
+            );
+            let (parsed, _, styles) = parse_style_parts(
+                Some(settings.as_bytes()),
+                Some(theme),
+                Some(("word/styles.xml", xml.as_bytes())),
+                &mut budget,
+            )
+            .unwrap();
+            let wire = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(
+                serde_json::from_value::<DocumentSettings>(wire).unwrap(),
+                parsed
+            );
+            let standalone = crate::settings::parse_settings(
+                Some(settings.as_bytes()),
+                "word/settings.xml",
+                &mut budget,
+            )
+            .unwrap();
+            assert_eq!(parsed, standalone);
+            styles.unwrap()
+        };
+        let linked = parse(r#"<w:linkStyles/>"#, "", r#"w:cstheme="minorBidi""#);
+        let fonts = |style: &Style| style.r_pr.as_ref().unwrap().font_family.clone().unwrap();
+        let child = fonts(&linked.styles[0]);
+        let base = fonts(&linked.styles[1]);
+        assert_eq!(base.ascii.as_deref(), Some("Body Latin"));
+        assert_eq!(base.h_ansi_theme.as_deref(), Some("minorHAnsi"));
+        assert_eq!(base.east_asia.as_deref(), Some("Body East Asia"));
+        assert_eq!(base.cs_theme.as_deref(), Some("minorBidi"));
+        assert_eq!(child.ascii.as_deref(), Some("Child"));
+        assert!(child.ascii_theme.is_none());
+        assert_eq!(child.east_asia, base.east_asia);
+        let package = linked
+            .doc_defaults
+            .unwrap()
+            .r_pr
+            .unwrap()
+            .font_family
+            .unwrap();
+        assert_eq!(package.ascii.as_deref(), Some("Package"));
+        let explicit = parse(
+            r#"<w:linkStyles w:val="on"/>"#,
+            "",
+            r#"w:ascii="Explicit" w:hAnsiTheme="majorHAnsi""#,
+        );
+        let base = fonts(&explicit.styles[1]);
+        assert_eq!(base.ascii.as_deref(), Some("Explicit"));
+        assert!(base.ascii_theme.is_none());
+        assert_eq!(base.h_ansi.as_deref(), Some("Heading"));
+        assert_eq!(base.h_ansi_theme.as_deref(), Some("majorHAnsi"));
+        for (settings, extra) in [
+            ("", ""),
+            (r#"<w:linkStyles w:val="false"/>"#, ""),
+            (r#"<w:linkStyles/><w:attachedTemplate r:id="rId1"/>"#, ""),
+            (r#"<w:linkStyles/>"#, r#"w:customStyle="1""#),
+        ] {
+            let unchanged = parse(settings, extra, "");
+            assert!(fonts(&unchanged.styles[1]).ascii.is_none());
+        }
     }
 
     #[test]

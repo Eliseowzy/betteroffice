@@ -1,21 +1,9 @@
-import type { FontCoverage } from './fontCoverage';
-
-const RANGES = [[0x20, 0x24f], [0x370, 0x4ff], [0x2000, 0x206f],
-  [0x20a0, 0x20cf], [0x2190, 0x22ff], [0x25a0, 0x27bf], [0xfb00, 0xfb06]] as const;
-const ALIASES = '\uf06f\uf076\uf0a7\uf0a8\uf0b7\uf0d8\uf0fc';
-
-function character(index: number): string | undefined {
-  for (const [start, end] of RANGES) {
-    if (index <= end - start) return String.fromCodePoint(start + index);
-    index -= end - start + 1;
-  }
-  return ALIASES[index];
-}
+import { baseLatinCharacter, type FontCoverage } from './fontCoverage';
 
 /** The base Latin characters `covers` answers true for, as bit set words. */
 export function coverageWords(covers: FontCoverage): Uint32Array {
   const words = new Uint32Array(64);
-  for (let index = 0, next; (next = character(index)) !== undefined; index++) {
+  for (let index = 0, next; (next = baseLatinCharacter(index)) !== undefined; index++) {
     if (covers(next)) words[index >>> 5]! |= 1 << (index & 31);
   }
   return words;

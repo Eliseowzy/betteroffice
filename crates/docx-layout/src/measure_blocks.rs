@@ -291,6 +291,7 @@ impl FontCharacters {
             .into_iter()
             .flat_map(|(start, end)| (start..=end).filter_map(char::from_u32))
             .chain(ooxml_text::font_store::BASE_LATIN_ALIASES)
+            .chain(ooxml_text::font_store::BASE_LATIN_EXTRA)
             .enumerate()
             .filter_map(|(index, ch)| (self.0[index / 32] & (1 << (index % 32)) != 0).then_some(ch))
     }
@@ -888,6 +889,14 @@ fn add_font_requirement(
             requirement.scripts.push(script.clone());
         }
     }
+    // The paragraph language may select Korean or Japanese for unified Han.
+    // Keep the explicitly requested Simplified Chinese repertoire reachable.
+    if family.trim_end().ends_with(" SC")
+        && scripts.iter().any(|script| script.starts_with("cjk-"))
+        && !requirement.scripts.iter().any(|script| script == "cjk-sc")
+    {
+        requirement.scripts.push("cjk-sc".into());
+    }
     key
 }
 
@@ -1012,6 +1021,19 @@ fn collect_paragraph_font_requirements(
         // What measurement takes a slot the run leaves unnamed from
         // (`family_for_slot` in ooxml-text).
         let run_family = formatting.font_family.as_deref().unwrap_or(fallback_family);
+        // A field's visible result can be the document's only use of a script.
+        // Add fallback faces to its own chain without changing the language
+        // context of neighbouring text.
+        if matches!(run, Run::Field(_)) && !content.is_ascii() {
+            let language = formatting
+                .language
+                .as_ref()
+                .and_then(|lang| lang.east_asia.as_deref());
+            let needed = ooxml_text::paragraph_scripts_with_languages([(content, language)], false);
+            if needed.iter().any(|script| !scripts.contains(script)) {
+                collector.name(run_family, bold, italic, &needed, true);
+            }
+        }
         let text_unnamed = slots
             .and_then(|slots| slots.h_ansi.as_deref().or(slots.ascii.as_deref()))
             .unwrap_or(run_family);
@@ -1990,6 +2012,29 @@ impl FlowState {
         } else {
             active_zones.as_slice()
         };
+        // The line filler emits a split point only for one text run.
+        // Do not offer the combined width of both strips to a mixed line:
+        // without a split the text would overprint the floating object.
+        let mut one_side;
+        let zones = if zones.iter().any(|zone| zone.segments.len() > 1)
+            && let LayoutBlock::Paragraph(paragraph) = block
+            && !single_strip_text(paragraph)
+        {
+            one_side = zones.to_vec();
+            for zone in &mut one_side {
+                if let [left, right] = zone.segments.as_slice() {
+                    if left.available_width > right.available_width {
+                        zone.right_margin = width - left.available_width;
+                    } else {
+                        zone.left_margin = right.left_offset;
+                    }
+                    zone.segments.clear();
+                }
+            }
+            one_side.as_slice()
+        } else {
+            zones
+        };
         let mut extent = if section_break_mark {
             BlockExtent::Paragraph(ParagraphExtent {
                 lines: Vec::new(),
@@ -2411,6 +2456,11 @@ fn measure_block_with_context(
     match block {
         LayoutBlock::Paragraph(paragraph) => {
             measure_inline_shape_text(paragraph, config, context.in_table_cell)?;
+            if !context.in_table_cell
+                && let Some(resolved) = resolve_character_offsets(paragraph, content_width, config)?
+            {
+                *paragraph = resolved;
+            }
             measure_paragraph_with_context(paragraph, content_width, config, context)
                 .map(BlockExtent::Paragraph)
         }
@@ -2528,7 +2578,9 @@ fn measure_paragraph_with_context(
                     text.fmt.font_size.is_some_and(|run_size| run_size > size)
                         && (attrs.doc_grid_pitch_px.is_none()
                             || text.fmt.snap_to_grid != Some(false))
-                        && text.text.chars().all(|ch| matches!(ch, ' ' | '\u{3000}'))
+                        && text.text.chars().all(|ch| {
+                            matches!(ch, ' ' | '\u{2002}' | '\u{2003}' | '\u{2005}' | '\u{3000}')
+                        })
                 }
                 Run::Image(image) => floats_off_the_line(image),
                 _ => false,
@@ -2895,6 +2947,7 @@ fn measure_horizontal_rules(paragraph: &ParagraphBlock, extent: &mut ParagraphEx
         let mut height = 0.0_f64;
         let mut standalone = true;
         let mut rule_count = 0;
+        let mut solid = false;
         for (index, run) in paragraph
             .runs
             .iter()
@@ -2913,6 +2966,7 @@ fn measure_horizontal_rules(paragraph: &ParagraphBlock, extent: &mut ParagraphEx
                 .iter()
                 .find(|rule| run.pm_start() == Some(rule.pm_start))
             {
+                solid = rule.no_shade;
                 height = height.max(rule.height + 1.0);
                 rule_count += 1;
             } else if !matches!(run, crate::types::Run::Text(text) if text.text.is_empty()) {
@@ -2923,7 +2977,12 @@ fn measure_horizontal_rules(paragraph: &ParagraphBlock, extent: &mut ParagraphEx
             continue;
         }
         let original_height = line.line_height;
-        if standalone && rule_count == 1 {
+        if standalone && rule_count == 1 && solid && height > original_height {
+            let em = attrs.default_font_size.unwrap_or_default() * 4.0 / 3.0;
+            let leading = (original_height - em).max(0.0);
+            line.ascent = height - 1.0 - 8.0 / 15.0 + leading;
+            line.line_height = original_height.max(line.ascent + line.descent);
+        } else if standalone && rule_count == 1 {
             line.line_height = line.line_height.max(height);
             line.ascent = line.line_height;
             line.descent = 0.0;
@@ -3454,8 +3513,13 @@ fn extract_floating_zones_recorded(
                         .copied()
                         .map(Into::into)
                         .unwrap_or(false.into());
-                    extract_image_zones(
+                    let resolved = resolve_character_offsets(
                         paragraph,
+                        widths.get(block_index).copied().unwrap_or(content_width),
+                        config,
+                    )?;
+                    extract_image_zones(
+                        resolved.as_ref().unwrap_or(paragraph),
                         block_index,
                         if frame.horizontal_frame.is_some() {
                             widths.get(block_index).copied().unwrap_or(content_width)
@@ -3557,13 +3621,7 @@ fn extract_shape_zone(
         content_width
     };
     let x = resolved_x.unwrap_or_else(|| {
-        base_x
-            + match horizontal.and_then(|axis| axis.align.as_deref()) {
-                Some("right" | "outside") => frame_width - shape.width,
-                Some("center") => (frame_width - shape.width) / 2.0,
-                Some("left" | "inside") => 0.0,
-                _ => horizontal.and_then(|axis| axis.pos_offset).unwrap_or(0.0),
-            }
+        base_x + crate::anchor::resolve_axis(horizontal, frame_width - shape.width, true)
     });
     let vertical = position.vertical.as_ref();
     let margin_top = geometry.map_or(0.0, |g| g.margin_top);
@@ -3576,13 +3634,7 @@ fn extract_shape_zone(
         Some("paragraph" | "line") => (0.0, 0.0),
         _ => (0.0, content_height),
     };
-    let y = base_y
-        + match vertical.and_then(|axis| axis.align.as_deref()) {
-            Some("bottom") => frame_height - shape.height,
-            Some("center") => (frame_height - shape.height) / 2.0,
-            Some("top") => 0.0,
-            _ => vertical.and_then(|axis| axis.pos_offset).unwrap_or(0.0),
-        };
+    let y = base_y + crate::anchor::resolve_axis(vertical, frame_height - shape.height, true);
     let distances = shape.wrap_distances.as_ref();
     let left = x - distances.map_or(0.0, |d| d.left);
     let right = x + shape.width + distances.map_or(0.0, |d| d.right);
@@ -3643,6 +3695,94 @@ fn extract_shape_zone(
     });
 }
 
+fn single_strip_text(paragraph: &ParagraphBlock) -> bool {
+    let mut text = false;
+    for run in &paragraph.runs {
+        match run {
+            Run::Image(image) if floats_off_the_line(image) => {}
+            Run::Text(run) if run.text.is_empty() => {}
+            Run::Text(_) if !text => text = true,
+            _ => return false,
+        }
+    }
+    text
+}
+
+// Character offsets use the insertion point before the drawing displaces its own text.
+// Resolve them on the layout copy so wrapping and drawing see the same column offset.
+fn resolve_character_offsets(
+    paragraph: &ParagraphBlock,
+    width: f64,
+    config: &MeasurementConfig,
+) -> Result<Option<ParagraphBlock>, String> {
+    let mut extent = None;
+    let mut resolved = None;
+    for (index, run) in paragraph.runs.iter().enumerate() {
+        let Run::Image(image) = run else { continue };
+        let Some(axis) = image.position.as_ref().and_then(|p| p.horizontal.as_ref()) else {
+            continue;
+        };
+        if axis.relative_to.as_deref() != Some("character")
+            || axis.align.is_some()
+            || !floats_off_the_line(image)
+        {
+            continue;
+        }
+        if extent.is_none() {
+            extent = Some(measure_paragraph(paragraph, width, config)?);
+        }
+        let Some((line_idx, line)) = extent.as_ref().and_then(|m| {
+            m.lines
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, l)| l.head_run <= index)
+        }) else {
+            continue;
+        };
+        let indent = paragraph.attrs.as_ref().and_then(|a| a.indent.as_ref());
+        let (padding, shift) = crate::display_list::line_text_insets(
+            indent.and_then(|i| i.left).unwrap_or_default(),
+            indent.and_then(|i| i.hanging).unwrap_or_default(),
+            indent.and_then(|i| i.first_line).unwrap_or_default(),
+            line_idx == 0,
+            false,
+            0.0,
+        );
+        let mut advance = 0.0;
+        let mut last_ink = 0.0;
+        let mut trimmed = None;
+        for slice in line.bidi_slices.iter().flatten() {
+            let Some(run) = slice.run_index.map(|i| i as usize).filter(|i| *i < index) else {
+                continue;
+            };
+            advance += slice.advance.unwrap_or_default();
+            if let Run::Text(text) = &paragraph.runs[run]
+                && text.text.ends_with(' ')
+            {
+                if trimmed.is_none_or(|(idx, _)| idx != run) {
+                    trimmed = Some((run, text.text.trim_end_matches(' ').encode_utf16().count()));
+                }
+                if let (Some(start), Some((_, end))) = (slice.start_char, trimmed)
+                    && start as usize >= end
+                {
+                    continue;
+                }
+            }
+            last_ink = advance;
+        }
+        let copy = resolved.get_or_insert_with(|| paragraph.clone());
+        if let Run::Image(image) = &mut copy.runs[index]
+            && let Some(h) = image.position.as_mut().and_then(|p| p.horizontal.as_mut())
+        {
+            h.pos_offset =
+                Some(axis.pos_offset.unwrap_or_default() + (padding + shift + last_ink) * 9525.0);
+            h.relative_to = Some("column".into());
+        }
+    }
+    Ok(resolved)
+}
+
 fn extract_image_zones(
     paragraph: &ParagraphBlock,
     block_index: usize,
@@ -3664,8 +3804,33 @@ fn extract_image_zones(
         if !wraps || image.wrap_type.as_deref() == Some("topAndBottom") {
             continue;
         }
+        let square = image.wrap_type.as_deref() == Some("square");
+        let overhang = |key: &str| {
+            if square {
+                rotation_bound(&image.effect_extent, key).unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        };
+        let dist_left = image.dist_left.unwrap_or(12.0) + overhang("left");
+        let dist_right = image.dist_right.unwrap_or(12.0) + overhang("right");
         let top_y = anchored_vertical_top(image.position.as_ref(), image.height, page_geometry);
-        let (left_margin, right_margin) =
+        let position = image.position.as_ref();
+        let full_width_block = square
+            && position
+                .and_then(|p| p.vertical.as_ref())
+                .and_then(|v| v.relative_to.as_deref())
+                == Some("paragraph")
+            && position
+                .and_then(|p| p.horizontal.as_ref())
+                .filter(|h| h.relative_to.as_deref() == Some("column"))
+                .and_then(|h| h.pos_offset)
+                .map(emu_to_pixels)
+                .is_some_and(|x| {
+                    x - dist_left < MIN_WRAP_SEGMENT_WIDTH
+                        && content_width - x - image.width - dist_right < MIN_WRAP_SEGMENT_WIDTH
+                });
+        let (mut left_margin, mut right_margin) =
             if let (Some(frame), Some(page)) = (horizontal_frame, page_geometry) {
                 let geom = crate::display_list::PageFloatGeom {
                     page_width: frame_page_width.unwrap_or(page.page_width),
@@ -3684,11 +3849,16 @@ fn extract_image_zones(
                     0.0,
                     &geom,
                 );
-                let x = frame.margin_left + x - frame.column_x;
+                let x = crate::display_list::clamp_wrapped_float_x(
+                    frame.margin_left + x,
+                    image.width,
+                    image.wrap_type.as_deref(),
+                    geom.page_width,
+                ) - frame.column_x;
                 let (left, right) = if x + image.width / 2.0 < content_width / 2.0 {
-                    (x + image.width + image.dist_right.unwrap_or(12.0), 0.0)
+                    (x + image.width + dist_right, 0.0)
                 } else {
-                    (0.0, content_width - x + image.dist_left.unwrap_or(12.0))
+                    (0.0, content_width - x + dist_left)
                 };
                 clamp_margins(left, right, content_width)
             } else {
@@ -3696,22 +3866,68 @@ fn extract_image_zones(
                     image.position.as_ref(),
                     image.css_float.as_deref(),
                     image.width,
-                    image.dist_left.unwrap_or(12.0),
-                    image.dist_right.unwrap_or(12.0),
+                    dist_left,
+                    dist_right,
                     content_width,
                 )
             };
-        if left_margin <= 0.0 && right_margin <= 0.0 {
+        if !full_width_block && left_margin <= 0.0 && right_margin <= 0.0 {
             continue;
+        }
+        let mut segments = Vec::new();
+        if square
+            && !full_width_block
+            && let Some(wrap) = image.wrap_text.as_deref()
+        {
+            let band = image.width + dist_left + dist_right;
+            let left = if left_margin > 0.0 {
+                left_margin - band
+            } else {
+                content_width - right_margin
+            };
+            let right = left + band;
+            if left >= MIN_WRAP_SEGMENT_WIDTH && content_width - right >= MIN_WRAP_SEGMENT_WIDTH {
+                match wrap {
+                    "left" => (left_margin, right_margin) = (0.0, content_width - left),
+                    "right" => (left_margin, right_margin) = (right, 0.0),
+                    // Strip offsets survive column and section reflow only
+                    // when the picture moves with the text column. Page and
+                    // margin anchors keep their resolved one-sided exclusion.
+                    "bothSides"
+                        if image
+                            .position
+                            .as_ref()
+                            .and_then(|p| p.horizontal.as_ref())
+                            .and_then(|h| h.relative_to.as_deref())
+                            == Some("column") =>
+                    {
+                        segments = vec![
+                            FloatStrip {
+                                left_offset: 0.0,
+                                available_width: left,
+                            },
+                            FloatStrip {
+                                left_offset: right,
+                                available_width: content_width - right,
+                            },
+                        ];
+                        (left_margin, right_margin) = (0.0, 0.0);
+                    }
+                    _ => {}
+                }
+            }
         }
         zones.push(AnchoredFloatingZone {
             zone: FloatingZone {
                 left_margin,
                 right_margin,
-                top_y: top_y - image.dist_top.unwrap_or(0.0),
-                bottom_y: top_y + image.height + image.dist_bottom.unwrap_or(0.0),
-                segments: Vec::new(),
-                full_width_block: false,
+                top_y: top_y - image.dist_top.unwrap_or(0.0) - overhang("top"),
+                bottom_y: top_y
+                    + image.height
+                    + image.dist_bottom.unwrap_or(0.0)
+                    + overhang("bottom"),
+                segments,
+                full_width_block,
             },
             anchor_block_index: block_index,
             margin_relative: is_margin_relative(image.position.as_ref()),
@@ -3865,7 +4081,7 @@ fn table_floating_zone(
         indented
             + table_compat_x_adjust(alignment, table.compatibility_mode, table.cell_margin_left)
     } else {
-        x
+        x + crate::cell_layout::collapsed_grid_offset(table, alignment)
     };
     Some(table_floating_zone_at_x(
         floating,
@@ -3873,6 +4089,7 @@ fn table_floating_zone(
         content_width,
         x,
         column_width,
+        crate::cell_layout::collapsed_table_edges(table),
     ))
 }
 
@@ -3882,8 +4099,11 @@ fn table_floating_zone_at_x(
     content_width: f64,
     x: f64,
     column_width: Option<f64>,
+    (left, right): (f64, f64),
 ) -> FloatingZone {
-    let margin_right_of_table = x + measure.total_width + floating.right_from_text.unwrap_or(12.0);
+    let x = x - left;
+    let outer_width = measure.total_width + left + right;
+    let margin_right_of_table = x + outer_width + floating.right_from_text.unwrap_or(12.0);
     let margin_left_of_table = content_width - x + floating.left_from_text.unwrap_or(12.0);
     let main_text_on_right = x < content_width / 2.0;
     let text_on_right = column_width
@@ -3913,8 +4133,7 @@ fn table_floating_zone_at_x(
             main_margin >= width.max(1.0)
         })
         .and_then(|width| {
-            let (left_space, right_space) =
-                table_wrap_gaps(floating, measure.total_width, width, x);
+            let (left_space, right_space) = table_wrap_gaps(floating, outer_width, width, x);
             (left_space >= MIN_WRAP_SEGMENT_WIDTH || right_space >= MIN_WRAP_SEGMENT_WIDTH)
                 .then_some(right_space >= left_space)
         })
@@ -4098,6 +4317,9 @@ fn measure_shape(
     config: &MeasurementConfig,
     in_table_cell: bool,
 ) -> Result<ShapeExtent, String> {
+    // A floating drawing is positioned and clipped by its host cell,
+    // but its text wraps against the drawing's own inner frame.
+    let in_table_cell = in_table_cell && !anchored_shape(shape);
     let properties = shape.text_body_properties.as_ref();
     let stroke = shape
         .stroke
@@ -4140,6 +4362,37 @@ fn measure_shape(
         })
         .transpose()?
         .unwrap_or_default();
+    // For a vertical, shape-to-fit text box the authored height fixes
+    // the line length and the sum of the placed lines sets its width.
+    if shape.text_box
+        && anchored_shape(shape)
+        && matches!(vertical, Some("vertical" | "vertical270"))
+        && properties
+            .and_then(|p| p.get("autoFit"))
+            .and_then(Value::as_str)
+            == Some("shape")
+        && let Some(paragraphs) = &shape.inner_text
+        && !inner_measures.is_empty()
+    {
+        let mut flow = crate::header_footer::HeaderFooterFlow::default();
+        for (paragraph, measured) in paragraphs.iter().zip(&inner_measures) {
+            let spacing = paragraph
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.spacing.as_ref());
+            let before = spacing.and_then(|v| v.before).unwrap_or(0.0);
+            let after = spacing.and_then(|v| v.after).unwrap_or(0.0);
+            flow.place(
+                (measured.total_height - before - after).max(0.0),
+                before,
+                after,
+            );
+        }
+        let width = flow.height() + left + right;
+        if width.is_finite() && width > 0.0 {
+            shape.width = width;
+        }
+    }
     shape.inner_measures = Some(inner_measures.clone());
     for child in &mut shape.children {
         measure_shape(child, config, in_table_cell)?;
@@ -4162,6 +4415,11 @@ fn measure_cell_blocks_with_table_floats(
     let mut y = 0.0_f64;
     let mut previous_after = 0.0_f64;
     for block in blocks {
+        // A leading floating table has not opened a paragraph in flow.
+        // The first text still starts at the cell's top inset.
+        if y == 0.0 && !zones.is_empty() {
+            crate::paragraph_spacing::suppress_document_auto_before(block);
+        }
         let spacing = match &*block {
             LayoutBlock::Paragraph(paragraph) => paragraph
                 .attrs
@@ -4209,7 +4467,8 @@ fn measure_cell_blocks_with_table_floats(
                 measure.total_width,
                 content_width,
             );
-            let mut zone = table_floating_zone_at_x(floating, measure, content_width, x, None);
+            let mut zone =
+                table_floating_zone_at_x(floating, measure, content_width, x, None, (0.0, 0.0));
             zone.top_y += y;
             zone.bottom_y += y;
             zones.push(zone);
@@ -4342,6 +4601,16 @@ fn cell_content_widths(
                 }
                 crate::typed_measure::intrinsic_widths(paragraph, content_width, config)?
             }
+            LayoutBlock::Table(child)
+                if child.floating.is_none() && child.width_type.as_deref() == Some("dxa") =>
+            {
+                let width = crate::table_grid::resolve_table_width_px(
+                    child.width,
+                    Some("dxa"),
+                    content_width,
+                )?;
+                (width, width)
+            }
             LayoutBlock::Table(_) => return None,
             LayoutBlock::Image(image) if image.anchor.is_none() => (image.width, image.width),
             LayoutBlock::Shape(shape) if !anchored_shape(shape) => (shape.width, shape.width),
@@ -4404,7 +4673,7 @@ fn floating_image_run(image: &crate::types::ImageRun) -> bool {
 }
 
 /// The drawn left border that painting insets a first-column cell's content by
-/// without narrowing it, so intrinsic widths can't size that cell.
+/// without narrowing it. An inset wider than the padding can displace content.
 fn left_border_inset(cell: &crate::types::TableCell) -> f64 {
     cell.borders
         .as_ref()
@@ -4448,7 +4717,8 @@ fn table_content_widths(
                     .enumerate()
                     .map(|(cell_index, cell)| {
                         if (cell_index == 0 || table.bidi == Some(true))
-                            && left_border_inset(cell) > 0.0
+                            && left_border_inset(cell)
+                                > cell.padding.as_ref().map_or(0.0, |p| p.left)
                         {
                             return None;
                         }
@@ -4853,6 +5123,55 @@ impl TableCellMeasurement<'_> {
                 measure_table_with_compat_shift(table, width, self, apply_compat_shift)
                     .map(BlockExtent::Table)
             }
+            LayoutBlock::Paragraph(paragraph) => {
+                // A square picture that leaves less than a usable strip
+                // across the cell pushes its own text below the picture.
+                // Its offset is relative to the original paragraph top.
+                let mut zones = Vec::new();
+                for run in &paragraph.runs {
+                    let Run::Image(image) = run else { continue };
+                    if image.wrap_type.as_deref() != Some("square")
+                        || image.layout_in_cell == Some(false)
+                        || width - image.width >= MIN_WRAP_SEGMENT_WIDTH
+                        || image
+                            .position
+                            .as_ref()
+                            .and_then(|p| p.vertical.as_ref())
+                            .and_then(|v| v.relative_to.as_deref())
+                            != Some("paragraph")
+                    {
+                        continue;
+                    }
+                    let top = anchored_vertical_top(image.position.as_ref(), image.height, None)
+                        + context.cumulative_y;
+                    zones.push(FloatingZone {
+                        left_margin: 0.0,
+                        right_margin: 0.0,
+                        top_y: top - image.dist_top.unwrap_or(0.0),
+                        bottom_y: top + image.height + image.dist_bottom.unwrap_or(0.0),
+                        segments: Vec::new(),
+                        full_width_block: true,
+                    });
+                }
+                if zones.is_empty()
+                    || !paragraph
+                        .runs
+                        .iter()
+                        .any(|run| matches!(run, Run::Text(text) if !text.text.is_empty()))
+                {
+                    return measure_block_with_context(block, width, self.config, context);
+                }
+                zones.extend_from_slice(context.floating_zones.unwrap_or_default());
+                measure_block_with_context(
+                    block,
+                    width,
+                    self.config,
+                    ParagraphMeasureContext {
+                        floating_zones: Some(&zones),
+                        ..context
+                    },
+                )
+            }
             _ => measure_block_with_context(block, width, self.config, context),
         }
     }
@@ -5144,6 +5463,12 @@ fn measure_table_with_compat_shift(
                     }
                     previous_paragraph = Some(current);
                 }
+                if let LayoutBlock::Paragraph(paragraph) = block
+                    && let Some(bottom) = crate::cell_layout::paragraph_picture_bottom(paragraph)
+                {
+                    float_bottom =
+                        float_bottom.max(content_height + previous_after.max(gap_before) + bottom);
+                }
                 content_height += previous_after.max(gap_before) + visual - before - after;
                 previous_after = after;
             }
@@ -5166,20 +5491,17 @@ fn measure_table_with_compat_shift(
                 Some(cell_bands[row_index][cell_index])
             };
             measured_cell.top_band = band;
-            let padding_height = match band {
-                Some(band) => pad_top.max(band) + pad_bottom,
-                None => pad_top + pad_bottom,
-            };
+            let top_space = pad_top
+                + band.map_or(0.0, |width| {
+                    crate::cell_layout::floating_top_inset(table.layout_era(), width, pad_top)
+                });
+            let padding_height = top_space + pad_bottom;
             measured_cell.height =
                 (content_height + previous_after).max(float_bottom) + padding_height;
             if source_cell.row_span.unwrap_or(1.0) <= 1.0 {
                 max_height = max_height.max(measured_cell.height);
                 max_padding_height = max_padding_height.max(padding_height);
-                if let Some(band) = band {
-                    max_top_space = max_top_space.max(pad_top.max(band));
-                } else {
-                    max_top_space = max_top_space.max(pad_top);
-                }
+                max_top_space = max_top_space.max(top_space);
             }
             max_padding_bottom = max_padding_bottom.max(pad_bottom);
             if band.is_none() {
@@ -5385,6 +5707,9 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
     else {
         return extent_height(measure);
     };
+    if crate::cell_layout::paragraph_picture_bottom(paragraph).is_some() {
+        return extent.total_height;
+    }
     let attrs = paragraph.attrs.as_ref();
     if attrs.is_some_and(|attrs| attrs.leading_inline_box.is_some()) {
         return extent.total_height;
@@ -5399,7 +5724,13 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
         .collect();
     let image_only = !non_empty.is_empty()
         && non_empty.iter().all(|run| match run {
-            Run::Image(image) => image.inline_math.is_none(),
+            Run::Image(image) => {
+                image.inline_math.is_none()
+                    && !crate::cell_layout::cell_overlay_drawing(
+                        image.position.is_some(),
+                        image.wrap_type.as_deref(),
+                    )
+            }
             Run::Reserved(_) => true,
             _ => false,
         });
@@ -5457,7 +5788,7 @@ fn cell_top_border(cell: &crate::types::TableCell) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn cell_border_height(cell: &crate::types::TableCell) -> f64 {
+pub(crate) fn cell_border_height(cell: &crate::types::TableCell) -> f64 {
     cell.borders.as_ref().map_or(0.0, |borders| {
         borders
             .top
@@ -5507,6 +5838,16 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn explicit_sc_family_retains_han_coverage_under_korean_language_defaults() {
+        let mut requirements = BTreeMap::new();
+        let languages = ["cjk-kr".to_owned()];
+        for _ in 0..2 {
+            add_font_requirement("Heiti SC", false, false, &languages, &mut requirements);
+        }
+        assert_eq!(requirements["heiti sc|0|0"].scripts, ["cjk-kr", "cjk-sc"]);
     }
 
     #[test]
@@ -6526,6 +6867,57 @@ mod tests {
     }
 
     #[test]
+    fn column_relative_square_image_clears_its_anchor_only_when_both_sides_are_blocked() {
+        for (x, clear) in [(-30, true), (120, false), (-200, false)] {
+            let paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "kind": "paragraph", "id": "p",
+                "runs": [{"kind":"image", "src":"image", "width":420, "height":200,
+                    "wrapType":"square", "wrapText":"bothSides",
+                    "position":{"horizontal":{"relativeTo":"column", "posOffset":x * 9525},
+                                "vertical":{"relativeTo":"paragraph", "posOffset":10 * 9525}}}]
+            }))
+            .unwrap();
+            let mut zones = Vec::new();
+            extract_image_zones(&paragraph, 0, 360.0, None, None, None, &mut zones);
+            assert_eq!(zones.iter().any(|z| z.zone.full_width_block), clear);
+        }
+    }
+
+    #[test]
+    fn square_image_wraps_both_sides_only_when_both_strips_have_room() {
+        let anchored_zone = |wrap: &str, x: i64, relative: &str| {
+            let paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "kind": "paragraph", "id": "p",
+                "runs": [{"kind":"image", "src":"logo", "width":120, "height":60,
+                    "wrapType":"square", "wrapText":wrap, "distLeft":6, "distRight":8,
+                    "effectExtent":{"top":20, "bottom":16},
+                    "position":{"horizontal":{"relativeTo":relative, "posOffset":x * 9525},
+                                "vertical":{"relativeTo":"paragraph", "posOffset":381000}}}]
+            }))
+            .unwrap();
+            let mut zones = Vec::new();
+            extract_image_zones(&paragraph, 0, 360.0, None, None, None, &mut zones);
+            zones.pop().unwrap().zone
+        };
+        for relative in ["page", "margin"] {
+            let fixed = anchored_zone("bothSides", 64, relative);
+            assert!(fixed.segments.is_empty());
+            assert_eq!(fixed.left_margin, 192.0);
+        }
+        let zone = |wrap: &str, x: i64| anchored_zone(wrap, x, "column");
+        let both = zone("bothSides", 64);
+        assert_eq!((both.top_y, both.bottom_y), (20.0, 116.0));
+        assert_eq!(both.segments.len(), 2);
+        assert_eq!(both.segments[0].available_width, 58.0);
+        assert_eq!(both.segments[1].left_offset, 192.0);
+        assert!(zone("bothSides", 15).segments.is_empty());
+        assert!(zone("largest", 64).segments.is_empty());
+        assert_eq!(zone("left", 64).right_margin, 302.0);
+        assert_eq!(zone("right", 224).left_margin, 0.0);
+        assert_eq!(zone("right", 184).left_margin, 312.0);
+    }
+
+    #[test]
     fn wrapped_sections_extract_image_zones_at_the_current_section_width() {
         let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
             {"kind": "paragraph", "id": "cover", "runs": []},
@@ -6741,6 +7133,46 @@ mod tests {
             let zone = &flow.paragraph_zones[&2][0];
             assert_eq!((zone.left_margin, zone.right_margin), switched);
         }
+    }
+
+    #[test]
+    fn square_picture_spanning_a_cell_pushes_its_text_past_the_bottom_edge() {
+        let font = crate::register_measure_font(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let config = MeasurementConfig {
+            font_chains: BTreeMap::from([("liberation sans|0|0".to_owned(), vec![font])]),
+            defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
+            ..Default::default()
+        };
+        let skip = |width: f64, wrap: &str, in_cell: bool, offset: i64| {
+            let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+                "kind":"paragraph", "id":"cell", "runs":[
+                    {"kind":"image", "src":"photo", "width":width, "height":40,
+                     "wrapType":wrap, "distBottom":3, "layoutInCell":in_cell,
+                     "position":{"horizontal":{"relativeTo":"column","posOffset":0},
+                                 "vertical":{"relativeTo":"paragraph","posOffset":offset * 9525}}},
+                    {"kind":"text", "text":"caption"}
+                ]
+            }]))
+            .unwrap();
+            let measurement = TableCellMeasurement {
+                config: &config,
+                suppress_contextual_spacing: false,
+            };
+            let measured = measurement.measure_cell(&mut blocks, 180.0).unwrap();
+            let BlockExtent::Paragraph(paragraph) = &measured[0] else {
+                panic!()
+            };
+            paragraph.lines[0].float_skip_before.unwrap_or_default()
+        };
+        assert_eq!(skip(180.0, "square", true, 6), 49.0);
+        assert_eq!(skip(170.0, "square", true, 0), 43.0);
+        assert_eq!(skip(80.0, "square", true, 0), 0.0);
+        assert_eq!(skip(180.0, "square", true, 36), 0.0);
+        assert_eq!(skip(180.0, "behind", true, 0), 0.0);
+        assert_eq!(skip(180.0, "square", false, 0), 0.0);
     }
 
     #[test]
@@ -7351,6 +7783,56 @@ mod tests {
     }
 
     #[test]
+    fn vertical_auto_fit_text_boxes_follow_measured_columns() {
+        let font_id = crate::register_measure_font(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let config = MeasurementConfig {
+            font_chains: BTreeMap::from([("liberation sans|0|0".to_owned(), vec![font_id])]),
+            defaults: json!({"fontFamily":"Liberation Sans","fontSize":12}),
+            ..MeasurementConfig::default()
+        };
+        for (vertical, fit, width, resize) in [
+            ("vertical", "shape", 200.0, true),
+            ("vertical270", "shape", 12.0, true),
+            ("vertical", "none", 200.0, false),
+            ("horizontal", "shape", 200.0, false),
+        ] {
+            let mut blocks:Vec<LayoutBlock>=serde_json::from_value(json!([{
+                "kind":"shape","id":"shape","shapeType":"rect","geometryPath":[],"children":[],
+                "width":width,"height":70,"textBox":true,"wrapType":"square",
+                "position":{"horizontal":{"relativeTo":"column","posOffset":0},
+                            "vertical":{"relativeTo":"paragraph","posOffset":0}},
+                "textBodyProperties":{"vertical":vertical,"autoFit":fit,
+                    "margins":{"left":3,"right":4,"top":5,"bottom":2}},
+                "innerText":[
+                    {"kind":"paragraph","id":"first","attrs":{"spacing":{"after":8}},"runs":[{"kind":"text","text":"One two three four"}]},
+                    {"kind":"paragraph","id":"next","attrs":{"spacing":{"before":6}},"runs":[{"kind":"text","text":"Other"}]}
+                ]
+            }])).unwrap();
+            let measured =
+                measure_blocks_with_floats(&mut blocks, &[300.0], &config, None).unwrap();
+            let BlockExtent::Shape(measure) = &measured[0] else {
+                panic!()
+            };
+            let text = measure.inner_measures.as_ref().unwrap();
+            assert_eq!(measure.height, 70.0);
+            if resize {
+                assert!(text[0].lines.len() > 1);
+                assert!(
+                    (measure.width - (text[0].total_height + text[1].total_height - 6.0 + 7.0))
+                        .abs()
+                        < 1e-6
+                );
+                assert_eq!(measure.width > width, width < 20.0);
+            } else {
+                assert_eq!(measure.width, width);
+            }
+        }
+    }
+
+    #[test]
     fn anchored_shapes_exclude_body_text_without_advancing_the_cursor() {
         let font_id = crate::register_measure_font(include_bytes!(
             "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
@@ -7668,6 +8150,17 @@ mod tests {
         assert_eq!(height(cell_blocks(Some(anchor("inFront")))), plain);
         assert_eq!(height(cell_blocks(Some(anchor("behind")))), plain);
         assert_eq!(height(cell_blocks(Some(anchor("square")))), plain + 40.0);
+        // A floating picture and the text below its anchor occupy the same
+        // vertical band. The offset is in EMUs, the extent in pixels.
+        let picture = |h: f64| {
+            json!({"kind":"paragraph","id":"photo","runs":[{
+                "kind":"image","src":"","width":40,"height":h,"wrapType":"square",
+                "position":{"vertical":{"relativeTo":"paragraph","posOffset":95250}}
+            }]})
+        };
+        assert_eq!(height(cell_blocks(Some(picture(100.0)))), 110.0);
+        let short = height(cell_blocks(Some(picture(1.0))));
+        assert!(short > plain && short < 110.0);
     }
 
     /// A wrap-only anchor must not slide the frame out from under a band
@@ -8462,6 +8955,37 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_floating_row_borders_do_not_absorb_cell_padding() {
+        for padding in [0.0, 0.5, 5.0] {
+            let row = |id, rule, height| {
+                json!({
+                    "id":id, "height":height, "heightRule":rule, "cells":[{
+                        "id":id, "padding":{"top":padding,"bottom":3,"left":0,"right":0},
+                        "borders":{"top":{"width":1},"bottom":{"width":2}},
+                        "blocks":[{"kind":"image","id":id,"src":"","width":10,"height":16}]
+                    }]
+                })
+            };
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":"table", "columnWidths":[100],
+                "floating":{"horzAnchor":"text","vertAnchor":"text","tblpX":0,"tblpY":0},
+                "rows":[row(0, "auto", 0), row(1, "atLeast", 40), row(2, "exact", 30)]
+            }))
+            .unwrap();
+            let measured = measure_table(&mut table, 100.0, &MeasurementConfig::default()).unwrap();
+            assert_eq!(measured.rows[0].height, 20.0 + padding);
+            assert_eq!(measured.rows[1].height, 45.0 + padding);
+            assert_eq!(measured.rows[2].height, 30.0);
+            assert_eq!(measured.total_height, 97.0 + 2.0 * padding);
+            table.compatibility_mode = Some(15);
+            let modern = measure_table(&mut table, 100.0, &MeasurementConfig::default()).unwrap();
+            assert_eq!(modern.rows[0].height, 19.0 + padding.max(1.0));
+            assert_eq!(modern.rows[1].height, 43.0 + padding.max(2.0));
+            assert_eq!(modern.rows[2].height, 30.0);
+        }
+    }
+
+    #[test]
     fn minimum_row_height_reserves_cell_margins_outside_the_content_minimum() {
         for (minimum, content, expected) in [(40, 16, 57.0), (80, 16, 97.0), (40, 60, 77.0)] {
             let mut table: TableBlock = serde_json::from_value(json!({
@@ -9006,6 +9530,33 @@ mod tests {
     }
 
     #[test]
+    fn floating_shape_text_wraps_in_its_own_frame_inside_a_cell() {
+        let fonts = crate::MeasureFonts::default();
+        let _fonts = fonts.enter();
+        let config = cache_measurement_config();
+        let mut shape: ShapeBlock = serde_json::from_value(json!({
+            "id":"float", "shapeType":"rect", "width":100, "height":60,
+            "geometryPath":[], "children":[], "wrapType":"inFront", "layoutInCell":true,
+            "position":{"horizontal":{"relativeTo":"column","posOffset":0},
+                        "vertical":{"relativeTo":"paragraph","posOffset":0}},
+            "innerText":[paragraph_with_tall_plain_space()]
+        }))
+        .unwrap();
+        let height = |shape: &mut ShapeBlock, in_cell| {
+            measure_shape(shape, &config, in_cell)
+                .unwrap()
+                .inner_measures
+                .unwrap()[0]
+                .total_height
+        };
+        let independent = height(&mut shape, false);
+        assert_eq!(height(&mut shape, true), independent);
+        shape.wrap_type = Some("inline".into());
+        shape.position = None;
+        assert!(height(&mut shape, true) > independent);
+    }
+
+    #[test]
     fn table_cell_inline_shapes_keep_the_tall_space_line_box_after_body_measurement() {
         let fonts = crate::MeasureFonts::default();
         let _fonts = fonts.enter();
@@ -9137,6 +9688,31 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_overlay_reserves_its_anchor_line_but_not_its_image_height() {
+        let measure: BlockExtent = serde_json::from_value(json!({
+            "kind":"paragraph","totalHeight":14,"lines":[{
+                "headRun":0,"headChar":0,"tailRun":0,"tailChar":1,
+                "width":10,"ascent":10,"descent":4,"lineHeight":14
+            }]
+        }))
+        .unwrap();
+        for (wrap, expected) in [("behind", 14.0), ("inFront", 14.0), ("square", 80.0)] {
+            let block: LayoutBlock = serde_json::from_value(json!({
+                "kind":"paragraph","id":"picture","runs":[
+                    {"kind":"image","src":"","width":30,"height":80,
+                        "displayMode":"float","position":{},"wrapType":wrap}
+                ]
+            }))
+            .unwrap();
+            assert_eq!(
+                table_cell_block_height(&block, &measure),
+                expected,
+                "{wrap}"
+            );
+        }
+    }
+
+    #[test]
     fn rotated_images_mixed_with_text_keep_the_measured_line_height() {
         let block: LayoutBlock = serde_json::from_value(json!({
             "kind":"paragraph","id":"paragraph","runs":[
@@ -9181,6 +9757,30 @@ mod tests {
             })
         ));
         assert!(matches!(measured[2], BlockExtent::PageBreak));
+    }
+
+    #[test]
+    fn field_result_adds_scripts_only_to_its_font_chain() {
+        let blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+            "kind":"paragraph", "id":"p", "runs":[
+                {"kind":"text", "text":"Code", "fontFamily":"Latin"},
+                {"kind":"field", "fieldType":"OTHER", "fallback":"章節 บท",
+                 "language":{"eastAsia":"zh-TW"}, "fontFamily":"Body"},
+                {"kind":"field", "fieldType":"PAGE", "fallback":"7", "fontFamily":"Number"}
+            ]
+        }]))
+        .unwrap();
+        let requirements = collect_font_requirements(&blocks, "Calibri");
+        let scripts = |family: &str| {
+            &requirements
+                .iter()
+                .find(|r| r.family == family)
+                .unwrap()
+                .scripts
+        };
+        assert_eq!(scripts("Body"), &["cjk-tc", "thai"]);
+        assert!(scripts("Latin").is_empty());
+        assert!(scripts("Number").is_empty());
     }
 
     #[test]

@@ -25,19 +25,43 @@ pub struct TableRowBreakInfo {
     pub break_offsets: Vec<Vec<f64>>,
 }
 
-/// Inserts with SameValueZero semantics: NaN equals NaN and +0 equals -0.
-fn add_unique(offsets: &mut Vec<f64>, value: f64) {
-    let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
-    if !offsets.iter().any(|&existing| same(existing, value)) {
-        offsets.push(value);
+/// A cut is valid at either endpoint, never strictly inside a kept range.
+/// Sweep the ranges once in order of their starts. A tall cell can have
+/// thousands of lines, including overlaps from several neighboring cells.
+fn clean_break_offsets(mut offsets: Vec<f64>, mut ranges: Vec<(f64, f64)>, end: f64) -> Vec<f64> {
+    offsets.retain(|offset| *offset > 0.0 && *offset < end);
+    if !offsets.is_empty() {
+        offsets.sort_unstable_by(f64::total_cmp);
+        offsets.dedup();
+        let last = ranges
+            .iter()
+            .fold(f64::NEG_INFINITY, |last, &(_, bottom)| last.max(bottom));
+        ranges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut ranges = ranges
+            .into_iter()
+            .filter(|(top, _)| !top.is_nan())
+            .peekable();
+        let mut through = f64::NEG_INFINITY;
+        offsets.retain(|&offset| {
+            while let Some((_, bottom)) = ranges.next_if(|&(top, _)| top < offset) {
+                through = through.max(bottom);
+            }
+            offset < last && through <= offset
+        });
     }
+    if !end.is_nan() {
+        offsets.push(end);
+    }
+    offsets
 }
 
 fn cell_unbreakable_ranges(
     blocks: &[LayoutBlock],
     measures: &[BlockExtent],
     start_y: f64,
+    nested_breaks: &mut Vec<f64>,
     paragraph_rules: bool,
+    nested_lines: bool,
 ) -> Vec<(f64, f64)> {
     let mut ranges = Vec::new();
     let mut y = start_y;
@@ -107,10 +131,62 @@ fn cell_unbreakable_ranges(
         }
         if let Some(height) = height {
             y += previous_after;
-            if let Some(LayoutBlock::Table(table)) = block
-                && let Some(offset) = nested_table_float_offset(table.floating.as_ref())
+            if let (Some(LayoutBlock::Table(table)), BlockExtent::Table(extent)) = (block, measure)
             {
-                ranges.push((y + offset, y + offset + height));
+                let offset = nested_table_float_offset(table.floating.as_ref());
+                let top = y + offset.unwrap_or_default();
+                let mut boundary = top;
+                let mut group_top = top;
+                let mut keep_until = 0;
+                // If a nested row cannot fit even a fresh column, pass its
+                // whole-line boundaries up through unmerged enclosing cells.
+                // Merged rows and headers still move as groups.
+                let nested =
+                    nested_lines.then(|| row_break_info(table, extent, BreakMode::Oversized));
+                // A clipped outer cell can show consecutive groups of inner
+                // rows. Do not cut through a merge or detach a header band.
+                for (r, row) in extent.rows.iter().enumerate() {
+                    let Some(source) = table.rows.get(r) else {
+                        break;
+                    };
+                    let spans_from_above = keep_until > r;
+                    for cell in &source.cells {
+                        let span = cell.row_span.unwrap_or(1.0).max(1.0) as usize;
+                        keep_until = keep_until.max(r.saturating_add(span));
+                    }
+                    let keep = source.cells.first().is_some_and(|cell| {
+                        matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(p))
+                            if p.attrs.as_ref().and_then(|a| a.keep_next) == Some(true))
+                    });
+                    if let Some(inner) = nested.as_ref()
+                        && source.is_header != Some(true)
+                        && !spans_from_above
+                        && r + 1 >= keep_until
+                    {
+                        for &line in &inner.break_offsets[r] {
+                            if line < row.height {
+                                let cut = boundary + line;
+                                nested_breaks.push(cut);
+                                ranges.push((group_top, cut));
+                                group_top = cut;
+                            }
+                        }
+                    }
+                    boundary += row.height;
+                    if r + 1 < extent.rows.len()
+                        && r + 1 >= keep_until
+                        && source.is_header != Some(true)
+                        && !keep
+                    {
+                        nested_breaks.push(boundary);
+                        ranges.push((group_top, boundary));
+                        group_top = boundary;
+                    }
+                }
+                ranges.push((group_top, top + height));
+                if offset.is_none() {
+                    y += height;
+                }
                 previous_after = 0.0;
                 continue;
             }
@@ -127,12 +203,12 @@ fn cell_unbreakable_ranges(
 /// a break is allowed to snap to, where widow/orphan control and `keepLines`
 /// allow one.
 pub fn build_table_row_break_info(block: &TableBlock, measure: &TableExtent) -> TableRowBreakInfo {
-    row_break_info(block, measure, true)
+    row_break_info(block, measure, BreakMode::Paragraphs)
 }
 
 /// A table's row break geometry under the paragraph rules, with every
 /// whole-line bottom built on first use for a row those rules leave no break
-/// in a whole column, which Word then breaks at any line. A floating table
+/// in a whole column, which Word then breaks at any line. A legacy floating table
 /// keeps whole-line breaks throughout.
 /// Whether row `r`'s `w:trHeight` minimum, not its cells' content, sets its
 /// measured height. A row a vertically merged cell covers can grow with that
@@ -192,6 +268,25 @@ fn cell_has_drawing(blocks: &[LayoutBlock]) -> bool {
     })
 }
 
+// In compatibility mode 15, floating rows honor paragraph break rules
+// until the kept content itself exceeds a fresh column.
+#[derive(Clone, Copy)]
+enum BreakMode {
+    Paragraphs,
+    LegacyFloat,
+    Oversized,
+}
+
+impl BreakMode {
+    fn kept(block: &TableBlock) -> Self {
+        if block.floating.is_none() || block.layout_era() == crate::types::WordLayoutEra::Word2013 {
+            Self::Paragraphs
+        } else {
+            Self::LegacyFloat
+        }
+    }
+}
+
 pub(crate) struct RowBreaks<'a> {
     block: &'a TableBlock,
     measure: &'a TableExtent,
@@ -206,7 +301,7 @@ impl<'a> RowBreaks<'a> {
         Self {
             block,
             measure,
-            kept: row_break_info(block, measure, block.floating.is_none()),
+            kept: row_break_info(block, measure, BreakMode::kept(block)),
             lines: OnceCell::new(),
             cells: OnceCell::new(),
             every_cell_starts: Cell::new(true),
@@ -226,7 +321,7 @@ impl<'a> RowBreaks<'a> {
 
     pub(crate) fn lines(&self) -> &TableRowBreakInfo {
         self.lines
-            .get_or_init(|| row_break_info(self.block, self.measure, false))
+            .get_or_init(|| row_break_info(self.block, self.measure, BreakMode::Oversized))
     }
 
     fn cells(&self, row: usize) -> Option<&[CellBreaks]> {
@@ -276,7 +371,7 @@ impl<'a> RowBreaks<'a> {
                                     1,
                                     r,
                                     &self.kept.row_tops,
-                                    self.block.floating.is_none(),
+                                    BreakMode::kept(self.block),
                                 );
                                 let lines = cell_row_geometry(
                                     self.block,
@@ -286,13 +381,13 @@ impl<'a> RowBreaks<'a> {
                                     1,
                                     r,
                                     &self.kept.row_tops,
-                                    false,
+                                    BreakMode::Oversized,
                                 );
                                 let end = kept.end.min(measured.height).max(0.0);
                                 Some(CellBreaks {
-                                    kept: cell_offsets(&kept, end),
-                                    lines: cell_offsets(&lines, end),
                                     start: kept.ranges.first().map_or(end, |&(top, _)| top),
+                                    kept: clean_break_offsets(kept.offsets, kept.ranges, end),
+                                    lines: clean_break_offsets(lines.offsets, lines.ranges, end),
                                     aligned: matches!(
                                         cell.vertical_align.as_deref(),
                                         Some("center" | "bottom")
@@ -599,26 +694,6 @@ pub(crate) struct CellRowSlice {
     pub(crate) gap_only: bool,
 }
 
-fn cell_offsets(geometry: &CellRowGeometry, end: f64) -> Vec<f64> {
-    let mut offsets: Vec<_> = geometry
-        .offsets
-        .iter()
-        .copied()
-        .filter(|offset| {
-            *offset > 0.0
-                && *offset < end
-                && geometry.ranges.iter().any(|(_, bottom)| *bottom > *offset)
-                && !geometry
-                    .ranges
-                    .iter()
-                    .any(|(top, bottom)| *offset > *top && *offset < *bottom)
-        })
-        .collect();
-    add_unique(&mut offsets, end);
-    offsets.sort_by(f64::total_cmp);
-    offsets
-}
-
 struct CellRowGeometry {
     offsets: Vec<f64>,
     ranges: Vec<(f64, f64)>,
@@ -634,7 +709,7 @@ fn cell_row_geometry(
     row_span: usize,
     r: usize,
     row_tops: &[f64],
-    paragraph_rules: bool,
+    mode: BreakMode,
 ) -> CellRowGeometry {
     // OOXML TableNormal defaults top padding to zero.
     let pad_top = cell.padding.as_ref().map(|p| p.top).unwrap_or(0.0);
@@ -647,7 +722,7 @@ fn cell_row_geometry(
     let exact = block.rows[source_row].is_exact_height();
     let border_top = if block.cell_spacing.unwrap_or(0.0) <= 0.0 && !exact {
         match measured.top_band {
-            Some(band) => (band - pad_top).max(0.0),
+            Some(band) => crate::cell_layout::floating_top_inset(block.layout_era(), band, pad_top),
             None => crate::cell_layout::cell_top_inset(
                 top,
                 source_row == 0,
@@ -669,12 +744,26 @@ fn cell_row_geometry(
         } else {
             border_width(cell.borders.as_ref().and_then(|b| b.bottom.as_ref()))
         };
-    let layout = layout_cell_content(Some(&cell.blocks), Some(&measured.blocks), pad_top);
+    let mut layout = layout_cell_content(Some(&cell.blocks), Some(&measured.blocks), pad_top);
     let cell_end = (source_row + row_span).min(row_tops.len() - 1);
     let cell_height = row_tops[cell_end] - row_tops[source_row];
+    // With an authored minimum, a single centered line that fits the
+    // minimum aligns within the first slice. Without one the measured
+    // row governs its position, even when a neighboring cell splits.
+    let compact = row_span == 1
+        && cell.vertical_align.as_deref() == Some("center")
+        && block.rows[source_row].height_rule.as_deref() != Some("auto")
+        && block.rows[source_row]
+            .height
+            .is_some_and(|h| h > 0.0 && h >= measured.height)
+        && matches!(measured.blocks.as_slice(), [BlockExtent::Paragraph(p)] if p.lines.len() == 1);
     let content_offset = border_top
         + cell_vertical_offset(
-            cell.vertical_align.as_deref(),
+            if compact {
+                None
+            } else {
+                cell.vertical_align.as_deref()
+            },
             cell_height,
             measured.height,
             layout.content_height,
@@ -683,13 +772,54 @@ fn cell_row_geometry(
         );
     let shift = row_tops[r] - row_tops[source_row];
 
+    let mut ranges = cell_unbreakable_ranges(
+        &cell.blocks,
+        &measured.blocks,
+        pad_top,
+        &mut layout.flat_bottoms,
+        matches!(mode, BreakMode::Paragraphs),
+        matches!(mode, BreakMode::Oversized) && row_span == 1,
+    );
+    // A split between ordinary paragraphs consumes space-after with
+    // the closing paragraph. Otherwise the next page would receive
+    // leading whitespace from a paragraph that already ended.
+    if row_span == 1
+        && block.floating.is_some()
+        && cell.blocks.len() > 1
+        && cell
+            .blocks
+            .iter()
+            .all(|b| matches!(b, LayoutBlock::Paragraph(_)))
+    {
+        let mut n = 0;
+        for (tops, paragraph) in layout
+            .line_tops
+            .iter()
+            .zip(&cell.blocks)
+            .take(cell.blocks.len() - 1)
+        {
+            n += tops.len();
+            if let Some(&last) = tops.last()
+                && let LayoutBlock::Paragraph(paragraph) = paragraph
+                && let Some(after) = paragraph
+                    .attrs
+                    .as_ref()
+                    .and_then(|a| a.spacing.as_ref())
+                    .and_then(|s| s.after)
+                    .filter(|after| *after > 0.0)
+            {
+                layout.flat_bottoms[n - 1] += after;
+                ranges.push((last, layout.flat_bottoms[n - 1]));
+            }
+        }
+    }
     CellRowGeometry {
         offsets: layout
             .flat_bottoms
             .iter()
             .map(|b| b + content_offset - shift)
             .collect(),
-        ranges: cell_unbreakable_ranges(&cell.blocks, &measured.blocks, pad_top, paragraph_rules)
+        ranges: ranges
             .into_iter()
             .map(|(top, bottom)| {
                 (
@@ -702,11 +832,7 @@ fn cell_row_geometry(
     }
 }
 
-fn row_break_info(
-    block: &TableBlock,
-    measure: &TableExtent,
-    paragraph_rules: bool,
-) -> TableRowBreakInfo {
+fn row_break_info(block: &TableBlock, measure: &TableExtent, mode: BreakMode) -> TableRowBreakInfo {
     let row_count = measure.rows.len();
     // Pagination uses unrounded row offsets; border painting rounds separately.
     let mut row_tops: Vec<f64> = Vec::with_capacity(row_count + 1);
@@ -741,7 +867,6 @@ fn row_break_info(
         }
         let mut offsets: Vec<f64> = Vec::new();
         let mut unbreakable_ranges: Vec<(f64, f64)> = Vec::new();
-        add_unique(&mut offsets, row_height); // a row boundary is always a clean break
 
         for g in &resolved {
             // Signed arithmetic avoids underflow for a theoretical zero row span.
@@ -770,26 +895,12 @@ fn row_break_info(
                 g.row_span,
                 r,
                 &row_tops,
-                paragraph_rules,
+                mode,
             );
-            for off in geometry.offsets {
-                if off > 0.0 && off < row_height {
-                    add_unique(&mut offsets, off);
-                }
-            }
+            offsets.extend(geometry.offsets);
             unbreakable_ranges.extend(geometry.ranges);
         }
-        offsets.retain(|offset| {
-            *offset == row_height
-                || (unbreakable_ranges
-                    .iter()
-                    .any(|(_, bottom)| *bottom > *offset)
-                    && !unbreakable_ranges
-                        .iter()
-                        .any(|(top, bottom)| *offset > *top && *offset < *bottom))
-        });
-        offsets.sort_by(f64::total_cmp);
-        break_offsets.push(offsets);
+        break_offsets.push(clean_break_offsets(offsets, unbreakable_ranges, row_height));
     }
 
     TableRowBreakInfo {
@@ -949,6 +1060,24 @@ mod tests {
     }
 
     #[test]
+    fn clean_cuts_allow_touching_lines_but_never_cross_another_cells_kept_span() {
+        let offsets = vec![80.0, 20.0, 40.0, 20.0, 60.0, 70.0, 90.0, 0.0, 110.0];
+        let ranges = vec![
+            (40.0, 60.0),
+            (-5.0, 20.0),
+            (60.0, 80.0),
+            (20.0, 40.0),
+            (30.0, 60.0),
+        ];
+        // 40 crosses the last range, 70 crosses the third. 80 and 90
+        // have no content following, but the row end always qualifies.
+        assert_eq!(
+            clean_break_offsets(offsets, ranges, 100.0),
+            [20.0, 60.0, 100.0]
+        );
+    }
+
+    #[test]
     fn keep_next_removes_only_the_paragraph_boundary() {
         for keep_next in [Some(true), Some(false), None] {
             let mut middle = para();
@@ -1010,6 +1139,61 @@ mod tests {
     }
 
     #[test]
+    fn nested_tables_can_split_between_complete_rows_but_not_after_a_header() {
+        let (mut inner, mut extent) = single_cell_table(vec![para()], vec![para_measure(1)], 20.0);
+        inner.rows = vec![inner.rows[0].clone(); 3];
+        inner.rows[0].is_header = Some(true);
+        extent.rows = vec![extent.rows[0].clone(); 3];
+        extent.total_height = 60.0;
+        for offset in [None, Some(5.0)] {
+            let mut nested = serde_json::to_value(&inner).unwrap();
+            nested["kind"] = json!("table");
+            if let Some(y) = offset {
+                nested["floating"] = json!({"vertAnchor":"text","tblpY":y});
+            }
+            let mut measured = serde_json::to_value(&extent).unwrap();
+            measured["kind"] = json!("table");
+            let top = offset.unwrap_or(0.0);
+            let (outer, measure) = single_cell_table(vec![nested], vec![measured], 60.0 + top);
+            let info = build_table_row_break_info(&outer, &measure);
+            assert_eq!(info.break_offsets[0], [40.0 + top, 60.0 + top]);
+        }
+    }
+
+    #[test]
+    fn an_oversized_nested_row_can_yield_its_line_ends_through_two_cells() {
+        let wrap = |mut inner: TableBlock, measure: TableExtent, offset: f64| {
+            let height = measure.total_height + offset;
+            if offset > 0.0 {
+                inner.floating = Some(
+                    serde_json::from_value(json!({
+                        "vertAnchor": "text", "tblpY": offset,
+                    }))
+                    .unwrap(),
+                );
+            }
+            let mut block = serde_json::to_value(inner).unwrap();
+            let mut extent = serde_json::to_value(measure).unwrap();
+            block["kind"] = json!("table");
+            extent["kind"] = json!("table");
+            single_cell_table(vec![block], vec![extent], height)
+        };
+        let (inner, measured) = single_cell_table(vec![para()], vec![para_measure(5)], 100.0);
+        let (middle, measured) = wrap(inner, measured, 5.0);
+        let (outer, extent) = wrap(middle, measured, 0.0);
+        let breaks = RowBreaks::new(&outer, &extent);
+        assert_eq!(breaks.kept.break_offsets[0], [105.0]);
+        assert!(!breaks.kept_oversized(0, 0.0, 105.0));
+        assert!(breaks.kept_oversized(0, 0.0, 60.0));
+        assert_eq!(
+            breaks.lines().break_offsets[0],
+            [25.0, 45.0, 65.0, 85.0, 105.0]
+        );
+        assert_eq!(snap_row_break(breaks.lines(), 0, 0.0, 60.0), 45.0);
+        assert_eq!(snap_row_break(breaks.lines(), 0, 45.0, 60.0), 60.0);
+    }
+
+    #[test]
     fn keep_next_stops_at_nested_tables() {
         let mut kept = para();
         kept["attrs"]["keepNext"] = json!(true);
@@ -1025,6 +1209,21 @@ mod tests {
         );
         let info = build_table_row_break_info(&block, &measure);
         assert_eq!(info.break_offsets[0], vec![20.0, 60.0, 80.0]);
+    }
+
+    #[test]
+    fn modern_floating_rows_honor_widows_until_a_kept_group_exceeds_the_column() {
+        let mut paragraph = para();
+        paragraph["attrs"]["widowControl"] = json!(true);
+        let (mut block, measure) = single_cell_table(vec![paragraph], vec![para_measure(4)], 80.0);
+        block.floating = Some(serde_json::from_value(json!({"vertAnchor":"text"})).unwrap());
+        block.compatibility_mode = Some(15);
+        let breaks = RowBreaks::new(&block, &measure);
+        assert_eq!(breaks.kept.break_offsets[0], vec![40.0, 80.0]);
+        assert_eq!(
+            breaks.lines().break_offsets[0],
+            vec![20.0, 40.0, 60.0, 80.0]
+        );
     }
 
     #[test]

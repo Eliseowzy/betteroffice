@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::drawingml::{ShapeFill, ShapeOutline, Transform2D};
 use crate::image::{
-    Image, ImageCrop, ImageEffect, ImageEffects, ImagePadding, ImagePosition, ImageSize, ImageWrap,
-    PositionAxis, placeholder_image,
+    Image, ImageCrop, ImagePadding, ImagePosition, ImageSize, ImageWrap, PositionAxis,
+    placeholder_image,
 };
 use crate::media::{MediaMap, media_token_index, resolve_image_data};
 use crate::relationships::RelationshipMap;
 use crate::scalars::ColorValue;
+use crate::section::SectionProperties;
+use crate::shape::{Shape, ShapeOffset};
 use crate::text_box::{TextBox, TextBoxBodyProperties};
 use crate::xml::{ParseBudget, XmlElement, namespaces};
 
@@ -231,12 +233,17 @@ pub fn is_watermark_shape(shape: &XmlElement, id_lower: &str) -> bool {
     {
         return true;
     }
-    let image_data = direct_image_data(shape);
-    image_data.is_some_and(|image| {
-        image.attribute(None, "gain").is_some()
-            || image.attribute(Some("o"), "gain").is_some()
-            || image.attribute(None, "blacklevel").is_some()
-    })
+    direct_image_data(shape).is_some_and(has_vml_washout)
+}
+
+// Some writers explicitly store the default VML image adjustments on every
+// picture. The identity transform (gain 1, black level 0) is not a washout.
+fn has_vml_washout(image: &XmlElement) -> bool {
+    let gain = image
+        .attribute(None, "gain")
+        .or_else(|| image.attribute(Some("o"), "gain"));
+    vml_number(gain).is_some_and(|value| value != 1.0)
+        || vml_number(image.attribute(None, "blacklevel")).is_some_and(|value| value != 0.0)
 }
 
 /// Return the ordinary VML image contained by `w:pict`/`w:object`. Watermark
@@ -548,26 +555,6 @@ fn vml_shape_images(
             }
         }
 
-        let gain = image_data
-            .attribute(None, "gain")
-            .and_then(parse_javascript_float_prefix);
-        let blacklevel = image_data
-            .attribute(None, "blacklevel")
-            .and_then(parse_javascript_float_prefix);
-        if gain.is_some() || blacklevel.is_some() {
-            image.effects = Some(ImageEffects {
-                brightness: blacklevel,
-                contrast: gain,
-                saturation: None,
-                ordered: Some(vec![ImageEffect {
-                    kind: Some("brightnessContrast".to_owned()),
-                    amount: blacklevel,
-                    threshold: gain,
-                    colors: None,
-                    raw_name: None,
-                }]),
-            });
-        }
         images.push(image);
         if images.len() >= limit {
             break;
@@ -586,7 +573,7 @@ struct VmlGroupFrame {
     origin_y: f64,
     coord_width: f64,
     coord_height: f64,
-    outer_style: VmlStyle,
+    outer_style: std::sync::Arc<VmlStyle>,
 }
 
 struct VmlTextBoxParts<'a> {
@@ -597,31 +584,33 @@ struct VmlTextBoxParts<'a> {
 }
 
 fn vml_text_box_parts(picture: &XmlElement) -> Option<VmlTextBoxParts<'_>> {
-    let mut found = None;
-    find_vml_text_box(picture, None, None, 0, &mut found);
-    found
+    let mut found = Vec::new();
+    find_vml_text_boxes(picture, None, None, None, 0, &mut found);
+    found.into_iter().next()
 }
 
-fn find_vml_text_box<'a>(
+fn find_vml_text_boxes<'a>(
     element: &'a XmlElement,
     group: Option<&VmlGroupFrame>,
     outer_group: Option<&'a XmlElement>,
+    section: Option<&SectionProperties>,
     depth: usize,
-    found: &mut Option<VmlTextBoxParts<'a>>,
+    found: &mut Vec<VmlTextBoxParts<'a>>,
 ) {
-    if found.is_some() || depth > MAX_VML_DEPTH {
+    if depth > MAX_VML_DEPTH {
         return;
     }
     for child in element.child_elements() {
-        if found.is_some() {
+        if found.len() >= MAX_VML_SHAPES {
             return;
         }
         if child.name == "v:group" {
-            let frame = vml_group_frame(child, group);
-            find_vml_text_box(
+            let frame = vml_group_frame(child, group, section);
+            find_vml_text_boxes(
                 child,
                 frame.as_ref().or(group),
                 outer_group.or(Some(child)),
+                section,
                 depth + 1,
                 found,
             );
@@ -634,18 +623,29 @@ fn find_vml_text_box<'a>(
                 .find(|child| child.local_name() == "textbox")
                 .filter(|textbox| textbox.child_by_full_name("w:txbxContent").is_some());
             if let Some(textbox) = textbox {
-                *found = Some(VmlTextBoxParts {
+                found.push(VmlTextBoxParts {
                     shape: child,
                     textbox,
                     group: group.cloned(),
                     group_element: outer_group,
                 });
             } else {
-                find_vml_text_box(child, group, outer_group, depth + 1, found);
+                find_vml_text_boxes(child, group, outer_group, section, depth + 1, found);
             }
         } else {
-            find_vml_text_box(child, group, outer_group, depth + 1, found);
+            find_vml_text_boxes(child, group, outer_group, section, depth + 1, found);
         }
+    }
+}
+
+// Word omits a zero coordinate while retaining its comma (e.g. ",40").
+// Do not collapse the other axis or apply this to a group's coordinate size.
+fn partial_group_origin(raw: Option<&str>) -> Option<(f64, f64)> {
+    let (x, y) = raw?.split_once(',')?;
+    match (x.trim(), y.trim()) {
+        ("", y) => Some((0.0, js_number(y).filter(safe_number)?)),
+        (x, "") => Some((js_number(x).filter(safe_number)?, 0.0)),
+        _ => None,
     }
 }
 
@@ -657,10 +657,39 @@ fn coord_pair(raw: Option<&str>) -> Option<(f64, f64)> {
     Some((parts.next()?, parts.next()?))
 }
 
-fn vml_group_frame(group: &XmlElement, parent: Option<&VmlGroupFrame>) -> Option<VmlGroupFrame> {
+// MS-OI29500 §19.1.2.1(v–y): relative lengths use tenths of a percent.
+// Unknown reference areas retain the fixed extent stored with the group.
+fn relative_extent(
+    percent: Option<&String>,
+    reference: Option<&String>,
+    page: Option<f64>,
+    start: Option<f64>,
+    end: Option<f64>,
+) -> Option<f64> {
+    let pct = percent?
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|p| (10..=10000).contains(p))?;
+    let twips = match reference.map(String::as_str).unwrap_or("page") {
+        "page" => page?,
+        "margin" => page? - start?.abs() - end?.abs(),
+        _ => return None,
+    };
+    let px = twips * f64::from(pct) / 15_000.0;
+    (px > 0.0 && safe_number(&px)).then_some(px)
+}
+
+fn vml_group_frame(
+    group: &XmlElement,
+    parent: Option<&VmlGroupFrame>,
+    section: Option<&SectionProperties>,
+) -> Option<VmlGroupFrame> {
     let style = parse_style_attr(group.attribute(None, "style"));
-    let (origin_x, origin_y) =
-        coord_pair(group.attribute(None, "coordorigin")).unwrap_or((0.0, 0.0));
+    let origin = group.attribute(None, "coordorigin");
+    let (origin_x, origin_y) = partial_group_origin(origin)
+        .or_else(|| coord_pair(origin))
+        .unwrap_or((0.0, 0.0));
     let (coord_width, coord_height) =
         coord_pair(group.attribute(None, "coordsize")).unwrap_or((1000.0, 1000.0));
     if coord_width == 0.0 || coord_height == 0.0 {
@@ -691,9 +720,31 @@ fn vml_group_frame(group: &XmlElement, parent: Option<&VmlGroupFrame>) -> Option
         }
         None => (
             css("margin-left").or_else(|| css("left")).unwrap_or(0.0),
-            css("width").unwrap_or(0.0),
+            section
+                .and_then(|s| {
+                    relative_extent(
+                        style.get("mso-width-percent"),
+                        style.get("mso-width-relative"),
+                        s.page_width,
+                        s.margin_left,
+                        s.margin_right,
+                    )
+                })
+                .or_else(|| css("width"))
+                .unwrap_or(0.0),
             css("margin-top").or_else(|| css("top")).unwrap_or(0.0),
-            css("height").unwrap_or(0.0),
+            section
+                .and_then(|s| {
+                    relative_extent(
+                        style.get("mso-height-percent"),
+                        style.get("mso-height-relative"),
+                        s.page_height,
+                        s.margin_top,
+                        s.margin_bottom,
+                    )
+                })
+                .or_else(|| css("height"))
+                .unwrap_or(0.0),
         ),
     };
     Some(VmlGroupFrame {
@@ -707,7 +758,7 @@ fn vml_group_frame(group: &XmlElement, parent: Option<&VmlGroupFrame>) -> Option
         coord_height,
         outer_style: parent
             .map(|parent| parent.outer_style.clone())
-            .unwrap_or(style),
+            .unwrap_or_else(|| std::sync::Arc::new(style)),
     })
 }
 
@@ -740,12 +791,73 @@ pub fn vml_text_box_content_element(picture: &XmlElement) -> Option<&XmlElement>
 }
 
 pub fn parse_vml_text_box(picture: &XmlElement) -> Option<TextBox> {
-    let parts = vml_text_box_parts(picture)?;
+    text_box_from_parts(vml_text_box_parts(picture)?, None)
+}
+
+pub(crate) fn text_box_scene(
+    picture: &XmlElement,
+    section: Option<&SectionProperties>,
+    mut lower: impl FnMut(TextBox, &XmlElement) -> Option<Shape>,
+) -> Option<Shape> {
+    let mut parts = Vec::new();
+    find_vml_text_boxes(picture, None, None, section, 0, &mut parts);
+    let first = parts.first()?;
+    let group = first.group_element;
+    let frame = group.and_then(|node| vml_group_frame(node, None, section));
+    let Some(frame) = frame.filter(|f| parts.len() > 1 && f.width > 0.0 && f.height > 0.0) else {
+        let first = parts.into_iter().next()?;
+        let container = first.textbox.child_by_full_name("w:txbxContent")?;
+        return lower(text_box_from_parts(first, None)?, container);
+    };
+    let mut parent = Shape::empty(
+        "rect".into(),
+        ImageSize {
+            width: pixels_to_emu(frame.width)?,
+            height: pixels_to_emu(frame.height)?,
+        },
+    );
+    let mut children = Vec::new();
+    for part in parts {
+        if !part
+            .group_element
+            .zip(group)
+            .is_some_and(|(a, b)| std::ptr::eq(a, b))
+        {
+            continue;
+        }
+        let mut offset = ShapeOffset::default();
+        let content = part.textbox.child_by_full_name("w:txbxContent")?;
+        let Some(mut text_box) = text_box_from_parts(part, Some((&frame, &mut offset))) else {
+            continue;
+        };
+        if children.is_empty() {
+            parent.position = text_box.position.take();
+            parent.wrap = text_box.wrap.take();
+        } else {
+            text_box.position = None;
+            text_box.wrap = None;
+        }
+        if let Some(mut child) = lower(text_box, content) {
+            child.offset = Some(offset);
+            children.push(child);
+        }
+    }
+    if children.is_empty() {
+        return None;
+    }
+    parent.children = Some(children);
+    Some(parent)
+}
+
+fn text_box_from_parts(
+    parts: VmlTextBoxParts<'_>,
+    scene: Option<(&VmlGroupFrame, &mut ShapeOffset)>,
+) -> Option<TextBox> {
     let shape = parts.shape;
     let textbox = parts.textbox;
     let group = parts.group.as_ref();
     let style = parse_style_attr(shape.attribute(None, "style"));
-    let outer_style = group.map(|group| &group.outer_style);
+    let outer_style = group.map(|group| group.outer_style.as_ref());
     let effective = |key: &str| {
         outer_style
             .and_then(|outer| outer.get(key))
@@ -786,6 +898,14 @@ pub fn parse_vml_text_box(picture: &XmlElement) -> Option<TextBox> {
             pixels_to_emu(frame.x + (left - frame.origin_x) * frame.width / frame.coord_width);
         grouped_top =
             pixels_to_emu(frame.y + (top - frame.origin_y) * frame.height / frame.coord_height);
+    }
+    if let Some((outer, offset)) = scene {
+        let x = pixels_to_emu(outer.x)?;
+        let y = pixels_to_emu(outer.y)?;
+        offset.x = grouped_left? - x;
+        offset.y = grouped_top? - y;
+        grouped_left = Some(x);
+        grouped_top = Some(y);
     }
     if matches!(effective("visibility"), Some("hidden")) {
         return None;
@@ -952,12 +1072,24 @@ pub fn parse_vml_text_box(picture: &XmlElement) -> Option<TextBox> {
         .get("rotation")
         .and_then(|value| js_number(value))
         .filter(safe_number);
-    let body_properties = (anchor.is_some() || rotation.is_some()).then(|| TextBoxBodyProperties {
-        anchor: anchor.map(str::to_owned),
-        rotation,
-        margins: Some(margins.clone()),
-        ..TextBoxBodyProperties::default()
-    });
+    // MS-OI29500 §19.1.2.22(c): Office's explicit non-ideographic
+    // direction is on the v:textbox itself, independent of shape rotation.
+    let text_style = parse_style_attr(textbox.attribute(None, "style"));
+    let vertical = match text_style.get("mso-layout-flow-alt").map(String::as_str) {
+        Some("bottom-to-top") => Some("vertical270"),
+        Some("top-to-bottom") => Some("vertical"),
+        _ => None,
+    };
+    let body_properties =
+        (anchor.is_some() || rotation.is_some() || vertical.is_some()).then(|| {
+            TextBoxBodyProperties {
+                vertical: vertical.map(str::to_owned),
+                anchor: anchor.map(str::to_owned),
+                rotation,
+                margins: Some(margins.clone()),
+                ..TextBoxBodyProperties::default()
+            }
+        });
     Some(TextBox {
         content_type: "textBox".to_owned(),
         id: shape
@@ -1102,8 +1234,7 @@ pub fn extract_watermark(
                 .or_else(|| image_data.attribute(None, "id"))
                 .unwrap_or_default();
             let resolved = resolve_watermark_image(relationship_id, relationships, media);
-            let washout = image_data.attribute(None, "gain").is_some()
-                || image_data.attribute(None, "blacklevel").is_some();
+            let washout = has_vml_washout(image_data);
             let width =
                 vml_length_to_px(style.get("width").map(String::as_str)).and_then(pixels_to_emu);
             let height =
@@ -1256,8 +1387,9 @@ fn group_transform<'a>(
     parent: Option<VmlGroupTransform<'a>>,
 ) -> VmlGroupTransform<'a> {
     let style = parse_style_attr(element.attribute(None, "style"));
+    let origin = element.attribute(None, "coordorigin");
     let (origin_x, origin_y) =
-        vml_coordinate_pair(element.attribute(None, "coordorigin"), (0.0, 0.0));
+        partial_group_origin(origin).unwrap_or_else(|| vml_coordinate_pair(origin, (0.0, 0.0)));
     let (coord_width, coord_height) =
         vml_coordinate_pair(element.attribute(None, "coordsize"), (1000.0, 1000.0));
     let coord_width = if coord_width > 0.0 {
@@ -1424,6 +1556,10 @@ fn parse_length(raw: Option<&str>, default_points: bool) -> Option<f64> {
 }
 
 fn vml_fraction(raw: Option<&str>) -> Option<f64> {
+    vml_number(raw).map(|value| value.clamp(0.0, 1.0))
+}
+
+fn vml_number(raw: Option<&str>) -> Option<f64> {
     let raw = raw?;
     if raw.is_empty() {
         return None;
@@ -1436,7 +1572,7 @@ fn vml_fraction(raw: Option<&str>) -> Option<f64> {
         value
     };
     let parsed = parse_javascript_float_prefix(stripped)?;
-    Some((if fixed { parsed / 65_536.0 } else { parsed }).clamp(0.0, 1.0))
+    Some(if fixed { parsed / 65_536.0 } else { parsed })
 }
 
 /// Whether `shape`'s style positions it from the page or margin.
@@ -1870,6 +2006,46 @@ mod tests {
     }
 
     #[test]
+    fn neutral_vml_adjustments_keep_inline_images_visible() {
+        for adjustments in [
+            r#"gain="65536f" blacklevel="0f""#,
+            r#"gain="1" blacklevel="0""#,
+            r#"o:gain="65536F""#,
+            r#"blacklevel="0.0""#,
+        ] {
+            let picture = root(&format!(
+                r#"<w:pict xmlns:w="w" xmlns:v="v" xmlns:r="r" xmlns:o="o"><v:shape style="width:72pt;height:36pt"><v:imagedata r:id="rId7" {adjustments}/></v:shape></w:pict>"#
+            ));
+            let image = parse_vml_image_content(&picture, None, None).unwrap();
+            assert_eq!(image.relationship_id, "rId7");
+            assert_eq!(image.size.width, 914_400.0);
+            assert!(image.effects.is_none());
+            assert!(extract_watermark(Some(&picture), None, None).is_none());
+        }
+    }
+
+    #[test]
+    fn vml_watermarks_keep_their_actual_washout_state() {
+        for (id, adjustments, washed) in [
+            (
+                "PowerPlusWaterMarkObject1",
+                r#"gain="65536f" blacklevel="0f""#,
+                false,
+            ),
+            ("Picture", r#"gain="19661f" blacklevel="22938f""#, true),
+        ] {
+            let picture = root(&format!(
+                r#"<w:pict xmlns:w="w" xmlns:v="v" xmlns:r="r"><v:shape id="{id}"><v:imagedata r:id="rId9" {adjustments}/></v:shape></w:pict>"#
+            ));
+            assert!(parse_vml_image_content(&picture, None, None).is_none());
+            assert!(matches!(
+                extract_watermark(Some(&picture), None, None),
+                Some(Watermark::Picture { washout, .. }) if washout == washed
+            ));
+        }
+    }
+
+    #[test]
     fn parses_positioned_vml_image_and_mirrors_the_legacy_offset() {
         let media = build_media_map(&[("word/media/logo.png".to_owned(), vec![0; 24])]);
         let relationships = RelationshipMap::from([(
@@ -1922,6 +2098,25 @@ mod tests {
         assert_eq!(position.vertical.pos_offset, Some(9_863_544.0));
         assert_eq!(position.horizontal.offset, position.horizontal.pos_offset);
         assert_eq!(position.vertical.offset, position.vertical.pos_offset);
+    }
+
+    #[test]
+    fn omitted_group_origin_axis_preserves_the_other_for_text_and_images() {
+        for (origin, x, y) in [(", 40", 0, 40), ("-20,", -20, 0), ("0,0", 0, 0)] {
+            let picture = root(&format!(
+                r#"<w:pict xmlns:w="w" xmlns:v="v" xmlns:r="r">
+                <v:group coordorigin="{origin}" coordsize="200,100" style="position:absolute;margin-left:4px;margin-top:8px;width:100px;height:50px">
+                  <v:shape style="left:{x};top:{y};width:10;height:10"><v:imagedata r:id="rId1"/></v:shape>
+                  <v:rect style="left:{x};top:{y};width:10;height:10"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:rect>
+                </v:group></w:pict>"#
+            ));
+            let image = parse_vml_image_content(&picture, None, None).unwrap();
+            let text = parse_vml_text_box(&picture).unwrap();
+            for position in [image.position.unwrap(), text.position.unwrap()] {
+                assert_eq!(position.horizontal.pos_offset, Some(38_100.0), "{origin}");
+                assert_eq!(position.vertical.pos_offset, Some(76_200.0), "{origin}");
+            }
+        }
     }
 
     #[test]
@@ -2121,6 +2316,94 @@ mod tests {
             })
         );
         assert!(parse_vml_image_content(&header, None, None).is_none());
+    }
+
+    #[test]
+    fn relative_group_extents_scale_both_offsets_and_child_sizes() {
+        let picture = root(
+            r#"<w:pict xmlns:w="w" xmlns:v="v">
+             <v:group coordsize="100,100" style="position:absolute;width:50px;height:70px;mso-width-percent:250;mso-height-percent:500;mso-height-relative:margin">
+               <v:rect style="left:0;top:0;width:100;height:40"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:rect>
+               <v:rect style="left:50;top:40;width:20;height:50"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:rect>
+             </v:group></w:pict>"#,
+        );
+        let section = SectionProperties {
+            page_width: Some(12_000.0),
+            page_height: Some(15_000.0),
+            margin_top: Some(1500.0),
+            margin_bottom: Some(1500.0),
+            ..Default::default()
+        };
+        for (s, width, height) in [(None, 50.0, 70.0), (Some(&section), 200.0, 400.0)] {
+            let scene = text_box_scene(&picture, s, |text, _| {
+                Some(Shape::empty("textBox".into(), text.size))
+            })
+            .unwrap();
+            assert_eq!(scene.size.width, width * EMU_PER_PIXEL);
+            assert_eq!(scene.size.height, height * EMU_PER_PIXEL);
+            let child = &scene.children.as_ref().unwrap()[1];
+            assert_eq!(child.size.width, width * 0.2 * EMU_PER_PIXEL);
+            assert_eq!(child.size.height, height * 0.5 * EMU_PER_PIXEL);
+            let offset = child.offset.as_ref().unwrap();
+            assert_eq!(offset.x, width * 0.5 * EMU_PER_PIXEL);
+            assert_eq!(offset.y, height * 0.4 * EMU_PER_PIXEL);
+        }
+    }
+
+    #[test]
+    fn grouped_text_boxes_keep_their_offsets_and_one_outer_anchor() {
+        let picture = root(
+            r#"<w:pict xmlns:w="w" xmlns:v="urn:schemas-microsoft-com:vml">
+            <v:group coordorigin="10,20" coordsize="200,100" style="position:absolute;margin-left:12pt;margin-top:24pt;width:200pt;height:100pt">
+              <v:rect style="position:absolute;left:10;top:20;width:50;height:20"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:rect>
+              <v:group coordsize="100,50" style="left:110;top:50;width:100;height:50">
+                <v:shape style="position:absolute;left:12;top:5;width:70;height:40"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape>
+              </v:group>
+            </v:group></w:pict>"#,
+        );
+        let scene = text_box_scene(&picture, None, |text, _| {
+            assert!(text.position.is_none());
+            Some(Shape::empty("textBox".into(), text.size))
+        })
+        .unwrap();
+        let position = scene.position.unwrap();
+        assert_eq!(position.horizontal.pos_offset, Some(152400.0));
+        assert_eq!(position.vertical.pos_offset, Some(304800.0));
+        let children = scene.children.unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].offset, Some(ShapeOffset::default()));
+        assert_eq!(
+            children[1].offset,
+            Some(ShapeOffset {
+                x: 112.0 * 12700.0,
+                y: 35.0 * 12700.0
+            })
+        );
+    }
+
+    #[test]
+    fn explicit_vertical_text_direction_is_independent_of_shape_rotation() {
+        for (style, expected) in [
+            (
+                "layout-flow:vertical;mso-layout-flow-alt:bottom-to-top",
+                Some("vertical270"),
+            ),
+            ("mso-layout-flow-alt:top-to-bottom", Some("vertical")),
+            ("layout-flow:vertical-ideographic", None),
+            ("mso-layout-flow-alt:unknown", None),
+        ] {
+            let picture = root(&format!(
+                r#"<w:pict xmlns:w="w" xmlns:v="v"><v:rect style="width:50pt;height:150pt;rotation:15">
+                  <v:textbox style="{style}"><w:txbxContent><w:p/></w:txbxContent></v:textbox>
+                </v:rect></w:pict>"#
+            ));
+            let body = parse_vml_text_box(&picture)
+                .unwrap()
+                .body_properties
+                .unwrap();
+            assert_eq!(body.vertical.as_deref(), expected);
+            assert_eq!(body.rotation, Some(15.0));
+        }
     }
 
     #[test]

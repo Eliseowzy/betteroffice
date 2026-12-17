@@ -176,6 +176,7 @@ export type RunFormatting = {
   footnoteRefId?: number;
   /** Endnote reference ID (if this run contains an endnote reference) */
   endnoteRefId?: number;
+  customMarkFollows?: boolean;
   /** Comment IDs if this run is within a comment range */
   commentIds?: number[];
   /** Whether this run is a tracked insertion */

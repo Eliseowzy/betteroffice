@@ -540,3 +540,27 @@ fn edit_operations_deserialized_on_their_own_take_exactly_one_of_text_and_runs()
         serde_json::from_value::<docx_edit::ParagraphInput>(json!({"styleId": "Normal"})).is_err()
     );
 }
+
+#[test]
+fn body_runs_keep_only_their_authored_language_slots() {
+    use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
+    use docx_layout::types::{LayoutBlock, Run};
+    let bytes = package(
+        r#"<w:p><w:r><w:rPr><w:lang w:eastAsia="zh-CN"/></w:rPr><w:t>汉字，</w:t></w:r><w:r><w:rPr><w:lang w:val="de-DE"/></w:rPr><w:t>Feld</w:t></w:r></w:p>"#,
+    );
+    let doc = EditingDoc::new(17);
+    seed_from_docx(&doc, &bytes).unwrap();
+    let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+    let LayoutBlock::Paragraph(p) = &blocks[0] else {
+        panic!()
+    };
+    let [Run::Text(left), Run::Text(right)] = &p.runs[..] else {
+        panic!()
+    };
+    let zh = left.fmt.language.as_ref().unwrap();
+    let de = right.fmt.language.as_ref().unwrap();
+    assert_eq!(zh.east_asia.as_deref(), Some("zh-CN"));
+    assert!(zh.latin.is_none());
+    assert_eq!(de.latin.as_deref(), Some("de-DE"));
+    assert!(de.east_asia.is_none());
+}

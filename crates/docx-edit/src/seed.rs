@@ -318,6 +318,10 @@ struct SourceStructure {
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     blocks: HashMap<String, Vec<SourceBlock>>,
+    /// Raw block bookmarks stay in the original XML. These names only locate
+    /// the next painted paragraph for navigation and PDF destinations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    block_bookmarks: BTreeMap<String, BlockBookmarks>,
     /// Paragraphs whose runs carry tracked formatting changes.
     #[serde(with = "crate::peer_bootstrap::sorted_set")]
     run_revisions: HashSet<(String, String)>,
@@ -339,6 +343,42 @@ struct SourceStructure {
     raw_marks: HashMap<String, Any>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct BlockBookmarks(BTreeMap<String, Vec<String>>);
+
+impl BlockBookmarks {
+    /// Project names onto read-only copies. No id or boundary is added to the
+    /// live paragraph, which would duplicate the raw marker on save.
+    pub(crate) fn project(&self, paragraph: &str, values: &mut BTreeMap<String, Any>) {
+        let Some(names) = self.0.get(paragraph) else {
+            return;
+        };
+        let mut entries: Vec<Any> = names
+            .iter()
+            .map(|name| {
+                Any::Map(Arc::new(HashMap::from([(
+                    "name".into(),
+                    Any::from(name.as_str()),
+                )])))
+            })
+            .collect();
+        if let Some(Any::Array(existing)) = values.get("bookmarks") {
+            entries.extend(existing.iter().cloned());
+        }
+        values.insert("bookmarks".into(), Any::Array(entries.into()));
+    }
+}
+
+fn block_bookmark_name(xml: &str) -> Option<String> {
+    let limits = docx_parse::ParseLimits::default();
+    let mut budget = docx_parse::ParseBudget::new(&limits);
+    let part = docx_parse::xml::parse_xml(xml.as_bytes(), "bookmark", &mut budget).ok()?;
+    let start = part.root()?;
+    start.parse_numeric_attribute(Some("w"), "id", 1.0)?;
+    let name = start.attribute(Some("w"), "name")?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 struct BodyInlineSlot {
@@ -526,7 +566,7 @@ pub(crate) struct StyledParagraph {
 }
 
 /// Pilcrow keys seeded from direct formatting with a paragraph-style fallback.
-const STYLE_FALLBACK_KEYS: [&str; 24] = [
+const STYLE_FALLBACK_KEYS: [&str; 25] = [
     "alignment",
     "spaceBefore",
     "spaceAfter",
@@ -546,6 +586,7 @@ const STYLE_FALLBACK_KEYS: [&str; 24] = [
     "widowControl",
     "contextualSpacing",
     "snapToGrid",
+    "overflowPunct",
     "autoSpaceDE",
     "autoSpaceDN",
     "adjustRightInd",
@@ -559,6 +600,7 @@ pub(crate) fn style_resolved_keys() -> impl Iterator<Item = &'static str> {
         "spacingExplicit",
         "indentLeft",
         "indentFirstLine",
+        "indentFirstLineChars",
         "hangingIndent",
         "defaultTextFormatting",
     ])
@@ -1036,6 +1078,10 @@ impl SourceMetadata {
         (properties, run)
     }
 
+    pub(crate) fn block_bookmarks(&self, story: &str) -> Option<&BlockBookmarks> {
+        self.structure.block_bookmarks.get(story)
+    }
+
     pub(crate) fn patch_has_run_revisions(&self, story: &str, key: &str) -> bool {
         self.structure
             .run_revisions
@@ -1383,6 +1429,22 @@ impl SourceMetadata {
     /// The paragraph style that applies when a paragraph names none or an undefined one.
     pub(crate) fn default_paragraph_style(&self) -> Option<&str> {
         self.styles.default_paragraph.as_deref()
+    }
+
+    pub(crate) fn normal_paragraph_attrs(&self) -> JsonObject {
+        self.styles
+            .render_paragraph(&json!({"type": "paragraph", "content": []}))
+            .0
+    }
+
+    /// Normal-style advance before the section's character grid adjustment.
+    pub(crate) fn grid_base_pt(&self, balance: bool) -> Option<f64> {
+        let style = self.styles.resolve_paragraph_style(None);
+        let run = style.run.as_deref()?;
+        let size = run.get("fontSize")?.as_f64()? / 2.0;
+        let spacing = run.get("spacing").and_then(Value::as_f64).unwrap_or(0.0);
+        let pitch = size + spacing / if balance { 10.0 } else { 20.0 };
+        (pitch.is_finite() && pitch > 0.0).then_some(pitch)
     }
 
     /// Numbering inherited from the paragraph style.
@@ -2307,25 +2369,19 @@ pub(crate) fn package_styles(
     };
     let limits = docx_parse::ParseLimits::default();
     let mut budget = docx_parse::ParseBudget::new(&limits);
-    let failed = |error: docx_parse::ParseError| error.to_string();
-    let settings =
-        docx_parse::parse_settings(part("word/settings.xml"), "word/settings.xml", &mut budget)
-            .map_err(failed)?;
-    let mut theme = docx_parse::parse_theme(
+    let (_, theme, styles) = docx_parse::styles::parse_style_parts(
+        part("word/settings.xml"),
         part("word/theme/theme1.xml"),
-        "word/theme/theme1.xml",
+        part("word/styles.xml")
+            .filter(|xml| !xml.is_empty())
+            .map(|xml| ("word/styles.xml", xml)),
         &mut budget,
     )
-    .map_err(failed)?;
-    docx_parse::apply_theme_font_lang(&mut theme, settings.theme_font_lang.as_ref());
-    let definitions = part("word/styles.xml")
-        .filter(|xml| !xml.is_empty())
-        .map(|xml| {
-            docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
-        })
-        .transpose()?;
+    .map_err(|error| error.to_string())?;
+    let definitions = styles
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 
@@ -2362,7 +2418,6 @@ impl StyleResolver {
         paragraph_formatting: Option<&Value>,
     ) -> JsonObject {
         let direct = field(Some(run), "formatting");
-        let character = self.run_style_own(string(field(direct, "styleId")));
         let merged = self.run_formatting(paragraph_formatting, direct);
         let mut attrs = marks_to_attrs(&run_marks_from_formatting(
             run,
@@ -2382,19 +2437,6 @@ impl StyleResolver {
             && let Some(fonts) = attrs.get_mut("fontFamily").and_then(Value::as_object_mut)
         {
             fonts.insert("hint".to_owned(), hint.clone());
-        }
-        if let Some(language) = field(merged.as_ref(), "language").and_then(Value::as_object) {
-            let own_language: serde_json::Map<String, Value> = language
-                .iter()
-                .filter(|(slot, _)| {
-                    field(field(direct, "language"), slot).is_some()
-                        || field(field(character, "language"), slot).is_some()
-                })
-                .map(|(slot, value)| (slot.clone(), value.clone()))
-                .collect();
-            if !own_language.is_empty() {
-                attrs.insert("language".to_owned(), Value::Object(own_language));
-            }
         }
         attrs
     }
@@ -2653,7 +2695,7 @@ impl StyleResolver {
             paragraph = merge_paragraph_formatting(
                 Some(&json!({
                     "spaceAfter": 160,
-                    "lineSpacing": 278,
+                    "lineSpacing": if self.styles.is_empty() { 276 } else { 278 },
                     "lineSpacingRule": "auto"
                 })),
                 self.table_paragraph_formatting.as_ref(),
@@ -3170,6 +3212,19 @@ fn run_marks_from_formatting(
     let style_id = string(field(formatting, "styleId"));
     let run_style = styles.run_style_own(style_id);
     let mut marks = formatting_to_marks(merged);
+    if let Some(language) = field(merged, "language").and_then(Value::as_object) {
+        let own: Vec<_> = language
+            .iter()
+            .filter(|(slot, _)| {
+                field(field(formatting, "language"), slot).is_some()
+                    || field(field(run_style, "language"), slot).is_some()
+            })
+            .map(|(slot, value)| (slot.clone(), value.clone()))
+            .collect();
+        if !own.is_empty() {
+            marks.push(mark("language", own));
+        }
+    }
     let hyperlink_style = style_id.is_some_and(is_hyperlink_style_name)
         || style_id
             .and_then(|id| styles.style(id))
@@ -3403,12 +3458,18 @@ pub(crate) fn image_payload(image: &Value) -> JsonObject {
         "distBottom": number(field(wrap, "distB")).map(emu_to_pixels),
         "distLeft": number(field(wrap, "distL")).map(emu_to_pixels),
         "distRight": number(field(wrap, "distR")).map(emu_to_pixels),
-        "position": position.map(|_| json!({
-            "horizontal": axis(horizontal),
-            "vertical": axis(vertical),
-            "relativeHeight": nullish(field(position, "relativeHeight")),
-            "behindDoc": nullish(field(position, "behindDoc"))
-        })),
+        "position": position.map(|_| {
+            let mut value = json!({
+                "horizontal": axis(horizontal),
+                "vertical": axis(vertical),
+                "relativeHeight": nullish(field(position, "relativeHeight")),
+                "behindDoc": nullish(field(position, "behindDoc"))
+            });
+            if truthy(field(position, "useSimplePos")) {
+                value["useSimplePos"] = Value::Bool(true);
+            }
+            value
+        }),
         "borderWidth": border_width,
         "borderColor": border_color,
         "borderColorValue": nullish(field(outline, "color")),
@@ -3453,9 +3514,15 @@ pub(crate) fn chart_payload(chart: &Value, source: &BTreeMap<String, String>) ->
     }))
 }
 
-pub(crate) fn numeric_field_instruction(instruction: &str) -> bool {
+pub(crate) fn suppressed_field_instruction(instruction: &str) -> bool {
     let instruction = instruction.trim();
-    !instruction.is_empty() && instruction.bytes().all(|byte| byte.is_ascii_digit())
+    (!instruction.is_empty() && instruction.bytes().all(|byte| byte.is_ascii_digit()))
+        || instruction
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("ASK") || name.eq_ignore_ascii_case("SET")
+            })
 }
 
 fn flat_field_result(field_value: &Value) -> &[Value] {
@@ -3739,14 +3806,57 @@ fn code_display_instruction(instruction: &str) -> Option<&str> {
     }
     let rest = trimmed[name_end..].trim_start();
     let target_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    Some(rest[target_end..].trim())
+    let mut text = rest[target_end..].trim();
+    while let Some(switch) = text.strip_prefix(r"\*") {
+        let switch = switch.trim_start();
+        let end = switch.find(char::is_whitespace).unwrap_or(switch.len());
+        if !["MERGEFORMAT", "CHARFORMAT"]
+            .iter()
+            .any(|name| switch[..end].eq_ignore_ascii_case(name))
+        {
+            break;
+        }
+        text = switch[end..].trim_start();
+    }
+    Some(text)
+}
+
+fn structured_code_text(field_value: &Value) -> Option<String> {
+    let nodes = array(field(field(Some(field_value), "structuredCode"), "inline"));
+    if !nodes.iter().any(|node| {
+        matches!(
+            string(node.get("type")),
+            Some("simpleField" | "complexField")
+        )
+    }) {
+        return None;
+    }
+    let mut text = String::new();
+    for node in nodes {
+        let runs = match string(node.get("type")) {
+            Some("run") => std::slice::from_ref(node),
+            Some("complexField") => array(node.get("fieldResult")),
+            Some("simpleField") => array(node.get("content")),
+            _ => continue,
+        };
+        for run in runs {
+            for part in array(run.get("content")) {
+                if matches!(string(part.get("type")), Some("text" | "instrText")) {
+                    text.push_str(string(part.get("text")).unwrap_or_default());
+                }
+            }
+        }
+    }
+    Some(text)
 }
 
 /// The text a result-less display-code field shows, with the formatting of
 /// the first code run that carries any of it.
 fn code_display(field_value: &Value) -> Option<CodeDisplay<'_>> {
     let instruction = string(field(Some(field_value), "instruction"))?;
-    let text = code_display_instruction(instruction)?;
+    code_display_instruction(instruction)?;
+    let composed = structured_code_text(field_value);
+    let text = code_display_instruction(composed.as_deref().unwrap_or(instruction))?;
     if text.is_empty() {
         return None;
     }
@@ -3766,10 +3876,18 @@ fn code_display(field_value: &Value) -> Option<CodeDisplay<'_>> {
             }
         }
     }
-    Some(CodeDisplay {
-        text: text.to_owned(),
-        formatting,
-    })
+    let mut text = text.to_owned();
+    // The normalized instruction omits spaces that the final code run displays.
+    let spaces = array(field(Some(field_value), "fieldCode"))
+        .iter()
+        .rev()
+        .flat_map(|run| array(field(Some(run), "content")).iter().rev())
+        .filter(|part| string(field(Some(part), "type")) == Some("instrText"))
+        .filter_map(|part| string(field(Some(part), "text")))
+        .flat_map(|s| s.chars().rev())
+        .take_while(|&ch| ch == ' ');
+    text.extend(spaces);
+    Some(CodeDisplay { text, formatting })
 }
 
 fn nested_code_display_text(field_value: &Value) -> Option<String> {
@@ -4046,7 +4164,12 @@ fn hyperlink_mark(hyperlink: &Value) -> Mark {
     mark("hyperlink", attrs)
 }
 
-fn note_ref_unit(id: &Value, note_type: &str, marks: &[Mark]) -> InlineUnit {
+fn note_ref_unit(
+    id: &Value,
+    note_type: &str,
+    marks: &[Mark],
+    custom: Option<&Value>,
+) -> InlineUnit {
     let note_mark = mark(
         "footnoteRef",
         ordered_object([
@@ -4059,27 +4182,31 @@ fn note_ref_unit(id: &Value, note_type: &str, marks: &[Mark]) -> InlineUnit {
         .cloned()
         .chain(std::iter::once(note_mark))
         .collect();
-    embed_unit(
-        "noteRef",
-        map_from_value(if note_type == "endnote" {
-            json!({ "endnoteRefId": id })
-        } else {
-            json!({ "footnoteRefId": id })
-        }),
-        &all_marks,
-        1,
-    )
+    let mut payload = if note_type == "endnote" {
+        json!({ "endnoteRefId": id })
+    } else {
+        json!({ "footnoteRefId": id })
+    };
+    if let Some(Value::Bool(value)) = custom {
+        payload["customMarkFollows"] = Value::Bool(*value);
+    }
+    embed_unit("noteRef", map_from_value(payload), &all_marks, 1)
 }
 
-/// The marks a drawing keeps: hidden text and its tracked insertion or deletion.
-fn drawing_marks(marks: &[Mark]) -> Vec<Mark> {
+/// Only a lowered image preview needs the run offset for layout. Other
+/// drawing offsets stay in the replayed XML, outside editable text marks.
+fn drawing_marks(marks: &[Mark], image: bool) -> Vec<Mark> {
     marks
         .iter()
         .filter(|mark| {
             matches!(
                 mark.name.as_str(),
-                "hidden" | "insertion" | "deletion" | "hyperlink"
-            )
+                "hidden" | "insertion" | "deletion" | "hyperlink" | "fontSize"
+            ) || (image
+                && mark.name == "characterSpacing"
+                && mark.attrs.iter().any(|(key, value)| {
+                    key == "position" && value.as_f64().is_some_and(|v| v < 0.0)
+                }))
         })
         .cloned()
         .collect()
@@ -4198,7 +4325,7 @@ fn run_content_to_units(
                 image_payload(field(Some(content), "image").unwrap_or(&Value::Null)),
                 content,
             ),
-            &drawing_marks(marks),
+            &drawing_marks(marks, true),
             1,
         )],
         "horizontalRule" => vec![embed_unit(
@@ -4216,7 +4343,7 @@ fn run_content_to_units(
                 ),
                 content,
             ),
-            &drawing_marks(marks),
+            &drawing_marks(marks, false),
             1,
         )],
         "chart" => vec![embed_unit(
@@ -4228,7 +4355,7 @@ fn run_content_to_units(
                 ),
                 content,
             ),
-            &drawing_marks(marks),
+            &drawing_marks(marks, false),
             1,
         )],
         "opaqueDrawing" => {
@@ -4254,19 +4381,24 @@ fn run_content_to_units(
                     Value::String(source_json(text_box, source)),
                 );
             }
+            let has_preview = payload.contains_key("preview")
+                || payload
+                    .get("previews")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| !v.is_empty());
             vec![embed_unit(
                 "opaqueDrawing",
                 with_doc_pr(payload, content),
-                &drawing_marks(marks),
+                &drawing_marks(marks, has_preview),
                 1,
             )]
         }
         "footnoteRef" => field(Some(content), "id")
-            .map(|id| note_ref_unit(id, "footnote", marks))
+            .map(|id| note_ref_unit(id, "footnote", marks, content.get("customMarkFollows")))
             .into_iter()
             .collect(),
         "endnoteRef" => field(Some(content), "id")
-            .map(|id| note_ref_unit(id, "endnote", marks))
+            .map(|id| note_ref_unit(id, "endnote", marks, content.get("customMarkFollows")))
             .into_iter()
             .collect(),
         _ => vec![],
@@ -4347,6 +4479,61 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
+/// Keep linked page numbers as editable text. The layout bridge can resolve
+/// an intact tab-separated result without changing the saved field boundaries.
+fn linked_page_reference(runs: &[Value]) -> Option<Value> {
+    let begin = runs.iter().position(|run| {
+        array(run.get("content"))
+            .iter()
+            .any(|part| part["type"] == "fieldChar")
+    })?;
+    if array(runs.get(begin.checked_sub(1)?)?.get("content")).last()?["type"] != "tab" {
+        return None;
+    }
+    let mut instruction = String::new();
+    let mut cached = String::new();
+    let mut result = false;
+    if runs[begin..].iter().any(|run| run["type"] != "run") {
+        return None;
+    }
+    let mut parts = runs[begin..]
+        .iter()
+        .flat_map(|run| array(run.get("content")));
+    let start = parts.next()?;
+    if start["charType"] != "begin" || start["fldLock"] == true {
+        return None;
+    }
+    let mut parts = parts.peekable();
+    while let Some(item) = parts.next() {
+        match item["type"].as_str()? {
+            "instrText" if !result => instruction.push_str(item["text"].as_str()?),
+            "text" if result => cached.push_str(item["text"].as_str()?),
+            "fieldChar" if !result && item["charType"] == "separate" => result = true,
+            "fieldChar"
+                if item["charType"] == "end" && parts.peek().is_none() && !cached.is_empty() =>
+            {
+                if instruction
+                    .split_whitespace()
+                    .next()?
+                    .eq_ignore_ascii_case("PAGEREF")
+                {
+                    let tabs = runs[..begin]
+                        .iter()
+                        .flat_map(|run| array(run.get("content")))
+                        .filter(|part| part["type"] == "tab")
+                        .count();
+                    return Some(
+                        json!({"instruction":instruction.trim(), "cached":cached, "tabs":tabs}),
+                    );
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4356,9 +4543,12 @@ fn hyperlink_to_units(
     opaque_sequences: &mut Vec<String>,
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
-    let link = hyperlink_mark(hyperlink);
+    let mut link = hyperlink_mark(hyperlink);
     let children =
         field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
+    if let Some(reference) = linked_page_reference(array(children)) {
+        link.attrs.push(("pageRef".into(), reference));
+    }
     for child in array(children) {
         match string(field(Some(child), "type")).unwrap_or_default() {
             "run" => {
@@ -4425,7 +4615,7 @@ fn field_to_units(
     projection_id: usize,
     opaque_sequences: &mut Vec<String>,
 ) -> Vec<InlineUnit> {
-    if numeric_field_instruction(string(field(Some(value), "instruction")).unwrap_or_default())
+    if suppressed_field_instruction(string(field(Some(value), "instruction")).unwrap_or_default())
         || string(field(Some(value), "type")) != Some("complexField")
     {
         opaque_sequences.extend(nested_sequence_names(value));
@@ -5044,6 +5234,26 @@ fn paragraph_attrs(
         let style = styles.resolve_paragraph_style(style_id);
         let style_ppr_ref = style.paragraph.as_ref();
         for key in STYLE_FALLBACK_KEYS {
+            // w:tabs is additive across the style and paragraph. Keep a
+            // direct clear in the result so it also masks a default stop.
+            if key == "tabs"
+                && let (Some(Value::Array(base)), Some(Value::Array(local))) =
+                    (field(style_ppr_ref, key), field(formatting, key))
+                && !base.is_empty()
+                && !local.is_empty()
+            {
+                let pos = |tab: &Value| number(tab.get("position")).unwrap_or_default();
+                let replaced: HashSet<_> = local.iter().map(|tab| pos(tab).to_bits()).collect();
+                let mut tabs = local.clone();
+                tabs.extend(
+                    base.iter()
+                        .filter(|tab| !replaced.contains(&pos(tab).to_bits()))
+                        .cloned(),
+                );
+                tabs.sort_by(|a, b| pos(a).total_cmp(&pos(b)));
+                attrs.insert(key.to_owned(), Value::Array(tabs));
+                continue;
+            }
             attrs.insert(
                 key.to_owned(),
                 field(formatting, key)
@@ -5093,6 +5303,15 @@ fn paragraph_attrs(
                 .cloned()
                 .unwrap_or(Value::Null),
         );
+        if selected_first.is_none()
+            && !cancels_first
+            && !numbering_removed
+            && let Some(chars) = field(formatting, "indentFirstLineChars")
+                .or_else(|| field(style_ppr_ref, "indentFirstLineChars"))
+                .filter(|value| value.is_number())
+        {
+            attrs.insert("indentFirstLineChars".to_owned(), chars.clone());
+        }
         attrs.insert(
             "indentFirstLine".to_owned(),
             selected_first
@@ -5144,6 +5363,7 @@ fn paragraph_attrs(
             "keepLines",
             "widowControl",
             "snapToGrid",
+            "overflowPunct",
             "autoSpaceDE",
             "autoSpaceDN",
             "adjustRightInd",
@@ -6693,6 +6913,11 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    // Leave inherited sides unset when the row changes the table defaults.
+    // The bridge resolves tcMar, tblPrEx and tblCellMar in that order.
+    let default_margins = style_context
+        .margins
+        .filter(|_| field(formatting, "cellMarginExceptions").is_none_or(Value::is_null));
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6768,7 +6993,7 @@ fn project_row<'a>(
                 last_column: outer[3],
                 table_borders: style_context.borders,
                 style_cell: style_cell.as_ref(),
-                default_margins: style_context.margins,
+                default_margins,
                 theme: style_context.theme,
                 table_bidi: truthy(field(field(Some(table), "formatting"), "bidi")),
             },
@@ -6833,7 +7058,7 @@ fn project_row<'a>(
                 last_column: outer[3],
                 table_borders: style_context.borders,
                 style_cell: style_cell.as_ref(),
-                default_margins: style_context.margins,
+                default_margins,
                 theme: style_context.theme,
                 table_bidi: truthy(field(field(Some(table), "formatting"), "bidi")),
             },
@@ -7128,7 +7353,7 @@ fn bind_field_result_blocks(
         };
         // `instruction` is the key the render side suppresses on.
         if kind.as_str() != "field"
-            || !numeric_field_instruction(
+            || !suppressed_field_instruction(
                 payload
                     .get("instruction")
                     .and_then(Value::as_str)
@@ -7549,6 +7774,16 @@ fn visit_story(
     source_blocks: &[Value],
     options: StoryOptions,
 ) {
+    visit_story_with_bookmarks(context, story_id, source_blocks, options, Vec::new());
+}
+
+fn visit_story_with_bookmarks(
+    context: &mut LoweringContext,
+    story_id: String,
+    source_blocks: &[Value],
+    options: StoryOptions,
+    mut pending: Vec<String>,
+) {
     if context.styles.table_paragraph_formatting.is_some()
         || context.styles.table_run_formatting.is_some()
     {
@@ -7587,11 +7822,14 @@ fn visit_story(
         let position = cursor;
         let Some(block_id) = cursor.take(&story_id, block) else {
             let xml = string(field(Some(block), "xml")).unwrap_or_default();
+            let name = crate::structured::source::element_name(xml);
+            if name == "w:bookmarkStart"
+                && let Some(mark) = block_bookmark_name(xml)
+            {
+                pending.push(mark);
+            }
             block_order.push(
-                if matches!(
-                    crate::structured::source::element_name(xml).as_str(),
-                    "w:bookmarkStart" | "w:bookmarkEnd"
-                ) {
+                if matches!(name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
                     SourceBlock::Bookmark
                 } else {
                     SourceBlock::Raw
@@ -7603,7 +7841,7 @@ fn visit_story(
                 .raw_blocks
                 .entry(story_id.clone())
                 .or_default();
-            raws.push(crate::structured::source::element_name(xml));
+            raws.push(name);
             let index = raws.len() - 1;
             if let Some(steps) = context.locators.get(&story_id) {
                 let mut steps = steps.clone();
@@ -7630,6 +7868,15 @@ fn visit_story(
         );
         match kind {
             "paragraph" => {
+                if !pending.is_empty() {
+                    context
+                        .source
+                        .block_bookmarks
+                        .entry(story_id.clone())
+                        .or_default()
+                        .0
+                        .insert(block_id.clone(), std::mem::take(&mut pending));
+                }
                 context
                     .provenance
                     .paragraph_sources
@@ -7931,7 +8178,7 @@ fn visit_story(
                                 steps,
                             );
                         }
-                        visit_story(
+                        visit_story_with_bookmarks(
                             context,
                             table_cell_story_id(&story_id, current_table, row_index, cell_index),
                             &cell.content,
@@ -7940,6 +8187,7 @@ fn visit_story(
                                 append_body_tail: false,
                                 seed_comments: options.seed_comments,
                             },
+                            std::mem::take(&mut pending),
                         );
                     }
                 }
@@ -7964,7 +8212,7 @@ fn visit_story(
                     steps.extend([Step::Block(block_index), Step::Content]);
                     context.locators.insert(child_story.clone(), steps);
                 }
-                visit_story(
+                visit_story_with_bookmarks(
                     context,
                     child_story,
                     array(field(Some(block), "content")),
@@ -7973,6 +8221,7 @@ fn visit_story(
                         append_body_tail: false,
                         seed_comments: options.seed_comments,
                     },
+                    std::mem::take(&mut pending),
                 );
                 last_kind = Some("blockSdt");
             }
@@ -7997,6 +8246,15 @@ fn visit_story(
             .or_default()
             .push(None);
         let key = format!("{story_id}:p{}", cursor.paragraph);
+        if !pending.is_empty() {
+            context
+                .source
+                .block_bookmarks
+                .entry(story_id.clone())
+                .or_default()
+                .0
+                .insert(key.clone(), pending);
+        }
         context.plans[plan_index].units.push(embed_unit(
             "pilcrow",
             map_from_value(json!({
@@ -11033,10 +11291,22 @@ mod tests {
     }
 
     #[test]
-    fn numeric_field_detection_preserves_formulas_and_named_fields() {
-        assert!(numeric_field_instruction(" 123 "));
-        for instruction in ["", "= 0", "QUOTE 0", "PAGE", "CustomField", "123abc"] {
-            assert!(!numeric_field_instruction(instruction));
+    fn field_suppression_preserves_formulas_references_and_custom_names() {
+        assert!(suppressed_field_instruction(" ask x prompt "));
+        assert!(suppressed_field_instruction("SET x value"));
+        assert!(suppressed_field_instruction(" 123 "));
+        for instruction in [
+            "",
+            "= 0",
+            "QUOTE 0",
+            "PAGE",
+            "CustomField",
+            "123abc",
+            "ASKING",
+            "REF x",
+            "SETTINGS",
+        ] {
+            assert!(!suppressed_field_instruction(instruction));
         }
     }
 
@@ -12274,6 +12544,29 @@ mod tests {
     }
 
     #[test]
+    fn only_lowered_image_previews_expose_their_shift_to_layout() {
+        let styles = StyleResolver::new(None);
+        for position in [-9, 0, 12] {
+            let run = json!({"type":"run","formatting":{"position":position},"content":[
+                {"type":"drawing","image":{}},
+                {"type":"opaqueDrawing","kind":"drawingRun","preview":{}},
+                {"type":"opaqueDrawing","kind":"drawingRun"},
+                {"type":"shape","shape":{"shapeType":"rect","drawingRunXml":"<w:r/>"}},
+                {"type":"chart","chart":{}}
+            ]});
+            let units = run_to_units(&run, None, &styles, &[], &BTreeMap::new());
+            assert_eq!(units.len(), 5);
+            for (index, unit) in units.iter().enumerate() {
+                let expected = (index < 2 && position < 0).then_some(position);
+                assert_eq!(
+                    json!(unit.attrs)["characterSpacing"]["position"].as_i64(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn replayed_drawings_capture_source_properties_and_seed_attributes() {
         let formatting = json!({"hidden": true, "position": 20});
         let run = json!({"type": "run", "formatting": formatting, "content": [
@@ -12552,6 +12845,61 @@ mod tests {
             let (texts, breaks) = recorded(zero_units);
             assert_eq!(texts, ["Head ", " Mid", "", "End"], "{zero_units}");
             assert_eq!(breaks, [None, None, page.clone(), None], "{zero_units}");
+        }
+    }
+
+    #[test]
+    fn local_tab_changes_do_not_remove_unrelated_style_stops() {
+        let defs = json!({"styles":[{"styleId":"Stops","type":"paragraph","pPr":{"tabs":[
+            {"alignment":"left","position":600},{"alignment":"center","position":900},
+            {"alignment":"right","leader":"dot","position":7200}
+        ]}}]});
+        let styles = StyleResolver::new(Some(&defs));
+        let attrs = paragraph_attrs(
+            &json!({"formatting":{"styleId":"Stops","tabs":[
+            {"alignment":"clear","position":900},{"alignment":"right","position":600}
+        ]},"content":[]}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(
+            attrs["tabs"],
+            json!([
+                {"alignment":"right","position":600},{"alignment":"clear","position":900},
+                {"alignment":"right","leader":"dot","position":7200}
+            ])
+        );
+    }
+
+    #[test]
+    fn direct_indentation_replaces_inherited_character_indentation() {
+        let style_data = json!({"styles":[{"styleId":"Large","type":"paragraph","pPr":{"indentFirstLine":800,"indentFirstLineChars":200}}]});
+        let styles = StyleResolver::new(Some(&style_data));
+        let seed = |mut formatting: Value| {
+            formatting["styleId"] = json!("Large");
+            paragraph_attrs(
+                &json!({"formatting":formatting,"content":[]}),
+                &styles,
+                &[],
+                &[],
+                None,
+            )
+        };
+        assert_eq!(seed(json!({}))["indentFirstLineChars"], 200);
+        assert_eq!(
+            seed(json!({"indentFirstLineChars":150}))["indentFirstLineChars"],
+            150
+        );
+        for direct in [
+            json!({"indentFirstLine":420,"indentFirstLineChars":0}),
+            json!({"indentFirstLine":-360,"indentFirstLineChars":-150,"hangingIndent":true}),
+            json!({"indentFirstLine":0}),
+        ] {
+            let result = seed(direct.clone());
+            assert!(!result.contains_key("indentFirstLineChars"));
+            assert_eq!(result["indentFirstLine"], direct["indentFirstLine"]);
         }
     }
 
@@ -13081,7 +13429,7 @@ mod tests {
         let undefined = styles.resolve_paragraph_style(Some("Missing"));
         assert_eq!(
             absent.paragraph,
-            Some(json!({ "spaceAfter": 160, "lineSpacing": 278, "lineSpacingRule": "auto" }))
+            Some(json!({ "spaceAfter": 160, "lineSpacing": 276, "lineSpacingRule": "auto" }))
         );
         assert_eq!(undefined.paragraph, None);
         assert!(!Arc::ptr_eq(&absent, &undefined));
@@ -13760,6 +14108,7 @@ mod tests {
             "keepLines": null,
             "widowControl": null,
             "snapToGrid": null,
+            "overflowPunct": null,
             "autoSpaceDE": null,
             "autoSpaceDN": null,
             "adjustRightInd": null,

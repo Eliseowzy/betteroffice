@@ -917,6 +917,160 @@ fn write_parts<T>(
     Ok((bytes, context.take_report()))
 }
 
+struct InlinePicture {
+    paragraph: usize,
+    range: std::ops::Range<usize>,
+}
+
+#[derive(Default)]
+struct StoryPictures {
+    ids: HashSet<u32>,
+    pictures: HashMap<String, InlinePicture>,
+}
+
+impl StoryPictures {
+    /// A relationship shared with any other blip cannot identify a picture.
+    /// Skip locally rebound ancestors, nested drawings and extra relationships.
+    fn scan(xml: &str) -> Option<Self> {
+        let mut result = Self::default();
+        let mut embeds = HashSet::new();
+        let mut scopes = Vec::new();
+        let (mut start, mut relationship, mut eligible) = (None, None, false);
+        let mut paragraph = 0;
+        for tag in crate::paragraph_identity::tags(xml)? {
+            if tag.end {
+                scopes.pop()?;
+                if tag.name == "w:drawing" {
+                    let range = start.take()?..tag.range.end;
+                    if eligible && let Some(id) = relationship.take() {
+                        result
+                            .pictures
+                            .insert(id, InlinePicture { paragraph, range });
+                    }
+                }
+                continue;
+            }
+            if tag.name == "w:p" {
+                paragraph += 1;
+            }
+            if tag.name == "w:drawing" {
+                if start.is_some() || tag.empty {
+                    return None;
+                }
+                start = Some(tag.range.start);
+                relationship = None;
+                eligible = !scopes.iter().skip(1).any(|&local| local);
+            }
+            if !tag.empty {
+                scopes.push(
+                    tag.attributes
+                        .iter()
+                        .any(|(name, _)| *name == "xmlns" || name.starts_with("xmlns:")),
+                );
+            }
+            for (name, range) in tag.attributes {
+                match name {
+                    "id" if tag.name.rsplit(':').next() == Some("docPr") => {
+                        let id = crate::paragraph_identity::unescaped(xml, range)?
+                            .parse::<u32>()
+                            .ok()?;
+                        if !result.ids.insert(id) {
+                            return None;
+                        }
+                    }
+                    "r:embed" => {
+                        let id = crate::paragraph_identity::unescaped(xml, range)?;
+                        if !embeds.insert(id.clone()) {
+                            result.pictures.remove(&id);
+                            eligible = false;
+                        }
+                        eligible &= tag.name == "a:blip" && relationship.is_none();
+                        relationship = Some(id);
+                    }
+                    name if name.ends_with(":embed") => return None,
+                    name if name.starts_with("r:") => eligible = false,
+                    _ => {}
+                }
+            }
+        }
+        Some(result)
+    }
+}
+
+fn inline_picture(fragment: &str) -> Option<Image> {
+    if !fragment.contains("<wp:inline") || !fragment.contains("<pic:pic") {
+        return None;
+    }
+    let limits = crate::xml::ParseLimits::default();
+    let parsed = crate::xml::parse_xml(
+        fragment.as_bytes(),
+        "w:drawing",
+        &mut crate::xml::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let image = crate::image::parse_drawing(parsed.root()?, None, None)?;
+    (image.wrap.wrap_type == "inline").then_some(image)
+}
+
+/// A cross-paragraph move rebuilds both paragraphs. Replay only a one-to-one
+/// move within this part, never a resized, relinked or copied picture.
+fn replay_moved_pictures(source: &str, written: &str) -> Option<String> {
+    let mut before = StoryPictures::scan(source)?;
+    let after = StoryPictures::scan(written)?;
+    let mut replacements = BTreeMap::new();
+    for (rid, dest) in after.pictures {
+        let Some(original) = before.pictures.remove(&rid) else {
+            continue;
+        };
+        if original.paragraph == dest.paragraph {
+            continue;
+        }
+        let fragment = &source[original.range];
+        let (Some(mut original_image), Some(dest_image)) = (
+            inline_picture(fragment),
+            inline_picture(&written[dest.range.clone()]),
+        ) else {
+            continue;
+        };
+        if original_image.relationship_id != rid || dest_image.relationship_id != rid {
+            continue;
+        }
+        let id = original_image.id.as_deref()?.parse::<u32>().ok()?;
+        let generated = dest_image.id.as_deref()?;
+        if after.ids.contains(&id)
+            || dest_image.name.as_deref() != Some(&format!("Picture {generated}"))
+        {
+            continue;
+        }
+        original_image.id = dest_image.id.clone();
+        original_image.name = dest_image.name.clone();
+        if original_image != dest_image
+            || validate_raw_subtree(fragment, "w", "drawing").is_err()
+            || !super::splice::root_binds(
+                source,
+                written,
+                &super::splice::required_prefixes(fragment)?,
+                false,
+            )?
+        {
+            continue;
+        }
+        replacements.insert(dest.range.start, (dest.range.end, fragment));
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    let mut xml = String::with_capacity(written.len());
+    let mut cursor = 0;
+    for (start, (end, fragment)) in replacements {
+        xml.push_str(&written[cursor..start]);
+        xml.push_str(fragment);
+        cursor = end;
+    }
+    xml.push_str(&written[cursor..]);
+    Some(xml)
+}
+
 /// Authored chart placements in one story part, keyed by relationship id.
 /// The part's `w:drawing` elements whose graphic is a group or canvas, keyed by `wp:docPr` id.
 fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
@@ -1955,7 +2109,31 @@ impl StoryParts<'_> {
         let written =
             self.splice_written(source, part, assignments, strict, keeps, context, serialize);
         let deferred = context.end_form_data_tokens();
-        let written = written?;
+        let mut written = written?;
+        // A picture may declare wp only on its inline subtree. The normal
+        // namespace checks can then require rewriting the story even for
+        // a pure move. Admit that case only for an isolated two-paragraph
+        // transfer, under the same picture, relationship and identity checks.
+        let transfer = part.changed.len() == 2
+            && part.inserted.is_empty()
+            && part.removed.is_empty()
+            && part.table_patches.is_empty()
+            && part.legacy_paragraphs.len() == 2
+            && part
+                .legacy_paragraphs
+                .iter()
+                .any(|p| p.detail == "marker: edit touches an atom");
+        if (written.spliced || (written.whole && transfer))
+            && part
+                .legacy_paragraphs
+                .iter()
+                .any(|p| p.detail == "drawing: inserted image")
+            && let Some(source) = source
+            && source.contains("<w:drawing")
+            && let Some(xml) = replay_moved_pictures(source, &written.xml)
+        {
+            written.xml = xml;
+        }
         super::paragraph::reject_form_data_tokens(&written.xml, &deferred)?;
         Ok(written)
     }

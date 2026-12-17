@@ -159,7 +159,10 @@ impl Collector {
         let italic = props.italic.unwrap_or(false);
         let cs_bold = props.bold_cs.unwrap_or(bold);
         let cs_italic = props.italic_cs.unwrap_or(italic);
-        let (east_asia, cs) = slot_use(
+        let ooxml_text::FontSlotUse {
+            east_asia,
+            complex_script: cs,
+        } = ooxml_text::font_slot_use(
             text.unwrap_or_default(),
             props.cs == Some(true),
             props.hint.as_deref(),
@@ -213,43 +216,10 @@ impl Collector {
     }
 }
 
-fn slot_use(text: &str, complex: bool, hint: Option<&str>) -> (bool, bool) {
-    let mut slot = 1;
-    let mut east_asia = false;
-    let mut cs = false;
-    for ch in text.chars() {
-        let point = ch as u32;
-        slot = if complex
-            || matches!(point, 0x0590..=0x08ff | 0x0900..=0x0dff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff)
-        {
-            3
-        } else if matches!(point, 0x1100..=0x11ff | 0x2e80..=0x30ff | 0x3130..=0x318f | 0x31a0..=0x31ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef)
-        {
-            2
-        } else if matches!(point, 0x0300..=0x036f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe20..=0xfe2f)
-        {
-            slot
-        } else if ch.is_ascii() {
-            0
-        } else if hint == Some("eastAsia") {
-            2
-        } else {
-            1
-        };
-        east_asia |= slot == 2;
-        cs |= slot == 3;
-    }
-    (east_asia, cs)
-}
-
-fn scripts(runs: &[Run<'_>], paragraph_language: Option<&str>, shape: bool) -> Vec<String> {
+fn scripts(runs: &[Run<'_>], paragraph_language: Option<&str>) -> Vec<String> {
     ooxml_text::paragraph_scripts_with_languages(
         runs.iter().map(|(props, text)| {
-            let language = if shape {
-                props.east_asia_language.as_deref().or(paragraph_language)
-            } else {
-                paragraph_language
-            };
+            let language = props.east_asia_language.as_deref().or(paragraph_language);
             (text.as_deref().unwrap_or_default(), language)
         }),
         false,
@@ -573,7 +543,7 @@ impl<'a> Scan<'a> {
                 generated_label = false;
             }
         }
-        let scripts = scripts(&runs, mark.east_asia_language.as_deref(), self.shape);
+        let scripts = scripts(&runs, mark.east_asia_language.as_deref());
         self.collector.name(&default, false, false, &scripts, true);
         for (index, (props, text)) in runs.iter().enumerate() {
             self.collector
@@ -698,10 +668,8 @@ impl<'a> Scan<'a> {
                         props.merge(&style.run, true);
                     }
                     props.merge(&direct, false);
-                    if self.shape {
-                        props.east_asia_language =
-                            own_language.or_else(|| mark.east_asia_language.clone());
-                    }
+                    props.east_asia_language =
+                        own_language.or_else(|| mark.east_asia_language.clone());
                     if props.hidden == Some(true) {
                         continue;
                     }
