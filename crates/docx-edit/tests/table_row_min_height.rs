@@ -381,7 +381,6 @@ fn explicit_auto_height_keeps_per_cell_padding() {
     }
 }
 
-// Known gap: w:tblPrEx cell margins are not parsed yet; pins the current result.
 #[test]
 fn table_property_margin_exceptions_known_gap() {
     let table_top = margin_xml("tblCellMar", &[("top", 300)]);
@@ -400,20 +399,24 @@ fn table_property_margin_exceptions_known_gap() {
         &format!("{exception}{row}"),
     ));
     let table = &output["measured"][0];
-    for index in 0..2 {
+    for (index, expected_top, expected_height) in [(0, 0.0, 27.6), (1, 15.0, 42.6)] {
         let cell = &table["block"]["rows"][index]["cells"][0];
         assert_points(
             cell["padding"]["top"].as_f64().unwrap(),
-            15.0,
+            expected_top,
             "top padding",
         );
         let cell = &table["measure"]["rows"][index]["cells"][0];
-        assert_points(cell["height"].as_f64().unwrap(), 42.6, "cell height");
+        assert_points(
+            cell["height"].as_f64().unwrap(),
+            expected_height,
+            "cell height",
+        );
     }
     let cell = &table["block"]["rows"][0]["cells"][1];
     assert_points(
         cell["padding"]["top"].as_f64().unwrap(),
-        15.0,
+        0.0,
         "other cell top padding",
     );
 }

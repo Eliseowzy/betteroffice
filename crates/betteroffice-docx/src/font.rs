@@ -187,7 +187,15 @@ impl FontRegistry {
                     })
                 });
                 if script {
-                    scripts.push(base);
+                    let id = if !primary
+                        && ooxml_text::word_fonts::requested_line_metrics(&lookup)
+                            .is_some_and(|metrics| metrics.east_asian)
+                    {
+                        self.measured_as(base, &lookup)
+                    } else {
+                        base
+                    };
+                    scripts.push(id);
                 } else {
                     head.get_or_insert_with(|| face.family.clone());
                     let id = self.measured_as(base, face.measure_as.as_deref().unwrap_or(&lookup));

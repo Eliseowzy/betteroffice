@@ -40,10 +40,12 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn with_fonts(mut document: Document) -> Document {
-    for bold in [false, true] {
-        document
-            .register_font("Calibri", bold, false, CARLITO)
-            .unwrap();
+    for family in ["Calibri", "Aptos"] {
+        for bold in [false, true] {
+            document
+                .register_font(family, bold, false, CARLITO)
+                .unwrap();
+        }
     }
     document
 }

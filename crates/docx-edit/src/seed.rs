@@ -2695,7 +2695,7 @@ impl StyleResolver {
             paragraph = merge_paragraph_formatting(
                 Some(&json!({
                     "spaceAfter": 160,
-                    "lineSpacing": if self.styles.is_empty() { 276 } else { 278 },
+                    "lineSpacing": 278,
                     "lineSpacingRule": "auto"
                 })),
                 self.table_paragraph_formatting.as_ref(),
@@ -13429,7 +13429,7 @@ mod tests {
         let undefined = styles.resolve_paragraph_style(Some("Missing"));
         assert_eq!(
             absent.paragraph,
-            Some(json!({ "spaceAfter": 160, "lineSpacing": 276, "lineSpacingRule": "auto" }))
+            Some(json!({ "spaceAfter": 160, "lineSpacing": 278, "lineSpacingRule": "auto" }))
         );
         assert_eq!(undefined.paragraph, None);
         assert!(!Arc::ptr_eq(&absent, &undefined));

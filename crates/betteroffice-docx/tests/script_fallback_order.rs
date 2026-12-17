@@ -18,8 +18,8 @@ const KANA: &str = "ひらがなとカタカナ";
 const FONT_SIZE_PT: f64 = 11.0;
 const FONT_SIZE_PX: f64 = FONT_SIZE_PT * 96.0 / 72.0;
 const JAPANESE: &str = "日本語の文章です。";
-/// Word's `ＭＳ 明朝` line box at 14px: 14.126px ascent over 4.074px descent.
-const MINCHO_PITCH_AT_14PX: f64 = 14.126 + 4.074;
+/// Word's `ＭＳ 明朝` line box at 14px: 332 / 256 em (rounded one-em half-leading).
+const MINCHO_PITCH_AT_14PX: f64 = 332.0 / 256.0 * 14.0;
 
 fn quoted(source: &'static str) -> impl Iterator<Item = &'static str> {
     source

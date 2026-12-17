@@ -8468,17 +8468,25 @@ fn attach_measured_glyphs<'a>(
         // Preserve the paint-side choice of face when a fallback chain can
         // route individual clusters differently from the measured segment.
         let fmt = group[0].fmt;
+        let family = fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+        let bold = fmt.bold == Some(true);
+        let italic = fmt.italic == Some(true);
         let compact = group.len() > 1
             && group.iter().all(|item| item.text.is_ascii())
-            && shape
-                .chain_for(
-                    fmt.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY),
-                    fmt.bold == Some(true),
-                    fmt.italic == Some(true),
-                )
-                .is_some_and(|chain| {
-                    chain.ids.len() == 1 && chain.ids[0].to_u32() == glyph_run.head.font_id
-                });
+            && shape.chain_for(family, bold, italic).is_some_and(|chain| {
+                let resolve =
+                    shape.slot_resolver(chain, family, bold, italic, fmt.font_slots.as_ref());
+                let slot = if fmt.complex_script == Some(true) {
+                    3
+                } else {
+                    0
+                };
+                group.iter().all(|item| {
+                    item.text.chars().all(|ch| {
+                        resolve(slot, ch).is_some_and(|id| id.to_u32() == glyph_run.head.font_id)
+                    })
+                })
+            });
         if !compact && !group.iter().any(in_context) {
             out.extend(group.into_iter().map(LinePaintItem::Text));
         } else if group[0]
