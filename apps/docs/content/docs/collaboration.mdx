@@ -321,3 +321,39 @@ keeps the existing 24-hour idle expiration.
 It caps total awareness payloads at 32 KiB per frame and allows a burst of 30
 awareness frames per connection, replenishing 30 frames per second. These limits
 apply by default, including to frames that also carry document updates.
+
+## Command-based spreadsheets
+
+Use the worker editor with a stable `collaboration.structureHost` per revision. Supply
+`XlsxStructureHost.input` when a host owns cell writes and history. The grid and formula
+bar submit zero-based cells. The host persists drafts, rechecks the revision, and
+replaces the file after a successful write. Unsupported local mutations are disabled.
+Omit `input` for normal replica editing.
+
+```tsx
+import { XlsxEditor, type XlsxStructureHost } from '@betteroffice/xlsx-react';
+import { parseEditorInput } from '@betteroffice/xlsx/structure';
+
+const host: XlsxStructureHost = {
+  epoch: '1',
+  capabilities: () => ({}),
+  subscribe: () => () => {},
+  async execute() {
+    return { ok: false, failure: { code: 'host-disabled', message: 'Cells only' } };
+  },
+  input: {
+    async commit(cell) {
+      const value = await parseEditorInput(cell.value);
+      await writeAndReload(cell, value);
+      return { ok: true, status: 'executed' };
+    },
+  },
+};
+const collaboration = { structureHost: host };
+<XlsxEditor file={bytes} collaboration={collaboration} />;
+```
+
+Implement `writeAndReload` in the host. The optional parser preserves quoted text,
+leading zeros and identifiers longer than 15 digits. Native applications can use
+`betteroffice_xlsx::EditorInput::parse`. Plugins can call `selectXlsxCell` by sheet
+name and render `XlsxCellHighlights` with the overlay geometry.
