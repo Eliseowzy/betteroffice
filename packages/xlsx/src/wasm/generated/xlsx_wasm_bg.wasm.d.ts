@@ -106,6 +106,7 @@ export const xlsxsnapshotbuilder_push: (a: number, b: number, c: number) => [num
 export const xlsxstructurereplica_conflictsJson: (a: number) => [number, number, number, number];
 export const xlsxstructurereplica_edit: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const xlsxstructurereplica_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+export const xlsxstructurereplica_parseEditorInput: (a: number, b: number) => [number, number, number, number];
 export const xlsxstructurereplica_receive: (a: number, b: number, c: number) => [number, number];
 export const xlsxstructurereplica_save: (a: number) => [number, number, number, number];
 export const xlsxstructurereplica_stateVector: (a: number) => [number, number, number, number];

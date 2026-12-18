@@ -56,3 +56,7 @@ impl StructureReplica {
         Ok(bytes)
     }
 }
+
+pub fn editor_input(input: &str) -> Result<String, String> {
+    serde_json::to_string(&betteroffice_xlsx::EditorInput::parse(input)).map_err(error)
+}

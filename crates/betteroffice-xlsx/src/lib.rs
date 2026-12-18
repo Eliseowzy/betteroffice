@@ -12,6 +12,7 @@ mod authority;
 mod autofill;
 mod cache_audit;
 mod conditional;
+mod editor_input;
 #[cfg(feature = "raster")]
 mod embedded_report;
 mod error;
@@ -30,6 +31,7 @@ mod sort;
 pub mod structure_merge;
 mod structured;
 mod types;
+pub use editor_input::EditorInput;
 mod workbook;
 
 #[cfg(feature = "fuzzing")]
