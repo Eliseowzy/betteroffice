@@ -4,7 +4,7 @@
  */
 
 export type {
-  XlsxStructureCapabilities, XlsxStructureCommand, XlsxStructureHost,
+  XlsxHostCell, XlsxInputHost, XlsxStructureCapabilities, XlsxStructureCommand, XlsxStructureHost,
   XlsxStructureOperation, XlsxStructureRequest,
 } from './commands/structureHost';
 export { XlsxEditor, XlsxSaveRefusedError } from './XlsxEditor';
@@ -176,3 +176,4 @@ export type {
   XlsxSheetHeaderFooter,
   XlsxSheetVisibility,
 } from '@betteroffice/xlsx';
+export { XlsxCellHighlights, selectXlsxCell } from './plugins/cellMarks';

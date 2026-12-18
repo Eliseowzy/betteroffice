@@ -28,10 +28,27 @@ export type XlsxStructureCapabilities = Partial<Record<XlsxStructureCommand, {
 
 /** One adapter per collaborative worker room. Omitted commands stay disabled. */
 export interface XlsxStructureHost {
+  /** Opt into command-only editing. Other local workbook mutations are disabled. */
+  readonly input?: XlsxInputHost;
   readonly epoch: string;
   /** Report offline operations as unavailable and notify subscribers on changes. */
   capabilities(): XlsxStructureCapabilities;
   /** Revalidate permissions and target, coordinate the edit, then supply the committed baseline to the editor. */
   execute(request: XlsxStructureRequest): Promise<XlsxCommandResult>;
   subscribe(listener: () => void): () => void;
+}
+
+export interface XlsxHostCell {
+  sheet: number;
+  row: number;
+  col: number;
+  value: string;
+}
+
+/** The host replaces the baseline after each accepted write. */
+export interface XlsxInputHost {
+  draft?(cell: XlsxHostCell | null): void;
+  commit(cell: XlsxHostCell): Promise<XlsxCommandResult>;
+  undo?(): Promise<XlsxCommandResult>;
+  redo?(): Promise<XlsxCommandResult>;
 }
