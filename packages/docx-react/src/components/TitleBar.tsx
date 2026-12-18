@@ -249,6 +249,7 @@ export function TitleBar({ children }: TitleBarProps) {
       <div className="flex flex-col justify-center flex-1 min-w-0 py-1">
         {middleTopItems.length > 0 && (
           <div className="flex items-center gap-2 px-1">{middleTopItems}
+            {files?.error && <span role="alert">{files.error}</span>}
             {files?.status && <span role="status" style={{ fontSize: 12, color: 'var(--doc-text-muted)' }}>{t(`toolbar.${files.status}`)}</span>}
           </div>
         )}

@@ -29,6 +29,7 @@ export function FileMenu({ extension, t, save }: Props) {
         color: 'inherit', background: hovered || open ? '#eef0f3' : 'transparent', cursor: 'pointer' })} />
     <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{files.name}</span>
     <span role="status" style={{ color: '#5f6368', whiteSpace: 'nowrap' }}>{files.status && t(`toolbar.${files.status}`)}</span>
+    {files.error && <span role="alert">{files.error}</span>}
     {files.open && <input hidden type="file" ref={files.input} accept={`.${extension}`} onChange={event => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = '';
