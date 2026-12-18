@@ -215,6 +215,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
     const range = restored ? peerlessRange(restored) :
       current.selection ? null : view.selection ? normalizeRange(view.selection) : null;
     const sheet = restored ? state.sheets?.find((entry) => entry.id === restored.sheetId)?.index ?? view.sheet : view.sheet;
+    const input = current.structureHost?.input;
     const sheets = current.menu && state.sheets ? [...state.sheets].sort((a, b) => a.index - b.index) : undefined;
     let left: number | undefined;
     let right: number | undefined;
@@ -236,8 +237,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
         sheet, ...range, merged: state.mergedRanges ?? [],
         formatting: state.formattingAvailable === false ? null : state.formatting ?? null,
       } : null,
-      canUndo: current.coordinator.pending || (state.canUndo ?? false),
-      canRedo: current.coordinator.pending || (state.canRedo ?? false),
+      canUndo: input ? Boolean(input.undo) : current.coordinator.pending || (state.canUndo ?? false),
+      canRedo: input ? Boolean(input.redo) : current.coordinator.pending || (state.canRedo ?? false),
       pendingInput: current.coordinator.draft !== null || current.coordinator.committed.length > 0,
       zoom: view.zoom, paintFormat: current.formatToken() !== null,
       borderStyle: view.borderStyle ?? state.formatting?.borderStyle ?? null,
@@ -252,8 +253,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
         visibleNeighbors: { left, right },
         clipboardRead: typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function',
       } : undefined,
-      hostDisabled: state.selectionEditable === false ? new Set(
-        (Object.keys(XLSX_COMMAND_DESCRIPTORS) as XlsxCommandId[]).filter(isCellCommand)
+      hostDisabled: input || state.selectionEditable === false ? new Set(
+        (Object.keys(XLSX_COMMAND_DESCRIPTORS) as XlsxCommandId[]).filter(id =>
+          (state.selectionEditable === false && isCellCommand(id)) ||
+          (input && XLSX_COMMAND_DESCRIPTORS[id].mutatesDocument && !isStructureCommand(id) && id !== 'undo' && id !== 'redo'))
       ) : undefined,
     };
   };
@@ -459,7 +462,14 @@ export function createPeerlessWorkerXlsxCommandBinding(
             ], target, selection } };
           }
           break;
-        case 'undo': case 'redo': input = { kind: id, payload: { args: [] } }; break;
+        case 'undo': case 'redo': {
+          const host = current.structureHost;
+          if (host?.input) {
+            if (host.epoch !== hostEpoch) return fail('document-replaced');
+            return host.input[id as 'undo' | 'redo']?.() ?? fail('host-disabled');
+          }
+          input = { kind: id, payload: { args: [] } }; break;
+        }
         case 'proposalAccept': input = { kind: 'acceptProposal', payload: {
           args: [argsRecord.proposalId, { force: argsRecord.force }],
         } }; break;

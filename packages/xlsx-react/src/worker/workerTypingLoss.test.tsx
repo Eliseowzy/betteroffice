@@ -701,3 +701,22 @@ for (const formatAccepted of [false, true]) {
     if (!formatAccepted) expect(await cellInput(run.session)).toBe('be');
   }, 20_000);
 }
+
+test('command hosts receive native cell input and history without a second local mutation', async () => {
+  const writes: unknown[] = [];
+  const run = await mount('B2', undefined, { collaborative: true, clientId: 712 }, false, {
+    epoch: 'test', capabilities: () => ({}), subscribe: () => () => {},
+    async execute() { throw new Error('unexpected structure'); },
+    input: {
+      async commit(cell) { writes.push(cell); return { ok: true, status: 'executed' }; },
+      async undo() { writes.push('undo'); return { ok: true, status: 'executed' }; },
+    },
+  });
+  const before = await cellInput(run.session, 'B2');
+  await typeCell(run, '0012');
+  await waitFor(() => expect(writes).toEqual([{ sheet: 0, row: 1, col: 1, value: '0012' }]), MOUNTED);
+  expect(await cellInput(run.session, 'B2')).toBe(before);
+  expect((await run.api.commands.execute('bold', null)).ok).toBe(false);
+  expect((await run.api.commands.execute('undo', null)).ok).toBe(true);
+  expect(writes[writes.length - 1]).toBe('undo');
+});

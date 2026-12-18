@@ -51,6 +51,7 @@ interface DraftControllerOptions {
   selectionTarget(): WorkbookCommandSelection | undefined;
   dependency(): PeerlessWorkerCommandOptions['after'];
   navigate(): void;
+  onDraft?(draft: InputDraft | null): void;
   committed(ticket: PeerlessWorkerCommandTicket, draft: WorkerNativeDraft): void;
   fail(error: unknown): void;
   report(error: unknown): void;
@@ -106,6 +107,7 @@ export class WorkerDraftController {
 
   private setDraft(draft: WorkerNativeDraft | null): void {
     this.draft = draft;
+    if (draft?.modified) this.options.onDraft?.(draft);
     if (!draft) this.cellSelection = null;
     if (!draft) this.restoredRefusal = null;
     this.coordinator?.setDraft(draft);
@@ -411,6 +413,7 @@ export class WorkerDraftController {
     this.trailing = null;
     this.formulaTarget = null;
     this.formulaThroughSeq = null;
+    if (this.draft?.modified) this.options.onDraft?.(null);
     if (this.restoredRefusal) this.coordinator?.discardRejected(this.restoredRefusal);
     this.setDraft(null);
     this.publish({ cell: null, formula: null });

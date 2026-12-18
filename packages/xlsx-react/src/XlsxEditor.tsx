@@ -32,7 +32,7 @@ function XlsxAsyncEditorSession(props: Omit<XlsxAsyncEditorProps, 'file'> & { fi
   if (choice !== engine) setChoice(engine);
   useEffect(() => { if (engine.reason) warnXlsxEngine(engine.reason); }, [engine.reason]);
   if (!engine.reason) prefetchPeerlessXlsxEditor();
-  return engine.reason ? <XlsxAsyncInThreadSessionLoader {...props} /> : <XlsxWorkerEditor {...props} backend="peerless" />;
+  return engine.reason ? <XlsxAsyncInThreadSessionLoader {...props} readOnly={props.readOnly || !!props.collaboration?.structureHost?.input} /> : <XlsxWorkerEditor {...props} backend="peerless" />;
 }
 
 /**

@@ -257,7 +257,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const gridId = useId();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
-  const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
+  const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string | null>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -692,6 +692,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const selected = selectedTarget();
       if (selected) void coordinatorRef.current?.command({ kind: 'select', payload: { selection: selected } }).result.catch(report);
     },
+    onDraft: draft => propsRef.current.collaboration?.structureHost?.input?.draft?.(draft),
     committed: (ticket) => { void ticket.result.catch(report); commands.refresh(); },
     fail: (error) => run?.fail(error), report, focus,
   }), [run]);
@@ -720,6 +721,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     dependency: (draft) => (draft as WorkerNativeDraft).after,
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     draftTarget: (draft) => (draft as WorkerNativeDraft).target,
+    hostInput: () => Boolean(propsRef.current.collaboration?.structureHost?.input),
     gateCommit: (draft, target) => gateCommitRef.current(draft, target),
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
@@ -888,9 +890,23 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   gateCommitRef.current = (draft, target) => {
     const owner = ownerRef.current;
-    if (!owner || !editGate.gatesEdits()) return null;
-    return () => gateWrites(owner, target.sheetId, [{ row: draft.row, col: draft.col, input: draft.value }],
-      draft.source === 'cell' ? 'cell-editor' : 'formula-bar').then(([edit]) => edit.input);
+    const host = propsRef.current.collaboration?.structureHost;
+    const input = host?.input;
+    if (!input && (!owner || !editGate.gatesEdits())) return null;
+    return async () => {
+      const { sheet, row, col } = draft;
+      const value = owner && editGate.gatesEdits()
+        ? (await gateWrites(owner, target.sheetId, [{ row, col, input: draft.value }],
+          draft.source === 'cell' ? 'cell-editor' : 'formula-bar'))[0].input : draft.value;
+      if (!input) return value;
+      const current = propsRef.current.collaboration?.structureHost;
+      if (!owner?.current || propsRef.current.readOnly || current?.epoch !== host?.epoch || !current?.input) {
+        throw new XlsxCommandAdmissionError('document-replaced');
+      }
+      const result = await current.input.commit({ sheet, row, col, value });
+      if (!result.ok) throw new XlsxHostRefusalError(result.failure.message);
+      return null;
+    };
   };
   const [dockAreaRef, dockArea] = useDockArea(pluginHost.managed);
   useLayoutEffect(() => {

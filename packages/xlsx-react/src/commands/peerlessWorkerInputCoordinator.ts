@@ -136,12 +136,9 @@ export interface PeerlessWorkerInputCoordinatorHooks
   dependency?(draft: InputDraft): PeerlessWorkerCommandOptions['after'];
   target(sheet: number, row: number, col: number): XlsxRangeTarget;
   draftTarget?(draft: InputDraft): XlsxRangeTarget | undefined;
-  /**
-   * Null when no plugin gates edits; otherwise the gate pass for a typed draft. The coordinator
-   * starts it once every earlier command was answered, so plugins decide on the version the draft
-   * lands on. It resolves to the input to write or rejects with `XlsxHostRefusalError`.
-   */
-  gateCommit?(draft: InputDraft, target: XlsxRangeTarget): (() => Promise<string>) | null;
+  hostInput?(): boolean;
+  /** Runs after earlier commands settle. A null result means the host consumed the write. */
+  gateCommit?(draft: InputDraft, target: XlsxRangeTarget): (() => Promise<string | null>) | null;
   frame?(): WorkbookCommandFrameRequest | undefined;
   selectionRevision?(): number;
   onEvent?(event: PeerlessWorkerInputEvent, publish?: () => void): void;
@@ -207,7 +204,7 @@ interface PeerlessEntry {
   selectionRevision?: number;
   fence: boolean;
   prepare?: Promise<PeerlessWorkerCommandInput | null>;
-  gate?: () => Promise<PeerlessWorkerCommandInput>;
+  gate?: () => Promise<PeerlessWorkerCommandInput | null>;
 }
 
 interface PeerlessGate {
@@ -605,7 +602,7 @@ export function createPeerlessWorkerInputCoordinator(
   const accept = (
     input: PeerlessWorkerCommandInput | null, value: InputDraft | null,
     options: PeerlessWorkerCommandOptions = {}, fence = false,
-    prepare?: Promise<PeerlessWorkerCommandInput | null>, gate?: () => Promise<PeerlessWorkerCommandInput>
+    prepare?: Promise<PeerlessWorkerCommandInput | null>, gate?: () => Promise<PeerlessWorkerCommandInput | null>
   ): PeerlessWorkerCommandTicket => {
     const result = deferred<CommandStatus>();
     const ticket: PeerlessTicket = { seq: null, result: result.promise, lease: cycle, acknowledge: options.acknowledge };
@@ -614,7 +611,7 @@ export function createPeerlessWorkerInputCoordinator(
       target = input ? commandTarget(input) : null;
       check();
       ticket.lease = cycle;
-      if ((admittedReadOnly ?? localReadOnly) && (prepare || gate || input &&
+      if (((admittedReadOnly ?? localReadOnly) || (hooks.hostInput?.() && !value)) && (prepare || gate || input &&
         input.kind !== 'select' && input.kind !== 'setActiveSheet' && input.kind !== 'setReadOnly' && input.kind !== 'applyUpdate' && input.kind !== 'collabPipe' &&
         !isWorkbookCalculationContextCommand(input.kind) &&
         !(hooks.allowHostProposals?.() && (input.kind === 'propose' || input.kind === 'acceptProposal' || input.kind === 'rejectProposal')) &&
@@ -686,7 +683,7 @@ export function createPeerlessWorkerInputCoordinator(
         const gated = hooks.gateCommit?.(value, target) ?? null;
         ticket = accept(gated ? null : edit(value.value), value,
           { ...options, after: options.after === undefined ? hooks.dependency?.(value) ?? null : options.after },
-          Boolean(options.compositionId || options.selection), undefined, gated ? () => gated().then(edit) : undefined);
+          Boolean(options.compositionId || options.selection), undefined, gated ? () => gated().then(text => text === null ? null : edit(text)) : undefined);
       } catch (error) {
         const result = deferred<CommandStatus>();
         result.reject(error);
