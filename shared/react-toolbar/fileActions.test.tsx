@@ -61,3 +61,14 @@ test('a pending save cannot open another picker or rename a replacement document
   expect(view.getByText('two.xlsx')).toBeTruthy();
   expect(view.getByRole('status').textContent).toBe('');
 });
+
+test('a failed save keeps the file name and exposes the host error until retry', async () => {
+  const view = render(<Editor source="draft.xlsx" onSaveAsRequest={() => { throw new Error('Disk full'); }} />);
+  fireEvent.keyDown(view.getByTestId('editor'), shortcut);
+  await waitFor(() => expect(view.getByRole('alert').textContent).toBe('Disk full'));
+  expect(view.getByText('draft.xlsx')).toBeTruthy();
+  view.rerender(<Editor source="draft.xlsx" onSaveAsRequest={() => ({ fileName: 'final.xlsx' })} />);
+  fireEvent.keyDown(view.getByTestId('editor'), shortcut);
+  await waitFor(() => expect(view.getByText('final.xlsx')).toBeTruthy());
+  expect(view.queryByRole('alert')).toBeNull();
+});

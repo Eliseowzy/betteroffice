@@ -20,7 +20,7 @@ export function useFileActions(source: unknown, name: string | undefined, option
   const session = useMemo(() => ({ pending: false }), [source]);
   const active = useRef(session);
   useLayoutEffect(() => { active.current = session; }, [session]);
-  const [result, setResult] = useState<{ session: typeof session; name?: string; status?: Status }>();
+  const [result, setResult] = useState<{ session: typeof session; name?: string; status?: Status; error?: string }>();
   const current = result?.session === session ? result : undefined;
   const input = useRef<HTMLInputElement>(null);
   const menu = useRef<{ save?: () => void; open?: () => void; disabled: boolean } | null>(null);
@@ -36,7 +36,7 @@ export function useFileActions(source: unknown, name: string | undefined, option
     async function run(request: NonNullable<FileRequests['onSaveRequest']>) {
       if (session.pending) return false;
       session.pending = true;
-      if (onSaveAsRequest) setResult(previous => ({ session, name: previous?.session === session ? previous.name : undefined, status: 'saving' }));
+      setResult(previous => ({ session, name: previous?.session === session ? previous.name : undefined, status: 'saving' }));
       try {
         const answer = await request();
         if (answer && typeof answer === 'object') {
@@ -44,6 +44,12 @@ export function useFileActions(source: unknown, name: string | undefined, option
           return false;
         }
         return answer;
+      } catch (cause) {
+        if (active.current === session) setResult(previous => ({
+          session, name: previous?.session === session ? previous.name : undefined,
+          error: cause instanceof Error ? cause.message : String(cause),
+        }));
+        throw cause;
       } finally {
         session.pending = false;
         setResult(previous => previous?.session === session && previous.status === 'saving' ? { ...previous, status: undefined } : previous);
@@ -68,7 +74,7 @@ export function useFileActions(source: unknown, name: string | undefined, option
       save: onSaveRequest && (() => run(onSaveRequest)),
     };
   }, [session, onOpen, onError, onSaveRequest, onSaveAsRequest, readOnly]);
-  return { ...actions, name: current?.name ?? name, status: current?.status };
+  return { ...actions, name: current?.name ?? name, status: current?.status, error: current?.error };
 }
 
 export const FileContext = createContext<ReturnType<typeof useFileActions> | null>(null);
