@@ -51,3 +51,11 @@ export async function openStructureReplica(
     dispose: () => peer.free(),
   };
 }
+
+export type EditorInput = { formula: string } | { number: number } | { text: string };
+
+/** Preserve identifiers and quoted text in command-based editors. */
+export async function parseEditorInput(input: string): Promise<EditorInput> {
+  await initWasm();
+  return JSON.parse(XlsxStructureReplica.parseEditorInput(input));
+}

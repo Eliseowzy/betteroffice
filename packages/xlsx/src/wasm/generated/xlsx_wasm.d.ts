@@ -219,6 +219,7 @@ export class XlsxStructureReplica {
     conflictsJson(): string;
     edit(sheet: number, json: string): number;
     constructor(source: Uint8Array, actor: string, now_serial?: number | null);
+    static parseEditorInput(input: string): string;
     receive(bytes: Uint8Array): void;
     save(): Uint8Array;
     stateVector(): Uint8Array;
@@ -363,6 +364,7 @@ export interface InitOutput {
     readonly xlsxstructurereplica_conflictsJson: (a: number) => [number, number, number, number];
     readonly xlsxstructurereplica_edit: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly xlsxstructurereplica_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly xlsxstructurereplica_parseEditorInput: (a: number, b: number) => [number, number, number, number];
     readonly xlsxstructurereplica_receive: (a: number, b: number, c: number) => [number, number];
     readonly xlsxstructurereplica_save: (a: number) => [number, number, number, number];
     readonly xlsxstructurereplica_stateVector: (a: number) => [number, number, number, number];

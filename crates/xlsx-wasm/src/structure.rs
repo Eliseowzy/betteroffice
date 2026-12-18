@@ -11,6 +11,11 @@ pub struct XlsxStructureReplica(StructureReplica);
 
 #[wasm_bindgen]
 impl XlsxStructureReplica {
+    #[wasm_bindgen(js_name = parseEditorInput)]
+    pub fn parse_editor_input(input: &str) -> Result<String, JsError> {
+        xlsx_engine::structure::editor_input(input).map_err(error)
+    }
+
     #[wasm_bindgen(constructor)]
     pub fn new(source: &[u8], actor: &str, now_serial: Option<f64>) -> Result<Self, JsError> {
         StructureReplica::new(source, actor, now_serial)
