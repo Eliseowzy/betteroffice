@@ -216,6 +216,47 @@ async function paintedDocx(page: Page) {
   }).toBe(true);
 }
 
+for (const format of ['docx', 'xlsx'] as const) {
+  test(`${format}: pinch zoom keeps the point under the gesture and leaves plain scrolling alone`, async ({ page }) => {
+    await open(page, format);
+    await preset(page, format, '100%');
+    const viewport = format === 'docx' ? page.locator('.docx-editor__scroll-container') : page.getByTestId('xlsx-scroll');
+    const control = zoomControl(page, format);
+    const checkZoom = async (percent: string) => {
+      if (format === 'docx') await expect(control).toContainText(percent);
+      else await expect(control).toHaveValue(percent);
+    };
+    const box = await settled(viewport);
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, 160);
+    await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await checkZoom('100%');
+    const offset = () => viewport.evaluate((el, y) => {
+      const column = el.querySelector('[data-docx-caret-host]');
+      return y - (column?.getBoundingClientRect().top ?? el.getBoundingClientRect().top - el.scrollTop);
+    }, y);
+    const before = await offset();
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -40);
+    await page.keyboard.up('Control');
+    await checkZoom('122%');
+    expect(Math.abs(await offset() - before * Math.exp(0.2))).toBeLessThan(2);
+
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', radius?: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: radius ? [{ x: x - radius, y }, { x: x + radius, y }] : [] });
+    await touch('touchStart', 100);
+    await touch('touchMove', 80);
+    await touch('touchEnd');
+    await checkZoom('98%');
+    expect(Math.abs(await offset() - before * Math.exp(0.2) * 0.8)).toBeLessThan(2);
+    expect(await page.evaluate(() => visualViewport?.scale)).toBe(1);
+    if (format === 'xlsx') await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A1');
+  });
+}
+
 for (const format of ['docx', 'xlsx', 'pptx'] as const) {
   test(`${format}: zoom presets scale the painted surface without changing saved OOXML`, async ({ page }, info) => {
     await open(page, format);

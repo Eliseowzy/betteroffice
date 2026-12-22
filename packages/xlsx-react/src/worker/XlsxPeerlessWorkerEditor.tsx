@@ -1,6 +1,7 @@
 import { useFiles } from '../../../../shared/react-toolbar/fileActions';
 import { XlsxFileMenu } from '../components/FileMenu';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
+import { usePinchZoom } from '../../../../shared/usePinchZoom';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
@@ -606,6 +607,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }).finally(() => { if (revealing.current === request) revealing.current = null; });
   };
   const revealedZoom = useRef(zoom);
+  const pinchZoom = useCallback((scale: number) => {
+    revealedZoom.current = scale;
+    setZoom(scale);
+  }, [setZoom]);
+  usePinchZoom(scrollRef, run, zoom, pinchZoom, initialZoomScale);
   useLayoutEffect(() => {
     if (revealedZoom.current === zoom) return;
     const previousZoom = revealedZoom.current;
