@@ -70,6 +70,7 @@ import { decodeSvgMedia, type SvgMediaDecode } from './svgMedia';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
 import { useWorkerComments, WorkerCommentButton } from './useWorkerComments';
 import { useControllableBoolean } from '../hooks/useControllableBoolean';
+import { usePinchZoom } from '../../../../../../shared/usePinchZoom';
 import { useInitialPageFit } from '../hooks/useInitialPageFit';
 import { useWorkerNavigation } from './useWorkerNavigation';
 import { MirrorLinkRouteContext, useMirrorLinkRoute } from '../mirrorLinkRoute';
@@ -1561,6 +1562,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const fitted = useInitialPageFit(scroller, initialZoom,
     documentReady && pages.length ? pageWidth : 0,
     { showOutlineButton, reserveRuler: !!props.showRuler && (showOutlineButton || !readOnly) }, zoom, setZoom);
+  usePinchZoom(scroller, documentReady ? sourceKey : null, zoom, setZoom, clampZoom, '[data-docx-caret-host]');
   const pageFitInsets = navigation.showOutline ? undefined : fitted;
   const minLayoutWidth = pageWidth * zoom + (pageFitInsets ? pageFitInsets.left + pageFitInsets.right : 2 * outlineWidth) + sidebarWidth;
   useLayoutEffect(() => { pluginHost.geometryChanged(); }, [pluginHost, minLayoutWidth, documentShift, outlineWidth, zoom]);
