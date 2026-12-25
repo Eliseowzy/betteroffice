@@ -165,7 +165,7 @@ function chainFontSizeEnv(
   const run = styles.docDefaults?.rPr;
   if (styles.styles?.length === 0 && run && Object.keys(run).length === 0) return {};
   const minor = document?.package.theme?.fontScheme?.minorFont?.latin;
-  const emptyDefaults = styles.docDefaults && !run && (!minor || minor === 'Calibri');
+  const emptyDefaults = styles.docDefaults && !styles.docDefaults.pPr && !run && (!minor || minor === 'Calibri');
   const docDefault = run?.fontSize ?? 20;
   const byId = new Map((styles.styles ?? []).map((style) => [style.styleId, style]));
   const sizes: Record<string, number> = { ...(renderEnv.paragraphStyleFontSizes ?? {}) };

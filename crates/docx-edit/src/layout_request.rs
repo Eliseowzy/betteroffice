@@ -69,6 +69,7 @@ fn implicit_normal(package: &Value) -> Option<(&'static str, u8)> {
     let defaults = &styles["docDefaults"];
     if defaults.is_object()
         && defaults["rPr"].is_null()
+        && defaults["pPr"].is_null()
         && package["theme"]["fontScheme"]["minorFont"]["latin"]
             .as_str()
             .is_none_or(|name| name == "Calibri" || name.is_empty())

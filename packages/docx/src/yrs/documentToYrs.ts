@@ -2774,10 +2774,10 @@ function restampFieldRuns(fields: ComplexField[], originals: Map<ComplexField, s
   }
 }
 
-function seedStyleResolver(session: YrsSession, document: Document): StyleResolver {
+function seedStyleResolver(session: YrsSession, document: Document): StyleResolver | null {
   const styles = document.package.styles;
   if (styles) return createStyleResolver(styles);
-  // Resolve missing styles with the same defaults as native seeding and save.
+  if (!document.originalBuffer && !document.package.relationships) return null;
   const inheritance = session.runInheritance(styles);
   try {
     const pPr = inheritance.paragraphFormatting(null, undefined);

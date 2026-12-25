@@ -34,7 +34,7 @@ export interface ResolvedParagraphStyle {
 /**
  * The native seeder's Normal style, used as a last-resort fallback for a
  * bare document that ships neither a `Normal` style nor `w:docDefaults`. Use the
- * same 160 twips after spacing and 278/240 line spacing as native import.
+ * same 160 twips after spacing and 259/240 line spacing as native import.
  *
  * It is NOT applied when the document provides `w:docDefaults`. Those defaults
  * are the authoritative paragraph defaults per ECMA-376 §17.7.5; an empty
@@ -49,7 +49,7 @@ const BUILTIN_NORMAL_STYLE: Style = {
   default: true,
   pPr: {
     spaceAfter: 160,
-    lineSpacing: 278,
+    lineSpacing: 259,
     lineSpacingRule: 'auto',
   },
 };

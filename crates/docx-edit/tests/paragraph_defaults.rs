@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
+use docx_edit::save::session::SessionSaveOptions;
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{EngineSession, seed_from_docx};
 use docx_parse::namespaces::W;
@@ -250,6 +250,10 @@ fn page_two_matches_word_within_one_paragraph() {
         let bytes = word_fixture(name);
         let actual = page_starts(&open(&bytes), &bytes, true)[1];
         match name.as_str() {
+            "nosect" => {
+                assert_eq!(actual, 29, "{name}");
+                assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
+            }
             "nostyles" | "emptydd" | "nodocdefaults" | "nodefaultstyle" => {
                 assert_eq!(actual, 28, "{name}");
                 assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
@@ -274,10 +278,15 @@ fn setting_style_language_preserves_every_page_start() {
             .unwrap()
     );
     assert_eq!(pages(&session, &bytes), before);
-    assert!(matches!(
-        session.save_docx(&SessionSaveOptions::default()),
-        Err(SessionSaveError::Unsupported(Unsupported::StyleLanguages))
-    ));
+    let native = session
+        .save_docx(&SessionSaveOptions::default())
+        .unwrap()
+        .bytes;
+    assert_eq!(
+        package(&native)["styles"]["docDefaults"]["rPr"]["language"]["latin"],
+        "de-DE"
+    );
+    assert_eq!(pages(&open(&native), &native), before);
     let saved = save_language(&session, &bytes);
     let defaults = &package(&saved)["styles"]["docDefaults"];
     assert_eq!(defaults["rPr"]["language"]["latin"], "de-DE");
