@@ -140,9 +140,9 @@ fn eligible_painted_descent(
         tabs = paragraph_tabs.as_ref();
     }
 
-    // A bare paragraph mark has no run to index. At a page edge Word can
-    // leave its last grid interval unfinished, but an ungridded blank line
-    // still occupies its authored spacing.
+    if page_break {
+        return Some(line.descent);
+    }
     if block.runs.is_empty() {
         let attrs = block.attrs.as_ref()?;
         return (attrs.has_source_content != Some(true)
@@ -151,9 +151,6 @@ fn eligible_painted_descent(
         .then_some(line.descent);
     }
     let mut bottom = line.descent;
-    if page_break {
-        return Some(bottom);
-    }
     for run in block.runs.get(line.head_run..=line.tail_run)? {
         let (fmt, tab, text) = match run {
             Run::Text(run) if run.inline_sdt_widget.is_none() => {

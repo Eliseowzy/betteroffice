@@ -5434,9 +5434,11 @@ mod pagination_rule_tests {
             ],
         );
         table["block"]["rows"][2]["height"] = json!(50);
-        let mut document = input(vec![table]);
+        let mut section = section_break("columns", None);
+        section["block"]["columns"] = json!({"count": 3, "gap": 20});
+        let mut document = input(vec![table, section, paragraph(6, 1, 10.0, json!({}))]);
         document.options.page_size = Some(crate::types::Size { w: 360.0, h: 220.0 });
-        document.options.columns = serde_json::from_value(json!({"count": 3, "gap": 20})).unwrap();
+        document.options.body_break_type = Some(SectionBreakType::Continuous);
         let result = layout_document(&mut document).unwrap();
         assert_eq!(result.pages.len(), 1);
         assert_eq!(

@@ -2799,7 +2799,7 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
             let bytes = Package::new(&format!(
                 r#"{before}<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{}
                 <w:tr><w:trPr>{rule}</w:trPr><w:tc><w:tcPr>{properties}<w:vAlign w:val="{align}"/><w:hideMark/></w:tcPr>{}</w:tc>
-                <w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>{}</w:tbl>"#,
+                <w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>{}</w:tbl>{}"#,
                 r#"<w:gridCol w:w="1200"/>"#.repeat(3),
                 if first_row {
                     String::new()
@@ -2818,6 +2818,7 @@ fn hidden_cell_mark_has_one_caret_in_split_and_indivisible_rows() {
                     lines(0x1A30, if split { 4 } else { 1 }, 43)
                 },
                 adjacent("00001A40"),
+                fixed_line_paragraph("00001A50", 1, "", ""),
             ))
             .bytes();
             let engine = seeded_engine(9743, &bytes);

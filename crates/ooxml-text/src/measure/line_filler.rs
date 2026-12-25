@@ -1437,8 +1437,17 @@ impl Filler<'_> {
         if self.cur.math_depth_px > content.descent {
             content.descent = self.cur.math_depth_px;
         }
-        let mut ruled = if !word_grid
-            && !matches!(self.rule, wm::LineSpacingRule::Auto { line_240ths } if line_240ths <= 240)
+        let east_asian_grid = word_grid
+            && matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+            && self.cur.max_font.is_some_and(|font| {
+                self.p
+                    .store
+                    .line_metrics(font, &self.compat)
+                    .is_ok_and(|metrics| metrics.east_asian_line_metrics())
+            });
+        let mut ruled = if east_asian_grid
+            || (!word_grid
+                && !matches!(self.rule, wm::LineSpacingRule::Auto { line_240ths } if line_240ths <= 240))
         {
             let (_, ruled, _) = spaced_line_box(
                 content,

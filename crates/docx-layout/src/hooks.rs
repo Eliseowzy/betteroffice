@@ -400,6 +400,14 @@ fn layout_table_with_position_and_limit(
     let header_rows_height = get_header_rows_height(measure, header_row_count);
     let first_fragment_height = first_table_fragment_height(block, measure, &breaks.kept);
     let keep_chains = row_keep_chains(block, measure);
+    let split_band = |row, above| {
+        let band = row_cut_band(measure, row);
+        if breaks.split_minimum(row).is_some() {
+            band
+        } else {
+            band.max(continuation_padding(block, row, above))
+        }
+    };
     let visible_body_row = |index: usize, height: f64| {
         index >= header_row_count
             && height > 0.0
@@ -606,8 +614,7 @@ fn layout_table_with_position_and_limit(
         let resume_band = if consumed > 0.0 {
             // At a mid-row page break, reapply the cell's top padding. A
             // new outer border also occupies this band below a bare edge.
-            let row_band =
-                row_cut_band(measure, row_index).max(continuation_padding(block, row_index, true));
+            let row_band = split_band(row_index, true);
             if header_overhead > 0.0 {
                 row_band
             } else {
@@ -701,7 +708,8 @@ fn layout_table_with_position_and_limit(
             // as well. Keep its content origin at the cut.
             let height = if start_off > 0.0 {
                 let floor = minimum.or_else(|| {
-                    if block.layout_era() != WordLayoutEra::Word2013 {
+                    if paginator.balances_region() || block.layout_era() != WordLayoutEra::Word2013
+                    {
                         return None;
                     }
                     let row = block.rows.get(cur)?;
@@ -722,6 +730,7 @@ fn layout_table_with_position_and_limit(
             };
             if used + height + trailing_band(measure, cur) <= available_height {
                 // The rest of this row fits whole.
+                visible_body |= visible_body_row(cur, remaining);
                 used += height;
                 if height > remaining {
                     for cell in 0..rows[cur].cells.len() {
@@ -750,8 +759,8 @@ fn layout_table_with_position_and_limit(
                 // A declared minimum permits a partial row when both
                 // border bands and that minimum fit at the bottom.
                 && !minimum.is_some_and(|min|
-                    used + min + row_cut_band(measure, cur).max(continuation_padding(block, cur, true))
-                        + row_cut_band(measure, cur).max(continuation_padding(block, cur, false)) <= available_height)
+                    used + min + split_band(cur, true)
+                        + split_band(cur, false) <= available_height)
             {
                 let state = paginator.state(state_idx);
                 let true_remaining = state.content_limit - state.pen_y - used;
@@ -777,9 +786,8 @@ fn layout_table_with_position_and_limit(
                 - paginator.state(state_idx).pen_y
                 - pending_spacing
                 - header_overhead;
-            let budget = available_height.min(text_remaining - resume_band)
-                - used
-                - row_cut_band(measure, cur).max(continuation_padding(block, cur, false));
+            let budget =
+                available_height.min(text_remaining - resume_band) - used - split_band(cur, false);
             // At the float's original anchor, do not start another row
             // unless this first fragment can hold its declared minimum.
             // Continuations already have their own row movement policy.
@@ -794,6 +802,7 @@ fn layout_table_with_position_and_limit(
             // minimum. At the top of an empty page we must still advance
             // even if the minimum itself is larger than a page.
             if floating_x.is_none()
+                && !paginator.balances_region()
                 && start_off == 0.0
                 && active_tops.is_none()
                 && let Some(row) = block.rows.get(cur)
@@ -1023,7 +1032,7 @@ fn layout_table_with_position_and_limit(
 
         let is_last_fragment = row_end == rows.len() && !last_row_partial;
         let cut_band = if clip_bottom.is_some() {
-            row_cut_band(measure, row_end - 1).max(continuation_padding(block, row_end - 1, false))
+            split_band(row_end - 1, false)
         } else if !is_last_fragment && row_end > start_row {
             trailing_band(measure, row_end - 1)
         } else {

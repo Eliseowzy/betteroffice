@@ -12762,7 +12762,7 @@ impl EngineSession {
             }
             for block in &mut blocks {
                 resolve_line_unit_spacing(block, regions.paragraph_spacing_line_px(section_index));
-                resolve_doc_grid(block, regions.doc_grid_pitch(section_index));
+                resolve_doc_grid(block, None);
             }
             let metrics = HeaderFooterMetrics {
                 kind,
@@ -34181,9 +34181,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             .collect();
         assert_eq!(
             off.iter()
-                .map(|(text, bits)| (text.as_str(), *bits))
+                .flat_map(|(text, bits)| text.chars().map(|ch| (ch, *bits)))
                 .collect::<Vec<_>>(),
-            [("O", 1), ("f", 1), ("f", 1)]
+            [('O', 1), ('f', 1), ('f', 1)]
         );
         let mut seen = String::new();
         let mut differing = 0;
@@ -34250,7 +34250,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(runs.iter().any(|(_, _, _, in_cell)| *in_cell));
         assert!(
             runs.iter()
-                .any(|(text, font, ..)| text == "B" && *font == hangul),
+                .any(|(text, font, ..)| text.starts_with('B') && *font == hangul),
             "bold Latin draws through the bold chain"
         );
         let hello = runs

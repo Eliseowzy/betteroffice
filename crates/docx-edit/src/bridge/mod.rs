@@ -3276,16 +3276,13 @@ fn lower_table<T: ReadTxn>(
                     blocks.as_slice(),
                     [.., LayoutBlock::Table(_), LayoutBlock::Paragraph(_)]
                 );
-            let hide_mark = map_bool(tc_pr, "hideMark").or_else(|| {
-                let original = tc_pr.get("_originalFormatting").and_then(any_map)?;
-                map_bool(original, "hideMark")
-            }) == Some(true);
-            if (hide_mark || after_table)
+            if after_table
                 && let Some(LayoutBlock::Paragraph(paragraph)) = blocks.last_mut()
                 && paragraph.runs.is_empty()
             {
                 let attrs = paragraph.attrs.get_or_insert_with(Default::default);
-                if (hide_mark || (attrs.spacing_explicit.is_none() && attrs.style_id.is_none()))
+                if attrs.spacing_explicit.is_none()
+                    && attrs.style_id.is_none()
                     && attrs.has_source_content != Some(true)
                     && attrs.list_marker.is_none()
                     && attrs.horizontal_rules.is_empty()

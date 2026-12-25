@@ -196,8 +196,17 @@ impl List {
                 .map_or(0, clamp);
             *entry = (start, definition.lvl_restart);
         }
+        let continues = overrides
+            .iter()
+            .zip(levels)
+            .any(|(start, (_, restart))| start.is_some() && restart == Some(0.0));
+        let key = if !continues && overrides.iter().any(Option::is_some) {
+            format!("{}#{num_id}", instance.abstract_num_id)
+        } else {
+            instance.abstract_num_id.to_string()
+        };
         Some(Self {
-            key: instance.abstract_num_id.to_string(),
+            key,
             levels,
             overrides,
         })
@@ -224,7 +233,7 @@ impl List {
             };
             if restarts {
                 started[deeper] = false;
-                *counter = start - 1;
+                *counter = self.overrides[deeper].unwrap_or(start) - 1;
             }
         }
     }
@@ -290,6 +299,7 @@ pub(crate) fn renders_format(format: &str) -> bool {
             | "decimalZero3"
             | "decimalZero4"
             | "decimalZero5"
+            | "japaneseCounting"
             | "none"
             | "bullet"
     ) || is_chinese_format(format)
@@ -331,6 +341,7 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
         Some("decimalZero3") => format!("{value:03}"),
         Some("decimalZero4") => format!("{value:04}"),
         Some("decimalZero5") => format!("{value:05}"),
+        Some("japaneseCounting") => format_japanese_counting(value),
         Some("none") => String::new(),
         Some("chineseCounting" | "taiwaneseCounting") if value == 0 || value >= 100 => value
             .to_string()
@@ -369,6 +380,30 @@ const CHINESE_UNITS: [&str; 4] = ["", "十", "百", "千"];
 const CHINESE_LEGAL_DIGITS: [&str; 10] =
     ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
 const CHINESE_LEGAL_UNITS: [&str; 4] = ["", "拾", "佰", "仟"];
+
+fn format_japanese_counting(value: i64) -> String {
+    let mut out = String::new();
+    if !(1..=999_999).contains(&value) {
+        return out;
+    }
+    for (group, suffix) in [(value / 10_000, "万"), (value % 10_000, "")] {
+        if group == 0 {
+            continue;
+        }
+        for (unit, divisor) in [(3, 1000), (2, 100), (1, 10), (0, 1)] {
+            let digit = (group / divisor % 10) as usize;
+            if digit == 0 {
+                continue;
+            }
+            if digit != 1 || unit == 0 {
+                out.push_str(CHINESE_DIGITS[digit]);
+            }
+            out.push_str(CHINESE_UNITS[unit]);
+        }
+        out.push_str(suffix);
+    }
+    out
+}
 
 fn format_chinese_counting(
     value: i64,
