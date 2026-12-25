@@ -333,19 +333,19 @@ fn delete_equation_keeps_entity() {
     let saved = doc.save_docx().unwrap();
     let xml = document_xml(&saved.bytes);
     assert!(!xml.contains("oMath"), "{xml}");
-    assert!(xml.contains("A"), "{xml}");
+    assert!(xml.contains(&untouched), "{xml}");
 }
 
 #[test]
-fn delete_bookmark_start_keeps_collapsed() {
-    delete_bookmark_start_keeps_untouched(
+fn reject_orphaned_bookmark_end_preserving_collapsed() {
+    reject_orphaned_bookmark_end_preserving_untouched(
         "<w:pPr><w15:collapsed/></w:pPr><w:r><w:t>Untouched</w:t></w:r>",
     );
 }
 
 #[test]
-fn delete_bookmark_start_keeps_alternate_content() {
-    delete_bookmark_start_keeps_untouched(concat!(
+fn reject_orphaned_bookmark_end_preserving_alternate_content() {
+    reject_orphaned_bookmark_end_preserving_untouched(concat!(
         "<w:pPr><mc:AlternateContent>",
         r#"<mc:Choice Requires="w15"><w:keepNext/></mc:Choice>"#,
         "<mc:Fallback><w:keepLines/></mc:Fallback>",
@@ -353,7 +353,7 @@ fn delete_bookmark_start_keeps_alternate_content() {
     ));
 }
 
-fn delete_bookmark_start_keeps_untouched(content: &str) {
+fn reject_orphaned_bookmark_end_preserving_untouched(content: &str) {
     let first = paragraph(
         "10000001",
         r#"<w:bookmarkStart w:id="1" w:name="CrossParagraph"/><w:r><w:t>Removed</w:t></w:r>"#,
@@ -366,11 +366,10 @@ fn delete_bookmark_start_keeps_untouched(content: &str) {
     let doc = open(&package(&format!("{first}{second}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    let saved = doc.save_docx().unwrap();
-    let xml = document_xml(&saved.bytes);
-    assert!(!xml.contains("Removed"), "{xml}");
-    assert!(xml.contains("Bookmark end"), "{xml}");
-    assert!(xml.contains("Untouched"), "{xml}");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::WholePart {part})) if part == DOCUMENT
+    ));
 }
 
 #[test]

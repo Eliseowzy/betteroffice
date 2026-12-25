@@ -730,6 +730,11 @@ impl SourceIndex {
         self.parts.iter().map(SourcePart::path)
     }
 
+    pub(crate) fn has_body_table_ranges(&self) -> bool {
+        self.body_part()
+            .is_some_and(|part| !part.body_tables.is_empty())
+    }
+
     pub(crate) fn body_part_path(&self) -> Option<&str> {
         self.roots
             .get("body")

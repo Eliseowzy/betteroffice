@@ -4657,8 +4657,8 @@ pub(crate) fn linked_page_reference(children: &[Value]) -> Option<(Value, usize,
                 }
                 ("begin", "instrText", _) => code.push_str(text),
                 ("begin", "fieldChar", Some("separate")) => stage = "separate",
-                ("separate", "text", _) if !text.is_empty() => {
-                    if result.last() != Some(&index) {
+                ("separate", "text", _) => {
+                    if !text.is_empty() && result.last() != Some(&index) {
                         result.push(index);
                     }
                 }

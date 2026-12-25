@@ -715,7 +715,11 @@ fn digits_beside_the_separator_never_change_another_reference() {
             } else {
                 unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[shown]}));
             }
-            let saved = document_xml(&doc.save_docx().unwrap().bytes);
+            let saved = doc.save_docx().unwrap();
+            let reopened = crate::EditingDoc::new(7);
+            crate::seed_from_docx(&reopened, &saved.bytes).unwrap();
+            assert_eq!(line(&reopened, 1), line(doc, 1));
+            let saved = document_xml(&saved.bytes);
             assert_eq!(saved.contains(&locked), entry.contains(&locked));
             assert_eq!(saved.contains(&open), !read);
         }
@@ -1525,11 +1529,12 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
                 insert(&engine, "body", at as u32, "X");
             }
             let shown = if updated { "1" } else { "99" };
-            let saved = doc.save_docx().ok().map(|saved| document_xml(&saved.bytes));
-            // This save writes a letter in a bookmark only where nothing else changed.
-            let written =
-                (!updated || edited != Some(3)).then(|| document_xml(&file(shown, heading, text)));
-            assert_eq!(saved, written, "{updated} {edited:?}");
+            let saved = doc.save_docx().unwrap();
+            assert_eq!(
+                document_xml(&saved.bytes),
+                document_xml(&file(shown, heading, text)),
+                "{updated} {edited:?}"
+            );
         }
     }
 }

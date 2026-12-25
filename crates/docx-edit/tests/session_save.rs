@@ -812,7 +812,7 @@ fn a_collapsed_leading_bookmark_is_independent_of_later_line_breaks() {
 }
 
 #[test]
-fn a_bookmark_ending_inside_the_paragraph_still_requires_projection() {
+fn typing_inside_a_bookmark_keeps_the_following_text_outside() {
     let run = "<w:r><w:t>Epsilon plain</w:t></w:r>";
     let marked = r#"<w:bookmarkStart w:id="9" w:name="mark"/><w:r><w:t>Epsilon</w:t></w:r><w:bookmarkEnd w:id="9"/><w:r><w:t>plain</w:t></w:r>"#;
     let source = package(&body().replace(run, marked));
@@ -821,9 +821,15 @@ fn a_bookmark_ending_inside_the_paragraph_still_requires_projection() {
     session
         .insert_text("body", &id, 1, "typed", None, None)
         .unwrap();
-    assert!(
-        matches!(refusal(&session),Unsupported::Paragraph{family:ProjectionFamily::Markers,kind,..}if kind=="bookmarks")
-    );
+    let saved = save(&session);
+    let xml = document_xml(&saved.bytes);
+    assert_eq!(xml.matches("<w:bookmarkStart").count(), 1);
+    assert_eq!(xml.matches("<w:bookmarkEnd").count(), 1);
+    let (_, after_start) = xml.split_once("<w:bookmarkStart").unwrap();
+    let (inside, outside) = after_start.split_once("<w:bookmarkEnd").unwrap();
+    assert!(inside.contains("Etypedpsilon"), "{xml}");
+    assert!(outside.contains(">plain</w:t>"), "{xml}");
+    assert_eq!(key(&open(&saved.bytes), "body", "Etypedpsilonplain"), id);
 }
 
 #[test]
@@ -4019,7 +4025,7 @@ fn a_header_edit_keeps_the_body_control_legacy_reason() {
     }
     assert!(matches!(
         doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
     ));
 }
 
@@ -4117,9 +4123,10 @@ fn assert_plain_typing(body: &str, at: u32, attr: &str) {
         FormatPolicy::Inherit,
     )
     .unwrap();
-    let segments = doc.story_segments("body").unwrap();
-    let has_attr = |word: &str| {
-        segments
+    let check = |doc: &EditingDoc| {
+        let segments = doc.story_segments("body").unwrap();
+        let has_attr = |word: &str| {
+            segments
             .iter()
             .find(|segment| {
                 matches!(&segment.content, docx_edit::SegmentContent::Text(t) if t.contains(word))
@@ -4127,13 +4134,19 @@ fn assert_plain_typing(body: &str, at: u32, attr: &str) {
             .unwrap()
             .attributes
             .contains_key(attr)
+        };
+        assert!(has_attr("Gold"));
+        assert!(!has_attr("Amber"));
     };
-    assert!(has_attr("Gold"));
-    assert!(!has_attr("Amber"));
-    assert!(matches!(
-        doc.save_docx(),
-        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { .. }))
-    ));
+    check(&doc);
+    let saved = doc.save_docx().unwrap();
+    let reopened = EditingDoc::new(2);
+    seed_from_docx(&reopened, &saved.bytes).unwrap();
+    check(&reopened);
+    assert_eq!(
+        reopened.story_segments("body").unwrap().len(),
+        doc.story_segments("body").unwrap().len()
+    );
 }
 
 const BOLD_GOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
@@ -4484,7 +4497,7 @@ fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
 }
 
 #[test]
-fn changed_footnote_separator_keeps_the_control_refusal() {
+fn changed_footnote_separator_cannot_be_silently_discarded() {
     let source = with_footnote(&control_package(&format!(
         "{ADJACENT_TEXT}{INLINE_CONTROL}"
     )));
@@ -4496,17 +4509,23 @@ fn changed_footnote_separator_keeps_the_control_refusal() {
         .into_bytes();
     let changed = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
     let session = open(&source);
+    let original = session.note_separators_state().unwrap();
+    let state = open(&changed).note_separators_state().unwrap();
+    assert_ne!(state, original);
+    session.load_note_separators(&state).unwrap();
+    assert_eq!(refusal(&session), Unsupported::PackageMetadata);
     let id = key(&session, "body", "Oryx");
     session
         .insert_text("body", &id, 1, "X", None, None)
         .unwrap();
-    let state = open(&changed).note_separators_state().unwrap();
-    assert!(!state.is_empty());
-    session.load_note_separators(&state).unwrap();
-    assert!(matches!(
-        refusal(&session),
-        Unsupported::Paragraph { kind, .. } if kind == "sdt"
-    ));
+    assert_eq!(refusal(&session), Unsupported::PackageMetadata);
+    session.load_note_separators(&original).unwrap();
+    let saved = save(&session);
+    assert_eq!(
+        parts(&saved.bytes)["word/footnotes.xml"],
+        parts(&source)["word/footnotes.xml"]
+    );
+    assert_eq!(key(&open(&saved.bytes), "body", "OXryx"), id);
 }
 
 #[test]

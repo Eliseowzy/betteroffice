@@ -368,6 +368,11 @@ impl EditingDoc {
             && !options.update_modified_date
             && options.modified_by.is_none()
             && !self.holds_pending_update()
+            && self.style_languages_json() == "{}"
+            && self.section_margins_json() == "{}"
+            && self.part_metadata_json() == "{}"
+            && self.created_list_definitions().is_empty()
+            && !saved_comments(self, &self.source_comments()?)?.changed
             && let Some(saved) = self.save_inline_insertion(*paragraph, kind)
         {
             return Ok(saved);
@@ -376,7 +381,7 @@ impl EditingDoc {
     }
 
     fn save_native(&self, options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
-        self.refuse_explicit_ids_beside_saved_ids(options)?;
+        self.validate_save_state(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
         let unchanged = self.unchanged_since_seeded();
@@ -410,24 +415,6 @@ impl EditingDoc {
             }
             return Ok(saved);
         };
-        if !cfg!(target_family = "wasm")
-            && !stamping
-            && options.source_paragraphs.is_none()
-            && options.revision_ids.is_empty()
-            && !self.holds_pending_update()
-            && self.style_languages_json() == "{}"
-            && self.section_margins_json() == "{}"
-            && self.part_metadata_json() == "{}"
-            && prepared.list_plan.is_empty()
-            && let Some((key, _)) = self.provenance_snapshot().single_body_insertion(self)
-            && !saved_comments(self, &self.source_comments()?)?.changed
-            && let Some(paragraph) = self.body_keys()?.iter().position(|id| id == key)
-            && let Some(saved) = ["image", "sdt"]
-                .into_iter()
-                .find_map(|kind| self.save_inline_insertion(paragraph, kind))
-        {
-            return Ok(saved);
-        }
         let version = self.version();
         let original =
             RetainedPackage::from_bytes(source.clone()).map_err(SessionSaveError::Write)?;
@@ -483,6 +470,25 @@ impl EditingDoc {
         let bytes = original
             .rewrite(&changes)
             .map_err(SessionSaveError::Write)?;
+        if let Some(part) = index.body_part_path()
+            && changes.contains_key(part)
+            && before.get(part).is_some_and(|xml| {
+                memchr::memmem::find(xml, b"instrText").is_some()
+                    || memchr::memmem::find(xml, b"fldSimple").is_some()
+            })
+            && let expected = page_reference_values(self)?
+            && !expected.is_empty()
+        {
+            let reopened = EditingDoc::new(0);
+            crate::seed::seed_stories_with_limits(&reopened, &bytes, &index.parse_limits)
+                .map_err(SessionSaveError::Write)?;
+            if expected != page_reference_values(&reopened)? {
+                return Err(Unsupported::WholePart {
+                    part: part.to_owned(),
+                }
+                .into());
+            }
+        }
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
         if !options.revision_ids.is_empty() || self.version() == version {
             saved_revision_ids.held_version = None;
@@ -529,11 +535,8 @@ impl EditingDoc {
         {
             return None;
         }
-        if !self.has_note_separator_state(&[]) {
-            let seeded = self.note_separator_state().ok()??;
-            if !self.has_note_separator_state(&seeded) {
-                return None;
-            }
+        if !self.separators_match_source().ok()? {
+            return None;
         }
         let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
         let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
@@ -595,10 +598,20 @@ impl EditingDoc {
             .map(|prepared| prepared.map(|prepared| prepared.request))
     }
 
-    fn refuse_explicit_ids_beside_saved_ids(
-        &self,
-        options: &SessionSaveOptions,
-    ) -> Result<(), SessionSaveError> {
+    fn separators_match_source(&self) -> Result<bool, SessionSaveError> {
+        if self.has_note_separator_state(&[]) {
+            return Ok(true);
+        }
+        let seeded = self
+            .note_separator_state()
+            .map_err(SessionSaveError::Write)?;
+        Ok(seeded.is_some_and(|state| self.has_note_separator_state(&state)))
+    }
+
+    fn validate_save_state(&self, options: &SessionSaveOptions) -> Result<(), SessionSaveError> {
+        if !self.separators_match_source()? {
+            return Err(Unsupported::PackageMetadata.into());
+        }
         if options.revision_ids.is_empty() {
             return Ok(());
         }
@@ -620,7 +633,7 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
-        self.refuse_explicit_ids_beside_saved_ids(options)?;
+        self.validate_save_state(options)?;
         let retain_plain_text_edits = options.seed.is_none()
             && options.source_paragraphs.is_none()
             && options.revision_ids.is_empty();
@@ -744,6 +757,23 @@ impl EditingDoc {
             comments_override,
         )?;
         let keys = self.body_keys()?;
+        let original = &source_model.document.package.document.content;
+        if !written.spliced
+            && !source.has_body_table_ranges()
+            && original
+                .iter()
+                .any(|block| matches!(block, BlockContent::Table(_)))
+            && body_paragraphs(original).count() > keys.len()
+        {
+            return Err(Unsupported::WholePart { part: body_part }.into());
+        }
+        check_inline_writes(
+            &source_model.document.package,
+            &body_part,
+            &output,
+            &keys,
+            &written,
+        )?;
         let bookmark = if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
             let (slot, paragraph) = match (target, &refusal) {
                 (
@@ -1063,6 +1093,20 @@ impl EditingDoc {
                 })?;
             if ordinals.get(paragraph.as_str()).copied() != source_ordinals[source.block] {
                 return Err(diverged());
+            }
+        }
+        for (paragraph, (key, p)) in keys.iter().zip(body_paragraphs(content)).enumerate() {
+            if written.writes(key)
+                && p.content
+                    .iter()
+                    .any(|item| matches!(item.node_type(), "bookmarkStart" | "bookmarkEnd"))
+            {
+                return Err(Unsupported::Paragraph {
+                    family: ProjectionFamily::Markers,
+                    kind: "bookmarks".into(),
+                    paragraph,
+                }
+                .into());
             }
         }
         refuse_deferrals(&output, &keys, &written, true)?;
@@ -1888,6 +1932,7 @@ fn text_byte(element: &str, prefix: &str) -> Option<usize> {
 }
 
 fn normalize_inline_runs(package: &mut S9PackageWire, ordinal: u32, kind: &str) -> Option<()> {
+    package.media_entries.clear();
     let paragraph = package.document.content.iter_mut().find_map(|block| {
         let BlockContent::Paragraph(p) = block else {
             return None;
@@ -1930,7 +1975,6 @@ fn normalize_inline_runs(package: &mut S9PackageWire, ordinal: u32, kind: &str) 
                     image.mime_type = None;
                     image.id = None;
                     image.name = None;
-                    package.media_entries.clear();
                     atoms += 1;
                 } else {
                     let mut text = String::new();
@@ -1972,6 +2016,7 @@ struct WrittenParagraphs {
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
+    control_fills: BTreeSet<u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
@@ -2044,6 +2089,12 @@ fn written_body_paragraphs(
             written.has_table_patches = true;
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        written.control_fills.extend(
+            part.paragraph_patches
+                .iter()
+                .filter(|patch| patch.control_text.is_some())
+                .map(|patch| patch.ordinal),
+        );
         if retain_plain_text_edits {
             for patch in &part.paragraph_patches {
                 let attrs = patch.seed.units.first().and_then(|unit| match unit {
@@ -2579,6 +2630,111 @@ fn bookmark_run(
     Some((index as u32, *text, suffix))
 }
 
+fn page_reference_values(doc: &EditingDoc) -> Result<Vec<(usize, String)>, SessionSaveError> {
+    let mut values = Vec::new();
+    let mut paragraph = 0;
+    for segment in doc
+        .story_segments(BODY_STORY)
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?
+    {
+        match segment.content {
+            crate::SegmentContent::Pilcrow(_) => paragraph += 1,
+            crate::SegmentContent::OtherEmbed { payload, .. } => {
+                if let Some(Any::String(kind)) = payload.get("fieldType")
+                    && matches!(kind.as_ref(), "PAGEREF" | "TOC")
+                    && let Some(Any::String(value)) = payload.get("displayText")
+                {
+                    values.push((paragraph, value.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(values)
+}
+
+fn body_paragraphs(content: &[BlockContent]) -> impl Iterator<Item = &Paragraph> {
+    content.iter().filter_map(|block| match block {
+        BlockContent::Paragraph(p) => Some(p.as_ref()),
+        _ => None,
+    })
+}
+
+fn inline_images(p: &Paragraph) -> impl Iterator<Item = &docx_parse::image::Image> {
+    p.content
+        .iter()
+        .filter_map(|item| match item {
+            ParagraphContent::Inline(InlineNode::Run(run)) => Some(&run.content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| match item {
+            RunContent::Drawing { image, .. } if image.wrap.wrap_type == "inline" => {
+                Some(image.as_ref())
+            }
+            _ => None,
+        })
+}
+
+fn check_inline_writes(
+    source: &S9PackageWire,
+    body_part: &str,
+    output: &ProjectionOutput,
+    keys: &[String],
+    written: &WrittenParagraphs,
+) -> Result<(), SessionSaveError> {
+    use docx_parse::relationships::{RelationshipTarget, resolve_relationship_target};
+    let originals: BTreeMap<_, _> = body_paragraphs(&source.document.content)
+        .filter_map(|p| Some((p.source_ordinal?, p)))
+        .collect();
+    let projected = body_paragraphs(&output.document.package.document.content);
+    let has_control = |p: &Paragraph| {
+        p.content
+            .iter()
+            .any(|item| matches!(item, ParagraphContent::Inline(InlineNode::InlineSdt(_))))
+    };
+    for (paragraph, (key, p)) in keys.iter().zip(projected).enumerate() {
+        if !written.changed.contains(key) {
+            continue;
+        }
+        let Some(ordinal) = written.seeded.get(key) else {
+            continue;
+        };
+        let Some(original) = originals.get(ordinal) else {
+            continue;
+        };
+        let refusal = |kind: &str| Unsupported::Paragraph {
+            family: ProjectionFamily::Fields,
+            kind: kind.into(),
+            paragraph,
+        };
+        if !written.control_fills.contains(ordinal) && has_control(original) && has_control(p) {
+            return Err(refusal("sdt").into());
+        }
+        for image in inline_images(original) {
+            if !inline_images(p).any(|other| other.relationship_id == image.relationship_id) {
+                continue;
+            }
+            if image.src.as_deref().is_none_or(str::is_empty)
+                && let Some((_, rel)) = source
+                    .relationship_entries
+                    .iter()
+                    .find(|(id, _)| id == &image.relationship_id)
+                && let Ok(RelationshipTarget::Internal(path)) =
+                    resolve_relationship_target(body_part, rel)
+            {
+                return Err(SessionSaveError::Write(format!(
+                    "source image {path} is missing"
+                )));
+            }
+            if get_paragraph_text(original) != get_paragraph_text(p) {
+                return Err(refusal("image").into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn refuse_deferrals(
     output: &ProjectionOutput,
     keys: &[String],
@@ -2838,12 +2994,20 @@ fn refuse_written_source_fields_in_xml(
 ) -> Result<(), SessionSaveError> {
     let spanning = check_spanning && memchr::memmem::find(xml, b"<w:fldChar").is_some();
     let marked = !changed.is_empty() && memchr::memmem::find(xml, b"rPrChange").is_some();
-    if spanning || marked {
+    let comments =
+        !written.removed.is_empty() && memchr::memmem::find(xml, b"commentReference").is_some();
+    if spanning || marked || comments {
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
         if let Some(body) = parse_source_part(xml, part, &mut budget)
             .map_err(|error| SessionSaveError::Write(error.to_string()))?
         {
+            if comments && orphans_comment_range(&body, &written.removed) {
+                return Err(Unsupported::WholePart {
+                    part: part.to_owned(),
+                }
+                .into());
+            }
             if spanning {
                 refuse_source_spanning_fields(written, &body, keys, changed.iter().copied())?;
             }
@@ -2853,6 +3017,35 @@ fn refuse_written_source_fields_in_xml(
         }
     }
     Ok(())
+}
+
+fn orphans_comment_range(body: &XmlElement, removed: &BTreeSet<u32>) -> bool {
+    let mut ranges = BTreeSet::new();
+    let mut deleted = BTreeSet::new();
+    let mut kept = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    while let Some((node, parent_deleted)) = pending.pop() {
+        let removing = parent_deleted
+            || node
+                .paragraph_ordinal
+                .is_some_and(|id| removed.contains(&id));
+        if let Some(id) = node.attribute(Some("w"), "id") {
+            match node.local_name() {
+                "commentReference" if removing => {
+                    deleted.insert(id);
+                }
+                "commentReference" => {
+                    kept.insert(id);
+                }
+                "commentRangeStart" | "commentRangeEnd" if !removing => {
+                    ranges.insert(id);
+                }
+                _ => {}
+            }
+        }
+        pending.extend(node.child_elements().map(|child| (child, removing)));
+    }
+    deleted.intersection(&ranges).any(|id| !kept.contains(id))
 }
 
 fn refuse_source_mark_revisions(

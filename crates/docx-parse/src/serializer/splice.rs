@@ -1599,6 +1599,15 @@ fn simple(xml: &str) -> Option<bool> {
     Some(unwrapped(xml)? && pairs_within(xml)?)
 }
 
+fn removable_paragraph(xml: &str) -> Option<bool> {
+    Some(
+        pairs_within(xml)?
+            && !tags(xml)?
+                .iter()
+                .any(|tag| tag.name.rsplit(':').next() == Some("sdt")),
+    )
+}
+
 /// Whether `xml` holds no equations or content controls.
 fn unwrapped(xml: &str) -> Option<bool> {
     Some(!tags(xml)?.iter().any(|tag| {
@@ -3319,7 +3328,7 @@ fn splice_story_part_inner(
             None if recorded.moved_field_ends.contains(ordinal) => {
                 simple(&without_field_characters(paragraph, false)?)?
             }
-            None => simple(paragraph)?,
+            None => removable_paragraph(paragraph)?,
         };
         if !replaceable(ordinal) || !admitted {
             return None;
@@ -4103,7 +4112,7 @@ pub(crate) fn splice_source_direct(
     }
     for ordinal in &removed {
         if layout.parents.get(ordinal).copied() == Some("w:tc")
-            || !simple(&source[spans[ordinal].clone()])?
+            || !removable_paragraph(&source[spans[ordinal].clone()])?
         {
             return None;
         }

@@ -235,15 +235,14 @@ fn exercise(bytes: &[u8], place: Place, entry: Entry, runs: bool, input: &str) -
                     message,
                     "the live document has changes outside the selected paragraph runs"
                 );
-            } else if cleaned.contains('\t') {
-                assert!(matches!(
-                    result,
-                    Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                        family: ProjectionFamily::Fields, kind, ..
-                    })) if kind == "unsourcedTab"
-                ));
             } else {
                 let saved = result.unwrap();
+                if cleaned.contains('\t') {
+                    assert!(
+                        document_xml(&saved).contains("<w:tab"),
+                        "{place:?} {entry:?}"
+                    );
+                }
                 check_xml(&saved);
                 assert_eq!(texts(&open(&saved)), expected);
                 saves.push(saved);
