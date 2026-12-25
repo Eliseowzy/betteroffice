@@ -286,6 +286,7 @@ fn table_from_payload(
             formatting,
             property_changes,
             structural_change,
+            structural_deletion: None,
             cells,
             leading_bookmarks: None,
             trailing_bookmarks: None,

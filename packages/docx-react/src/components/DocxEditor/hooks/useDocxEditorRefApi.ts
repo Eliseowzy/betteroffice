@@ -29,6 +29,7 @@ import type { CommentIdAllocator } from '../commentFactories';
 import { createComment } from '../commentFactories';
 import { applyEditBatch, applyProposalCall, flushEditorInput, flushedSession, modeRefusal } from '../editorBatches';
 import type { EditorMode } from '../internals/editing-modes';
+import { editorStyles } from '../internals/editorStyles';
 import type { SelectionState } from '../types';
 import { readMemoryStats } from '../memoryStats';
 import { documentPageCount } from './documentPageCount';
@@ -111,6 +112,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   scrollToPosition: 'sync',
   openPrintPreview: 'sync',
   print: 'sync',
+  refreshPageNumbers: 'independent',
   loadDocument: 'independent',
   loadDocumentBuffer: 'independent',
   readParagraphs: 'await',
@@ -866,6 +868,7 @@ export function useDocxEditorRefApi({
         pagedEditorRef.current?.scrollToPosition(displayPosition),
       openPrintPreview: () => void commands.execute('print', null),
       print: () => void commands.execute('print', null),
+      refreshPageNumbers: async () => ({ ok: false, reason: 'unsupported' }),
       loadDocument: loadParsedDocument,
       loadDocumentBuffer: loadBuffer,
 
@@ -1184,11 +1187,8 @@ export function useDocxEditorRefApi({
         if (!editor || !session || !located) return false;
         const at = { paraId: options.paraId, offset: 0 };
         const range: YrsStoryRange = { story: located.story, start: at, end: at };
-        const currentDocument = historyStateRef.current;
-        const resolver = currentDocument?.package.styles
-          ? getCachedStyleResolver(currentDocument.package.styles)
-          : null;
-        if (resolver && !resolver.hasParagraphStyle(options.styleId)) return false;
+        const styles = editorStyles(historyStateRef.current);
+        if (styles && !getCachedStyleResolver(styles).hasParagraphStyle(options.styleId)) return false;
         session.applyParagraphStyle(range, options.styleId);
         editor.syncYrsInputState(true);
         return true;

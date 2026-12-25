@@ -77,6 +77,7 @@ export async function sessionWasmFactory<Client>(clientPath: string, workerPath:
               export const presentationThemeFonts = () => { throw new Error('presentationThemeFonts is not stubbed'); };
               export const presentationStoryFormatting = () => { throw new Error('presentationStoryFormatting is not stubbed'); };
               export const presentationDeleteTextJoiningParagraphs = () => { throw new Error('presentationDeleteTextJoiningParagraphs is not stubbed'); };
+              export const presentationReplaceText = () => { throw new Error('presentationReplaceText is not stubbed'); };
               export const workbookDisplayListJson = () => { throw new Error('workbookDisplayListJson is not stubbed'); };
               export const isPngExportAvailable = () => false;
               export const engineAllocationFailure = () => null;

@@ -310,7 +310,7 @@ test('every public ref API is classified for replica access', async () => {
     'getComments', 'getCurrentPage', 'getDocument', 'getEditorRef', 'getMemoryStats', 'getPageContent', 'getParagraphIdentities',
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
-    'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'proposeChange',
+    'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'refreshPageNumbers', 'proposeChange',
     'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save', 'saveDraft',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',

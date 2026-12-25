@@ -1497,20 +1497,35 @@ pub(crate) fn parse_xml_strict(
     let mut paragraphs = 0u32;
     let mut local_names = false;
     let mut number = |mut element: XmlElement, ancestors: &[XmlElement]| {
+        let namespace = |prefix: &str| {
+            let declaration = format!("xmlns:{prefix}");
+            std::iter::once(&element)
+                .chain(ancestors.iter().rev())
+                .find_map(|scope| scope.attributes.get(&declaration))
+                .map(String::as_str)
+        };
         if element.name == "w:p" {
-            element.paragraph_ordinal = Some(paragraphs);
-            paragraphs += 1;
             element.para_id_attribute = crate::paragraph_identity::word_para_id_name(
                 element.attributes.keys().map(String::as_str),
-                |prefix| {
-                    let declaration = format!("xmlns:{prefix}");
-                    std::iter::once(&element)
-                        .chain(ancestors.iter().rev())
-                        .find_map(|scope| scope.attributes.get(&declaration))
-                        .map(String::as_str)
-                },
+                namespace,
             )
             .map(str::to_owned);
+            element.paragraph_ordinal = Some(paragraphs);
+            paragraphs += 1;
+        } else if element.name == "w:contextualSpacing"
+            && !element.attributes.contains_key("w:val")
+            && namespace("w").is_none_or(|uri| is_wordprocessing(Some(uri)))
+        {
+            let alias = element.attributes.keys().position(|key| {
+                key.strip_suffix(":val")
+                    .is_some_and(|prefix| is_wordprocessing(namespace(prefix)))
+            });
+            if let Some(index) = alias {
+                let (_, value) = element.attributes.shift_remove_index(index).unwrap();
+                element
+                    .attributes
+                    .shift_insert(index, "w:val".into(), value);
+            }
         }
         element
     };
@@ -1667,6 +1682,12 @@ fn rebinds_a_standard_prefix(element: &XmlElement) -> bool {
                     && standard.strict != Some(uri.as_str())
             })
         })
+    })
+}
+
+pub(crate) fn rebinds_standard_prefix(prefix: &str, uri: &str) -> bool {
+    STANDARD_NAMESPACES.iter().any(|standard| {
+        standard.prefix == prefix && uri != standard.transitional && standard.strict != Some(uri)
     })
 }
 
@@ -2216,8 +2237,13 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     // Stray ampersands are repaired only in UTF-8 or ASCII input.
     let mut output: Option<Vec<u8>> = None;
     let mut start = 0;
+    let mut semicolon = 0;
     for index in memchr::memchr_iter(b'&', xml) {
-        if is_entity_reference(&xml[index..]) {
+        if semicolon <= index {
+            semicolon =
+                memchr::memchr(b';', &xml[index..]).map_or(xml.len(), |offset| index + offset);
+        }
+        if semicolon < xml.len() && is_entity_body(&xml[index + 1..semicolon]) {
             continue;
         }
         let output = output.get_or_insert_with(|| Vec::with_capacity(xml.len()));
@@ -2238,17 +2264,8 @@ pub(crate) fn is_legal_xml_character(character: char) -> bool {
         || matches!(character as u32, 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
 }
 
-fn is_entity_reference(input: &[u8]) -> bool {
-    if input.len() < 3 || input[0] != b'&' {
-        return false;
-    }
-    let Some(end) = input.iter().position(|byte| *byte == b';') else {
-        return false;
-    };
-    if end < 2 {
-        return false;
-    }
-    let body = &input[1..end];
+/// The bytes between `&` and `;`.
+fn is_entity_body(body: &[u8]) -> bool {
     if let Some(decimal) = body.strip_prefix(b"#") {
         if let Some(hex) = decimal
             .strip_prefix(b"x")
@@ -2258,7 +2275,7 @@ fn is_entity_reference(input: &[u8]) -> bool {
         }
         return !decimal.is_empty() && decimal.iter().all(u8::is_ascii_digit);
     }
-    body[0].is_ascii_alphabetic()
+    body.first().is_some_and(u8::is_ascii_alphabetic)
         && body
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
@@ -2272,9 +2289,9 @@ pub fn namespace_prefix(name: &str) -> Option<&str> {
     name.split_once(':').map(|(prefix, _)| prefix)
 }
 
-/// Parse integer twips or an OOXML universal measure into whole twips.
+/// Parse twips or an OOXML universal measure into whole twips.
 pub(crate) fn parse_twips_measure(value: &str, signed: bool) -> Option<f64> {
-    let value = value.trim_matches([' ', '\t', '\r', '\n']);
+    let trimmed = value.trim_matches([' ', '\t', '\r', '\n']);
     let unit = [
         ("mm", 1440.0 / 25.4),
         ("cm", 1440.0 / 2.54),
@@ -2284,8 +2301,16 @@ pub(crate) fn parse_twips_measure(value: &str, signed: bool) -> Option<f64> {
         ("pi", 240.0),
     ]
     .into_iter()
-    .find_map(|(suffix, scale)| value.strip_suffix(suffix).map(|number| (number, scale)));
+    .find_map(|(suffix, scale)| trimmed.strip_suffix(suffix).map(|number| (number, scale)));
     let Some((number, scale)) = unit else {
+        let value = if let Some((integer, fraction)) = trimmed.split_once('.') {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            integer
+        } else {
+            trimmed
+        };
         let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -2434,6 +2459,38 @@ mod tests {
     }
 
     #[test]
+    fn contextual_spacing_reads_only_word_val_aliases_in_scope() {
+        for uri in [namespaces::W, strict_namespace(namespaces::W).unwrap()] {
+            let xml = format!(
+                r#"<w:pPr xmlns:x="{uri}">
+                    <w:contextualSpacing x:val="0"/>
+                    <w:contextualSpacing x:val="off"></w:contextualSpacing>
+                    <w:contextualSpacing xmlns:x="urn:other" x:val="0"/>
+                    <w:contextualSpacing w:val="1" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="urn:other" x:val="0"/>
+                    <w:contextualSpacing xmlns:w="{uri}" x:val="0"/>
+                    <w:keepNext x:val="0"/>
+                    <w:pPr xmlns:x="urn:other">
+                        <w:contextualSpacing x:val="0"/>
+                        <w:contextualSpacing xmlns:x="{uri}" x:val="0"/>
+                    </w:pPr>
+                </w:pPr>"#
+            );
+            let doc = parse(&xml).unwrap();
+            let root = doc.root().unwrap();
+            let flags = |parent: &XmlElement| {
+                parent
+                    .children_named("w", "contextualSpacing")
+                    .map(|child| child.parse_boolean("w"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(flags(root), [false, false, true, true, true, false]);
+            assert!(root.child("w", "keepNext").unwrap().parse_boolean("w"));
+            assert_eq!(flags(root.child("w", "pPr").unwrap()), [true, false]);
+        }
+    }
+
+    #[test]
     fn parses_boolean_attributes() {
         let doc = parse(
             r#"<w:spacing w:beforeAutospacing=" On " w:afterAutospacing="off" invalid="garbage"/>"#,
@@ -2466,6 +2523,11 @@ mod tests {
             ("1440", 1440.0),
             ("+1440", 1440.0),
             (" \t1440\r\n", 1440.0),
+            ("0.5", 0.0),
+            (" 1.5", 1.0),
+            ("1.5 ", 1.0),
+            ("  1.5 ", 1.0),
+            ("+1.5", 1.0),
             (" 10mm ", 567.0),
             ("0.5pt", 10.0),
             ("0mm", 0.0),
@@ -2474,6 +2536,10 @@ mod tests {
         }
         assert_eq!(parse_twips_measure("-720", true), Some(-720.0));
         assert_eq!(parse_twips_measure("-720", false), None);
+        assert_eq!(parse_twips_measure("+720.5", true), Some(720.0));
+        assert_eq!(parse_twips_measure("+720.5", false), Some(720.0));
+        assert_eq!(parse_twips_measure("-0.5", false), None);
+        assert_eq!(parse_twips_measure("-0.5", true), Some(0.0));
         assert_eq!(parse_twips_measure("-1.25cm", true), Some(-709.0));
         for value in [
             "",
@@ -2487,7 +2553,6 @@ mod tests {
             "10PT",
             "10mmjunk",
             "10 mm",
-            "0.5",
             "NaN",
             "Infinity",
             "--1pt",
@@ -2499,6 +2564,25 @@ mod tests {
             parse_twips_measure(&format!("{}in", "9".repeat(310)), true),
             None
         );
+    }
+
+    #[test]
+    fn decimal_twips_keep_integer_magnitude_limits() {
+        for length in [400, 10_000] {
+            let value = format!("{}.5", "9".repeat(length));
+            assert_eq!(parse_twips_measure(&value, true), None);
+            assert_eq!(parse_twips_measure(&value, false), None);
+        }
+        let value = format!("850.{}", "9".repeat(10_000));
+        for signed in [false, true] {
+            assert_eq!(parse_twips_measure(&value, signed), Some(850.0));
+            assert_eq!(parse_twips_measure(&format!("{value}x"), signed), None);
+        }
+        let max = format!("{}.99", u64::MAX);
+        assert_eq!(parse_twips_measure(&max, false), Some(u64::MAX as f64));
+        let overflow = "18446744073709551616.5";
+        assert_eq!(parse_twips_measure(overflow, false), None);
+        assert_eq!(parse_twips_measure(overflow, true), Some(2_f64.powi(64)));
     }
 
     #[test]
@@ -2889,11 +2973,37 @@ mod tests {
         assert_eq!(properties.children_named("w", "shadow").count(), 2);
     }
 
+    fn is_entity_reference_scalar(input: &[u8]) -> bool {
+        if input.len() < 3 || input[0] != b'&' {
+            return false;
+        }
+        let Some(end) = input.iter().position(|byte| *byte == b';') else {
+            return false;
+        };
+        if end < 2 {
+            return false;
+        }
+        let body = &input[1..end];
+        if let Some(decimal) = body.strip_prefix(b"#") {
+            if let Some(hex) = decimal
+                .strip_prefix(b"x")
+                .or_else(|| decimal.strip_prefix(b"X"))
+            {
+                return !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit);
+            }
+            return !decimal.is_empty() && decimal.iter().all(u8::is_ascii_digit);
+        }
+        body[0].is_ascii_alphabetic()
+            && body.iter().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+            })
+    }
+
     fn escape_stray_ampersands_scalar(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         let mut output: Option<Vec<u8>> = None;
         let mut index = 0;
         while index < xml.len() {
-            if xml[index] != b'&' || is_entity_reference(&xml[index..]) {
+            if xml[index] != b'&' || is_entity_reference_scalar(&xml[index..]) {
                 if let Some(output) = &mut output {
                     output.push(xml[index]);
                 }
@@ -2905,6 +3015,32 @@ mod tests {
             index += 1;
         }
         output.map_or(std::borrow::Cow::Borrowed(xml), std::borrow::Cow::Owned)
+    }
+
+    #[test]
+    fn ampersand_repair_matches_scalar_on_token_combinations() {
+        const TOKENS: [&[u8]; 13] = [
+            b"&", b";", b"#", b"&#", b"&#x", b"&#X", b"&a;", b"a", b"1", b"g", b".", b" ", b"\xff",
+        ];
+        for length in 0..=4 {
+            for number in 0..TOKENS.len().pow(length) {
+                let mut rest = number;
+                let mut bytes = Vec::new();
+                for _ in 0..length {
+                    bytes.extend_from_slice(TOKENS[rest % TOKENS.len()]);
+                    rest /= TOKENS.len();
+                }
+                let repaired = escape_stray_ampersands(&bytes);
+                let scalar = escape_stray_ampersands_scalar(&bytes);
+                let text = String::from_utf8_lossy(&bytes);
+                assert_eq!(repaired, scalar, "{text:?}");
+                assert_eq!(
+                    matches!(repaired, std::borrow::Cow::Borrowed(_)),
+                    matches!(scalar, std::borrow::Cow::Borrowed(_)),
+                    "{text:?}"
+                );
+            }
+        }
     }
 
     #[test]

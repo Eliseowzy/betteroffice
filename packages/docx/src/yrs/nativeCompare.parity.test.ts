@@ -33,6 +33,7 @@ function cases(): Case[] {
     { name: 'maxChanges', pair, options: { ...OPTIONS, limits: { maxChanges: 2 } } },
     { name: 'maxOutputBytes', pair, options: { ...OPTIONS, limits: { maxOutputBytes: 64 } } },
     { name: 'formatting', pair: redlines.formatting(), options: OPTIONS },
+    { name: 'shared formatting', pair: redlines.sharedFormatting(), options: { ...OPTIONS, granularity: 'char' } },
     ...(['implicit', 'explicit'] as const).map((defaults) => ({ name: `complex script ${defaults}`, pair: redlines.complexScript(defaults), options: OPTIONS })),
     ...(['Off', 'Toggled'] as const).map((style) => ({ name: `style toggle ${style}`, pair: redlines.styleToggle(style), options: OPTIONS })),
     { name: 'bold styles', pair: redlines.boldStyles(), options: OPTIONS },
@@ -42,6 +43,7 @@ function cases(): Case[] {
       pair: redlines.unicode(),
       options: { ...OPTIONS, granularity },
     })),
+    { name: 'properties', pair: redlines.properties(), options: OPTIONS },
     { name: 'blocks', pair: redlines.blocks(), options: OPTIONS },
     { name: 'repeated ids', pair: redlines.repeatedIds(), options: OPTIONS },
     ...refusalCases().flatMap(([original, revised, code]) =>
@@ -92,6 +94,12 @@ describe('native compare', () => {
     for (const { name, pair, options } of cases()) {
       const typescript = await compareDocx(pair[0], pair[1], options);
       const native = nativeCompare(pair, options);
+      if (name === 'shared formatting') {
+        expect(typescript.ok).toBe(true);
+        expect(typescript.diagnostics[0]).toMatchObject({ code: 'formatting-change', severity: 'info' });
+      } else if (typescript.ok) {
+        expect(typescript.diagnostics.some(({ code }) => code === 'formatting-change'), name).toBe(false);
+      }
       const { docx: typescriptDocx, ...typescriptRest } = typescript as DocxCompareResult & { docx?: Uint8Array };
       const { docx: nativeDocx, ...nativeRest } = native as DocxCompareResult & { docx?: Uint8Array };
       const found = typescriptDocx && nativeDocx ? differences(nativeDocx, typescriptDocx) : [];

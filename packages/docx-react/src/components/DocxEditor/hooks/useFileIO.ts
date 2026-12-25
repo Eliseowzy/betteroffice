@@ -25,7 +25,7 @@ import {
 import { workerOpenSave, type WorkerOpenSave } from '../internals/workerOpenSave';
 import { isWorkerViewer } from '../internals/workerViewer';
 import { registeredWorkerProposalAuthority, hasEditorWorkerProposalRounds } from '../internals/workerProposalAuthority';
-import type { DocxEditorProps } from '../../DocxEditor';
+import type { DocxEditorProps, DocxEditorSaveInfo } from '../../DocxEditor';
 import { useTranslation } from '../../../i18n';
 import type { DocxImageInsert, DocxSaveOutcome } from './useDocxCommands';
 import { readInlinePicture } from '../internals/inlinePicture';
@@ -41,7 +41,7 @@ function saveInWorker(
   comments: Comment[],
   assertCurrent: () => void,
   experimentalWorkerOpen: boolean
-): Promise<ArrayBuffer | null> | null {
+): ReturnType<typeof saveWithWorker> | null {
   const saver = workerOpenSave(session);
   if (!saver || (!viewer && !saver.available())) {
     if (viewer) throw new DocxWorkerSaveUnavailableError('No document worker');
@@ -58,7 +58,8 @@ async function saveWithWorker(
   comments: Comment[],
   assertCurrent: () => void,
   experimentalWorkerOpen: boolean
-): Promise<ArrayBuffer | null> {
+): Promise<{ buffer: ArrayBuffer; info?: DocxEditorSaveInfo } | null> {
+  let info: DocxEditorSaveInfo | undefined;
   let peer: YrsSession | undefined;
   if (!viewer && workerOpenReplicaStarted(session)) {
     await awaitWorkerOpenReplica(session);
@@ -71,13 +72,13 @@ async function saveWithWorker(
     if (!viewer && !saver.available()) {
       throw new DocxWorkerSaveUnavailableError('No document worker');
     }
-    return saver.save(comments, peer);
+    return saver.save(comments, peer, report => { info = report; });
   };
   try {
     const authority = hasEditorWorkerProposalRounds(session) ? null : registeredWorkerProposalAuthority(session);
     const buffer = await (authority ? authority.save(task) : task());
     assertCurrent();
-    return buffer;
+    return { buffer, info };
   } catch (error) {
     assertCurrent();
     if (viewer || !(error instanceof DocxWorkerSaveUnavailableError)) throw error;
@@ -156,6 +157,7 @@ export interface DocxPrintJob {
  */
 export function useFileIO({
   pagedEditorRef,
+  shared = false,
   experimentalWorkerOpen = false,
   viewerSession,
   resolveImage,
@@ -174,6 +176,7 @@ export function useFileIO({
   focusActiveEditor,
 }: {
   pagedEditorRef: React.RefObject<PagedEditorRef | null>;
+  shared?: boolean;
   experimentalWorkerOpen?: boolean;
   viewerSession?: boolean;
   resolveImage: ImageResolver;
@@ -217,8 +220,9 @@ export function useFileIO({
           const pending = saveInWorker(pagedEditorRef, initialSession, viewer, comments, assertCurrent, experimentalWorkerOpen);
           const inWorker = pending && (await pending);
           if (inWorker) {
-            onSave?.(inWorker);
-            return inWorker;
+            if (inWorker.info) onSave?.(inWorker.buffer, inWorker.info);
+            else onSave?.(inWorker.buffer);
+            return inWorker.buffer;
           }
           if (!viewer && workerOpenSave(initialSession)) {
             await requestWorkerOpenReplica(initialSession);
@@ -388,7 +392,7 @@ export function useFileIO({
         if (pagedEditorRef.current?.applyYrsCommand({ type: 'insertImage', image: picture })) focusActiveEditor();
       }).catch(error => onError?.(toFileIOError(error, 'Failed to insert image')));
     },
-    [focusActiveEditor, onError, pagedEditorRef]
+    [focusActiveEditor, onError, pagedEditorRef, shared, t]
   );
 
   return {

@@ -19,7 +19,7 @@ use crate::table_row_break::{
 };
 use crate::types::{
     Fragment, LayoutBlock, MeasuredBlock, SectionBreakBlock, SectionBreakType, TableBlock,
-    TableExtent, TableFragment, WordLayoutEra,
+    TableExtent, TableFragment, TableRow, WordLayoutEra,
 };
 use crate::{break_policy, column_balancing, keep_together, section_breaks};
 
@@ -218,6 +218,21 @@ fn get_header_rows_height(measure: &TableExtent, header_row_count: usize) -> f64
     height
 }
 
+pub(crate) fn row_keeps_next(row: &TableRow) -> bool {
+    row.cells.first().is_some_and(|cell| {
+        matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
+            if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
+    })
+}
+
+fn row_has_visible_content(row: &TableRow) -> bool {
+    row.cells.iter().flat_map(|cell| &cell.blocks).any(|block| {
+        !matches!(block, LayoutBlock::Paragraph(p)
+            if p.runs.is_empty()
+                && p.attrs.as_ref().and_then(|a| a.suppress_empty_paragraph_height) == Some(true))
+    })
+}
+
 /// Per row that starts a keep-with-next row chain (a row whose first cell
 /// ends in a keepNext paragraph, as Word decides a row's keep with next,
 /// not inside a longer chain): the height of the chain's rows and the row
@@ -227,15 +242,8 @@ pub(crate) fn row_keep_chains(
     measure: &TableExtent,
 ) -> Vec<Option<(f64, usize)>> {
     let rows = measure.rows.len();
-    let keeps_next = |index: usize| {
-        index + 1 < rows
-            && block.rows.get(index).is_some_and(|row| {
-                row.cells.first().is_some_and(|cell| {
-                    matches!(cell.blocks.last(), Some(LayoutBlock::Paragraph(paragraph))
-                        if paragraph.attrs.as_ref().and_then(|attrs| attrs.keep_next) == Some(true))
-                })
-            })
-    };
+    let keeps_next =
+        |index: usize| index + 1 < rows && block.rows.get(index).is_some_and(row_keeps_next);
     let mut chains = vec![None; rows];
     let mut index = 0;
     while index < rows {
@@ -334,6 +342,7 @@ pub fn layout_table(
     measure: &TableExtent,
     paginator: &mut Paginator,
     prior: &[MeasuredBlock],
+    kept_with_previous: bool,
 ) -> Result<(), LayoutError> {
     layout_table_with_position_and_limit(
         block,
@@ -344,14 +353,16 @@ pub fn layout_table(
         Limit::TextBottom,
         ContinuationRule::SplitMidRow,
         prior,
+        kept_with_previous,
     )
 }
 
-fn layout_table_with_position(
+pub(crate) fn layout_table_with_position(
     block: &TableBlock,
     measure: &TableExtent,
     paginator: &mut Paginator,
     floating_x: Option<f64>,
+    kept_with_previous: bool,
 ) -> Result<(), LayoutError> {
     layout_table_with_position_and_limit(
         block,
@@ -362,6 +373,7 @@ fn layout_table_with_position(
         Limit::TextBottom,
         ContinuationRule::SplitMidRow,
         &[],
+        kept_with_previous,
     )
 }
 
@@ -377,6 +389,7 @@ fn layout_table_with_position_and_limit(
     first_limit: Limit,
     continuation: ContinuationRule,
     prior: &[MeasuredBlock],
+    kept_with_previous: bool,
 ) -> Result<(), LayoutError> {
     let rows = &measure.rows;
     if rows.is_empty() {
@@ -387,12 +400,18 @@ fn layout_table_with_position_and_limit(
     let header_rows_height = get_header_rows_height(measure, header_row_count);
     let first_fragment_height = first_table_fragment_height(block, measure, &breaks.kept);
     let keep_chains = row_keep_chains(block, measure);
+    let visible_body_row = |index: usize, height: f64| {
+        index >= header_row_count
+            && height > 0.0
+            && block.rows.get(index).is_some_and(row_has_visible_content)
+    };
 
     let mut row_index = 0usize;
     let mut consumed = 0.0f64; // px of rows[row_index] already placed on a previous fragment
     let mut cell_tops: Option<Vec<f64>> = None;
     let mut extended_limits: Vec<(usize, f64)> = Vec::new();
     let mut deadline_extended = false;
+    let mut keep_start_whole = false;
 
     let mut offset_applied = false;
     'rows: while row_index < rows.len() {
@@ -444,11 +463,11 @@ fn layout_table_with_position_and_limit(
             .map_or(rows[row_index].height - consumed, |tops| {
                 breaks.cell_remaining(row_index, tops)
             });
-        let row_cant_split = block
-            .rows
-            .get(row_index)
-            .and_then(|row| row.cant_split)
-            .unwrap_or(false);
+        let row_cant_split = std::mem::take(&mut keep_start_whole)
+            || block
+                .rows
+                .get(row_index)
+                .is_some_and(|row| row.cant_split == Some(true));
         // An exact-height row is atomic (its break geometry holds only the
         // full-height boundary), so like `cantSplit` it must move whole to the
         // next page when it fits there but not in the remaining space. A row
@@ -602,6 +621,7 @@ fn layout_table_with_position_and_limit(
         let start_row = row_index;
         let clip_top = consumed;
         let mut used = 0.0f64;
+        let mut visible_body = false;
         let mut cur = row_index;
         // Px of `cur` already placed on a previous fragment. Only the first row of
         // this fragment can carry one (the rest start at 0); `cur == row_end` holds
@@ -879,6 +899,29 @@ fn layout_table_with_position_and_limit(
                 }
                 slice => slice,
             };
+            let free_to_move = if cur == 0 {
+                !kept_with_previous && !row_cant_split
+            } else {
+                visible_body && !block.rows.get(cur - 1).is_some_and(row_keeps_next)
+            };
+            if start_off == 0.0
+                && free_to_move
+                && !block.rows.get(cur).is_some_and(row_keeps_next)
+                && cell_slice
+                    .as_ref()
+                    .map_or(placeable > 0.0, |slice| !slice.complete)
+                && row_height <= column_capacity - header_rows_height
+                && paginator.same_single_column_next_page(state_idx)
+                && breaks
+                    .split_minimum(cur)
+                    .is_some_and(|min| min > budget + 1e-3)
+            {
+                keep_start_whole = true;
+                if cur == start_row {
+                    continue 'rows;
+                }
+                break;
+            }
             if let Some(slice) = cell_slice {
                 used += slice.height;
                 row_end = cur + 1;
@@ -889,6 +932,7 @@ fn layout_table_with_position_and_limit(
                 }
                 cell_clips.extend(slice.clips);
                 if slice.complete {
+                    visible_body |= visible_body_row(cur, slice.height);
                     cur += 1;
                     continue;
                 }
@@ -1147,7 +1191,11 @@ fn layout_table_with_position_and_limit(
             } else {
                 &breaks.kept
             };
-            let next_slice = minimum_row_slice(block, measure, next_breaks, row_index, consumed);
+            let next_slice = if keep_start_whole {
+                rows[row_index].height
+            } else {
+                minimum_row_slice(block, measure, next_breaks, row_index, consumed)
+            };
             let next_needed = if row_index >= header_row_count
                 && header_row_count > 0
                 && header_rows_height + next_slice <= column_capacity
@@ -1273,7 +1321,7 @@ pub fn layout_floating_table(
     ) {
         let floating_x = single_column_at_entry
             .then(|| floating_table_x(block, measure.total_width, paginator, initial_state));
-        return layout_table_with_position(block, measure, paginator, floating_x);
+        return layout_table_with_position(block, measure, paginator, floating_x, false);
     }
     let has_explicit_y = floating.tblp_y.is_some()
         || floating
@@ -1401,7 +1449,7 @@ pub fn layout_floating_table(
     };
 
     match float_plan::plan(&inputs) {
-        FloatPlan::Inline => layout_table_with_position(block, measure, paginator, Some(x)),
+        FloatPlan::Inline => layout_table_with_position(block, measure, paginator, Some(x), false),
         FloatPlan::MoveToNextPage => {
             paginator.force_page_break();
             let next_content_width = paginator.get_content_width();
@@ -1446,6 +1494,7 @@ pub fn layout_floating_table(
                 first_limit,
                 continuation,
                 &[],
+                false,
             )?;
             let last_state = paginator.get_current();
             let resume = if full_width {

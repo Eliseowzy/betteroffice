@@ -1151,7 +1151,7 @@ fn records_which_shared_strings_carry_runs() {
     let parsed = parse_workbook_with_package(&parts).unwrap();
     assert_eq!(
         parsed.workbook.shared_strings,
-        ["plain", "\n    Bold\n     tail & more\n  ", " spaced ph"]
+        ["plain", "\n    Bold\n     tail & more\n  ", " spaced "]
     );
     assert!(!parsed.package.shared_string_is_rich(0));
     assert!(parsed.package.shared_string_is_rich(1));
@@ -1162,6 +1162,59 @@ fn records_which_shared_strings_carry_runs() {
         b"<sst><si><t>open".to_vec(),
     ));
     assert!(parse_workbook(&truncated).is_err());
+}
+
+fn phonetic_string_package(shared: &str, inline: &str) -> Vec<(String, Vec<u8>)> {
+    let sst = format!(r#"<sst><si><t>A</t><rPh sb="0" eb="1"><t>{shared}</t></rPh></si></sst>"#);
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>B</t><rPh sb="0" eb="1"><t>{inline}</t></rPh></is></c></row></sheetData>"#
+    );
+    let mut parts = package(&body, &[], false);
+    parts.push(("xl/sharedStrings.xml".to_string(), sst.into_bytes()));
+    parts
+}
+
+#[test]
+fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
+    for (shared, inline) in [("&bogus;", "&amp;"), ("&amp;", "&bogus;")] {
+        let parts = phonetic_string_package(shared, inline);
+        assert!(
+            matches!(
+                parse_workbook(&parts),
+                Err(ParseError::Malformed(message)) if message.contains("&bogus;")
+            ),
+            "shared={shared}, inline={inline}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_utf8_in_shared_and_inline_phonetic_text() {
+    for reading in ["~", "<![CDATA[~]]>"] {
+        for path in ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"] {
+            let mut parts = phonetic_string_package(reading, reading);
+            let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+            let marker = bytes.iter().position(|&byte| byte == b'~').unwrap();
+            bytes[marker] = 0xff;
+            assert!(
+                matches!(parse_workbook(&parts), Err(ParseError::Xml(_))),
+                "{path}, reading={reading}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
+    let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
+    for (address, base) in [("A1", "A"), ("B1", "B")] {
+        assert_eq!(
+            cell_at(&wb, address).value,
+            CellValue::Text {
+                value: base.to_string()
+            }
+        );
+    }
 }
 
 fn sources_package() -> Vec<(String, Vec<u8>)> {
@@ -3514,6 +3567,86 @@ fn binds_new_strict_sheets_to_the_strict_relationship_namespace() {
         sheet.contains(r#"xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#),
         "{sheet}"
     );
+}
+
+#[test]
+fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
+    let strict = "http://purl.oclc.org/ooxml";
+    for prefix in ["", "x:"] {
+        let bound = if prefix.is_empty() { "" } else { ":x" };
+        let main = format!(r#"xmlns{bound}="{strict}/spreadsheetml/main""#);
+        let workbook_xml = format!(
+            r#"<{prefix}workbook {main} xmlns:rel="{strict}/officeDocument/relationships"><{prefix}sheets><{prefix}sheet name="Sheet1" sheetId="1" rel:id="rId1"/></{prefix}sheets></{prefix}workbook>"#
+        );
+        let sheet_xml = format!(
+            r#"<{prefix}worksheet {main}><{prefix}sheetData><{prefix}row r="1"><{prefix}c r="A1" t="inlineStr"><{prefix}is><{prefix}t>A &amp; B</{prefix}t></{prefix}is></{prefix}c></{prefix}row></{prefix}sheetData><{prefix}pageMargins left="1" right="1" top="1" bottom="1" header="1" footer="1"/><{prefix}extLst><{prefix}ext uri="kept"/></{prefix}extLst></{prefix}worksheet>"#
+        );
+        let mut parts = package("<sheetData/>", &[], false);
+        for (path, bytes) in &mut parts {
+            match path.as_str() {
+                "xl/workbook.xml" => *bytes = workbook_xml.clone().into_bytes(),
+                "xl/worksheets/sheet1.xml" => *bytes = sheet_xml.clone().into_bytes(),
+                _ => {}
+            }
+        }
+        let parsed = parse_workbook_with_package(&parts).unwrap();
+        let mut workbook = parsed.workbook.clone();
+        workbook.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: xlsx_model::SheetId(0),
+            range: xlsx_model::CellRange::parse_a1("A1:A2").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["A & B".into()],
+            style: Vec::new(),
+            created: Some(xlsx_model::CreatedTable::default()),
+        });
+        let saved =
+            serialize_workbook_with_package_and_origins(&workbook, &parsed.package, &[Some(0)])
+                .unwrap();
+        let sheet = String::from_utf8(part_bytes(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        let (margins, list, rest) = (
+            sheet.find("pageMargins").unwrap(),
+            sheet.find("tableParts").unwrap(),
+            sheet.find("extLst").unwrap(),
+        );
+        assert!(margins < list && list < rest, "{sheet}");
+        assert!(sheet.contains(&format!("{strict}/officeDocument/relationships")));
+        let table = String::from_utf8(part_bytes(&saved, "xl/tables/table1.xml")).unwrap();
+        assert!(
+            table.contains(&format!("{strict}/spreadsheetml/main")),
+            "{table}"
+        );
+        let reopened = parse_workbook_with_package(&saved).unwrap();
+        assert_eq!(reopened.workbook.tables[0].columns, ["A & B"]);
+        assert_eq!(reopened.workbook.tables[0].range, workbook.tables[0].range);
+        let mut again = reopened.workbook.clone();
+        again.tables.push(xlsx_model::Table {
+            name: "More".into(),
+            range: xlsx_model::CellRange::parse_a1("C1:C2").unwrap(),
+            header_rows: 0,
+            columns: vec!["Column1".into()],
+            ..workbook.tables[0].clone()
+        });
+        let twice =
+            serialize_workbook_with_package_and_origins(&again, &reopened.package, &[Some(0)])
+                .unwrap();
+        for (parts, count) in [(&saved, 1), (&twice, 2)] {
+            let sheet = String::from_utf8(part_bytes(parts, "xl/worksheets/sheet1.xml")).unwrap();
+            let list = &sheet[sheet.find("tableParts").unwrap()..];
+            let list = &list[..list.find('>').unwrap()];
+            assert!(list.contains(&format!(r#"count="{count}""#)), "{list}");
+            assert!(list.matches("xmlns=").count() <= 1, "{list}");
+        }
+        assert_eq!(
+            parse_workbook_with_package(&twice)
+                .unwrap()
+                .workbook
+                .tables
+                .len(),
+            2
+        );
+    }
 }
 
 fn edit_a1(workbook: &mut Workbook, value: f64) {

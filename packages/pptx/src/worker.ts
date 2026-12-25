@@ -7,7 +7,7 @@ export { themeFontReference, themeFontSlot } from './textFormatting';
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationMetadata, presentationStoryFormatting, presentationThemeFonts } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationThemeFonts, presentationReplaceText } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 /** @internal */

@@ -546,6 +546,10 @@
     "tableDeleted": "Tabelle gelöscht"
   },
   "pasteOptions": {
+    "menu": "Einfügeoptionen",
+    "pasteTextOnly": "Nur Text einfügen",
+    "clipboardUnsupported": "Dieser Browser kann die Zwischenablage nicht lesen.",
+    "clipboardDenied": "Der Lesezugriff auf die Zwischenablage wurde verweigert.",
     "button": "Einfügeoptionen (Strg)",
     "keepSource": "Ursprüngliche Formatierung beibehalten",
     "merge": "Formatierung zusammenführen",
@@ -570,7 +574,8 @@
     "addComment": "Kommentieren",
     "resizeImage": "Bildgröße ändern",
     "moveImage": "Bild verschieben",
-    "columnWidth": "Spaltenbreite"
+    "columnWidth": "Spaltenbreite",
+    "updatePageNumbers": "Seitenzahlen aktualisieren"
   },
   "documentOutline": {
     "ariaLabel": "Dokumentgliederung",

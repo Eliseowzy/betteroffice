@@ -546,6 +546,10 @@
     "tableDeleted": "טבלה שנמחקה"
   },
   "pasteOptions": {
+    "menu": "אפשרויות הדבקה",
+    "pasteTextOnly": "הדבק טקסט בלבד",
+    "clipboardUnsupported": "דפדפן זה אינו יכול לקרוא את תוכן הלוח.",
+    "clipboardDenied": "הרשאת הקריאה מהלוח נדחתה.",
     "button": "אפשרויות הדבקה (Ctrl)",
     "keepSource": "שמור על עיצוב המקור",
     "merge": "מזג עיצוב",
@@ -570,7 +574,8 @@
     "addComment": "הוסף הערה",
     "resizeImage": "שנה גודל תמונה",
     "moveImage": "הזז תמונה",
-    "columnWidth": "רוחב עמודה"
+    "columnWidth": "רוחב עמודה",
+    "updatePageNumbers": "עדכון מספרי עמודים"
   },
   "documentOutline": {
     "ariaLabel": "מתווה המסמך",

@@ -686,6 +686,7 @@ mod parity_tests {
                 text_run("000 000 000 000"),
                 Run::LineBreak(crate::types::LineBreakRun {
                     font_size: None,
+                    is_deletion: false,
                     pm_start: None,
                     pm_end: None,
                 }),
