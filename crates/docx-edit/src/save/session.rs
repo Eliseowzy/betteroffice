@@ -2085,7 +2085,7 @@ fn written_body_paragraphs(
         if !part.section_only.is_empty() {
             written.has_section_edits = true;
         }
-        if !part.table_patches.is_empty() {
+        if part.inserted_table_rows || !part.table_patches.is_empty() {
             written.has_table_patches = true;
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();

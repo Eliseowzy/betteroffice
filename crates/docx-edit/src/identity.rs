@@ -406,6 +406,7 @@ pub struct SplicedPart {
     pub paragraph_patches: Vec<ParagraphPatchV1>,
     pub legacy_paragraphs: Vec<LegacyParagraphV1>,
     pub table_patches: Vec<S13TablePatch>,
+    pub inserted_table_rows: bool,
     /// The ordinals among `changed` whose text, embeds and paragraph properties are as seeded,
     /// only their run formatting changed.
     pub format_only: Vec<u32>,
@@ -6089,6 +6090,7 @@ fn spliced_part<'a>(
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
             table_patches: rows.tables,
+            inserted_table_rows: !rows.inserted.is_empty(),
             format_only: Vec::new(),
         },
         rows.stale,

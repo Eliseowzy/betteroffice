@@ -473,6 +473,16 @@ fn row_insertion_keeps_cell_edits_through_the_base_row_splice() {
     let receipt = doc
         .insert_row(&ctx(), &CellLoc::new("body", 0, 0, 0), true)
         .unwrap();
+    let saved = doc.save_docx().unwrap();
+    let parts = ooxml_opc::unzip_parts(&saved.bytes).unwrap();
+    let (_, body) = parts
+        .iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    let body = std::str::from_utf8(body).unwrap();
+    assert_eq!(body.matches("</w:tr>").count(), 3);
+    assert!(body.contains("xyz"));
+    assert!(body.ends_with(&xml[xml.find("</w:tbl>").unwrap()..]));
     model_text(model_cell(&mut model, 0), "xyz");
     let mut row = model["content"][0]["rows"][0].clone();
     row.as_object_mut().unwrap().remove("extraAttributes");
