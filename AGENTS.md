@@ -1,5 +1,16 @@
 # BetterOffice
 
+Hermesh pins the BetterOffice SDK and engine to commits on the `main` branch of
+[Eliseowzy/betteroffice](https://github.com/Eliseowzy/betteroffice/tree/main) (`origin`),
+a fork of [openooxml/betteroffice](https://github.com/openooxml/betteroffice) (`upstream`).
+
+## Syncing the fork
+
+- Merge only stable commits from `upstream/main` into the fork's `main` branch.
+- Resolve any merge conflicts before completing the merge.
+- Never open a PR to upstream with the entire fork's `main` branch.
+- After the merge, you may push the result directly to `origin/main`.
+
 ## Commands
 
 Package manager is bun, not npm.
