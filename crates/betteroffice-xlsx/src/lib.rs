@@ -22,6 +22,7 @@ mod font;
 mod fonts_used;
 mod graph_query;
 mod move_range;
+mod sha256;
 mod sheet_json;
 mod simulate;
 #[cfg_attr(not(test), allow(dead_code))]

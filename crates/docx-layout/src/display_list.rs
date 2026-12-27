@@ -2162,21 +2162,6 @@ struct TextRunIn {
     fmt: RunFormattingIn,
 }
 
-impl TextRunIn {
-    /// All clusters of a display-code field share one document unit.
-    fn span(&self, start: usize, end: usize) -> (Option<i64>, Option<i64>) {
-        if let (Some(a), Some(b)) = (self.pm_start, self.pm_end)
-            && b.checked_sub(a) == Some(1)
-        {
-            return (Some(a), Some(b));
-        }
-        (
-            self.pm_start.map(|pos| pos + start as i64),
-            self.pm_start.map(|pos| pos + end as i64).or(self.pm_end),
-        )
-    }
-}
-
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct TabRunIn {
@@ -2902,6 +2887,8 @@ struct ChartPlotGroupIn {
     gap_width: Option<f64>,
     #[serde(default)]
     hole_size: Option<f64>,
+    #[serde(default)]
+    pie_tilt: Option<f64>,
     #[serde(default)]
     first_slice_angle: Option<f64>,
     #[serde(default)]
@@ -5032,7 +5019,7 @@ fn resolve_line_segments<'a>(
                 let (pm_start, pm_end) = if start == 0 && end == total {
                     (t.pm_start, t.pm_end.or(t.pm_start.map(|p| p + end as i64)))
                 } else {
-                    t.span(start, end)
+                    slice_positions(t, total, start, end)
                 };
                 out.push(ResolvedSegment {
                     run,
@@ -8243,6 +8230,21 @@ fn field_paint_level(text: &str, outer: u8) -> u8 {
     }
 }
 
+/// Document positions of units `start..end` of a text run `units` long. Text has one position per
+/// unit; every slice of a run with fewer, such as a page number in a link, keeps the run's own.
+fn slice_positions(
+    run: &TextRunIn,
+    units: usize,
+    start: usize,
+    end: usize,
+) -> (Option<i64>, Option<i64>) {
+    let at = |unit: usize| run.pm_start.map(|pos| pos + unit as i64);
+    match (at(units), run.pm_end) {
+        (Some(full), Some(own_end)) if own_end < full => (run.pm_start, run.pm_end),
+        _ => (at(start), at(end).or(run.pm_end)),
+    }
+}
+
 /// Materialize the authoritative Rust-measure seam into paint items. Every
 /// tuple uses the measure engine's UTF-16 cluster boundary and exact advance;
 /// no width is inferred from the number of Unicode scalars. `bidiSlices` wins
@@ -8317,11 +8319,9 @@ fn authoritative_line_items<'a>(
         let run = block.runs.get(run_index)?;
         match run {
             RunIn::Text(text) => {
-                let visible = texts
-                    .get(run_index, &text.text)
-                    .whole_scalars(start, end)
-                    .to_string();
-                let (pm_start, pm_end) = text.span(start, end);
+                let index = texts.get(run_index, &text.text);
+                let visible = index.whole_scalars(start, end).to_string();
+                let (pm_start, pm_end) = slice_positions(text, index.len(), start, end);
                 out.push(LinePaintItem::Text(LineTextItem {
                     text: visible,
                     fmt: &text.fmt,
@@ -8567,9 +8567,10 @@ fn merge_measured_items<'a>(
         .run_index
         .and_then(|run_index| match block.runs.get(run_index)? {
             RunIn::Text(run) => {
-                let text = texts.get(run_index, &run.text).whole_scalars(start, end);
+                let index = texts.get(run_index, &run.text);
+                let text = index.whole_scalars(start, end);
                 let measured = measured_slice(&group, text, glyph_run)?;
-                let (pm_start, pm_end) = run.span(start, end);
+                let (pm_start, pm_end) = slice_positions(run, index.len(), start, end);
                 Some(LineTextItem {
                     text: text.to_string(),
                     fmt: group[0].fmt,
@@ -13406,6 +13407,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
                 overlap: group.overlap,
                 gap_width: group.gap_width,
                 hole_size: group.hole_size,
+                pie_tilt: group.pie_tilt,
                 first_slice_angle: group.first_slice_angle,
                 vary_colors: group.vary_colors,
                 scatter_style: group.scatter_style.as_deref(),
@@ -17016,21 +17018,24 @@ fn stamp_separators_before(
     if groups.is_empty() {
         return;
     }
-    let mut texts: Vec<(i64, usize)> = prims
+    let mut texts: Vec<(i64, Option<u64>, usize)> = prims
         .iter()
         .enumerate()
-        .filter_map(|(index, primitive)| match primitive {
-            Primitive::Text(text) => text.attrs.doc_start.map(|start| (start, index)),
-            Primitive::GlyphRun(run) => run.attrs.doc_start.map(|start| (start, index)),
-            _ => None,
+        .filter_map(|(index, primitive)| {
+            let attrs = match primitive {
+                Primitive::Text(text) => &text.attrs,
+                Primitive::GlyphRun(run) => &run.attrs,
+                _ => return None,
+            };
+            Some((attrs.doc_start?, attrs.logical_order, index))
         })
         .collect();
     texts.sort_unstable();
     for (after, separator) in groups {
-        let at = texts.partition_point(|&(start, _)| start < after);
+        let at = texts.partition_point(|&(start, ..)| start < after);
         let (index, before) = match texts.get(at) {
-            Some(&(_, index)) => (index, true),
-            None if at > 0 => (texts[at - 1].1, false),
+            Some(&(.., index)) => (index, true),
+            None if at > 0 => (texts[at - 1].2, false),
             None => continue,
         };
         if let Some(attrs) = doc_attrs_mut(&mut prims[index]) {
@@ -22256,6 +22261,54 @@ mod tests {
         assert_eq!(image["flipH"], true);
         assert_eq!(image["w"], 44.641);
         assert_eq!(image["contentFrame"]["w"], 40);
+    }
+
+    #[test]
+    fn every_piece_of_a_run_with_one_position_keeps_it() {
+        for number in ["7", "10", "104", "1004", "xiv"] {
+            let units = number.len();
+            let clusters: Vec<Value> = (0..units)
+                .map(|at| {
+                    json!({ "runIndex": 1, "startChar": at, "endChar": at + 1,
+                        "advance": 30.0 / units as f64, "xOffset": 20.0 + at as f64 * 30.0 / units as f64 })
+                })
+                .collect();
+            let run = json!([{ "runIndex": 1, "startChar": 0, "endChar": units, "advance": 30 }]);
+            for (measured, slices) in [("clusterAdvances", json!(clusters)), ("runAdvances", run)] {
+                let mut line = json!({ "headRun": 1, "headChar": 0, "tailRun": 1,
+                    "tailChar": units, "width": 30, "ascent": 14, "descent": 4, "lineHeight": 20 });
+                line[measured] = slices;
+                let input = json!({
+                    "measured": [{
+                        "block": { "kind": "paragraph", "id": "p", "pmStart": 9, "pmEnd": 13, "runs": [
+                            { "kind": "text", "text": "a", "pmStart": 10, "pmEnd": 11 },
+                            { "kind": "text", "text": number, "pmStart": 11, "pmEnd": 12 },
+                        ] },
+                        "measure": { "kind": "paragraph", "totalHeight": 20, "lines": [line] }
+                    }],
+                    "options": {},
+                    "layout": { "pages": [{ "number": 1, "size": { "w": 300, "h": 400 },
+                        "margins": { "top": 20, "right": 20, "bottom": 20, "left": 20 },
+                        "fragments": [{ "kind": "paragraph", "blockId": "p", "x": 20, "y": 20, "width": 260,
+                            "height": 20, "fromLine": 0, "toLine": 1, "pmStart": 9, "pmEnd": 13 }] }] }
+                });
+                let output: DisplayList =
+                    serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                        .unwrap();
+                let mut painted = String::new();
+                for primitive in &output.pages[0].primitives {
+                    if let Primitive::Text(text) = primitive {
+                        painted.push_str(&text.text);
+                        assert_eq!(
+                            (text.attrs.doc_start, text.attrs.doc_end),
+                            (Some(11), Some(12)),
+                            "{number} {measured}"
+                        );
+                    }
+                }
+                assert_eq!(painted, number, "{measured}");
+            }
+        }
     }
 
     #[test]
