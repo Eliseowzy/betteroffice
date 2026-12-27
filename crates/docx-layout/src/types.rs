@@ -3555,6 +3555,7 @@ mod contract_tests {
             vertical_align: Option<String>,
             note_areas: Option<Vec<NoteAreaContract>>,
             parity_filler: Option<bool>,
+            vertical_offset: f64,
         };
         assert_eq!(compact, format!("{expected:?}"));
         assert_eq!(pretty, format!("{expected:#?}"));

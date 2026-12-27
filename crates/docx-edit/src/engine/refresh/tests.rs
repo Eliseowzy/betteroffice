@@ -1504,36 +1504,43 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
         ))
         .bytes()
     };
-    for updated in [false, true] {
+    let edit = |engine: &EngineSession, line: usize| {
+        let (mut at, mut lines) = (1, 0);
+        for segment in engine.doc().story_segments("body").unwrap() {
+            if lines < line {
+                lines += usize::from(matches!(segment.content, SegmentContent::Pilcrow(_)));
+                at += match segment.content {
+                    SegmentContent::Text(text) => text.len(),
+                    _ => 1,
+                };
+            }
+        }
+        insert(engine, "body", at as u32, "X");
+    };
+    // An update before the edits, behind them or none.
+    for update in [Some(0), Some(1), None] {
         for (edited, heading, text) in [
-            (None, "Chapter", "Tail"),
-            (Some(3), "CXhapter", "Tail"),
-            (Some(4), "Chapter", "TXail"),
+            (&[][..], "Chapter", "Tail"),
+            (&[3], "CXhapter", "Tail"),
+            (&[4], "Chapter", "TXail"),
+            (&[3, 4], "CXhapter", "TXail"),
         ] {
-            let (engine, _) = lowering_pages::laid_out(&file("99", "Chapter", "Tail"), 1);
-            let doc = engine.doc();
-            if updated {
-                assert_eq!(engine.refresh_page_numbers()["changed"], 3);
-            }
-            if let Some(edited) = edited {
-                let (mut at, mut lines) = (1, 0);
-                for segment in doc.story_segments("body").unwrap() {
-                    if lines < edited {
-                        lines += usize::from(matches!(segment.content, SegmentContent::Pilcrow(_)));
-                        at += match segment.content {
-                            SegmentContent::Text(text) => text.len(),
-                            _ => 1,
-                        };
-                    }
+            let (engine, request) = lowering_pages::laid_out(&file("99", "Chapter", "Tail"), 1);
+            for step in 0..2 {
+                if update == Some(step) {
+                    layout(&engine, &request);
+                    assert_eq!(engine.refresh_page_numbers()["changed"], 3);
                 }
-                insert(&engine, "body", at as u32, "X");
+                if step == 0 {
+                    edited.iter().for_each(|line| edit(&engine, *line));
+                }
             }
-            let shown = if updated { "1" } else { "99" };
-            let saved = doc.save_docx().unwrap();
+            let shown = if update.is_some() { "1" } else { "99" };
+            let saved = engine.doc().save_docx().unwrap();
             assert_eq!(
                 document_xml(&saved.bytes),
                 document_xml(&file(shown, heading, text)),
-                "{updated} {edited:?}"
+                "{update:?} {edited:?}"
             );
         }
     }

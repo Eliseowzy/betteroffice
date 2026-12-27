@@ -526,7 +526,7 @@ fn justified_wrap_space_is_written_at_the_margin_without_marks() {
     let mut res = Resources::new(None, None, None);
     let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
     assert_eq!(res.unmapped_runs, 0);
-    let space = runs(&page.ops).nth(3).unwrap();
+    let space = runs(&page.ops).find(|run| run.text == " ").unwrap();
     assert_eq!((space.text.as_str(), space.origin.x), (" ", 34.5));
     let glyph = &space.glyphs[0];
     assert!(glyph.advance > 0.0);
@@ -831,6 +831,53 @@ fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
         runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
         2
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
     );
 }
 
