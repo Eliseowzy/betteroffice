@@ -1,0 +1,42 @@
+name: Hermesh SDK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sdk:
+    if: github.repository == 'Eliseowzy/betteroffice' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/wasm-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.0
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target/wasm-pack
+            target/hermesh-sdk
+          key: hermesh-sdk-${{ github.sha }}
+          restore-keys: hermesh-sdk-
+      - run: bun install --frozen-lockfile
+      - run: node scripts/hermesh-sdk.mjs
+      - name: Publish SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="hermesh-sdk-$GITHUB_SHA"
+          gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+            --title "Hermesh SDK ${GITHUB_SHA:0:9}" --notes "$GITHUB_SHA" \
+            target/hermesh-sdk/manifest.json target/hermesh-sdk/*.tgz
