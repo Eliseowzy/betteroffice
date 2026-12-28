@@ -4000,8 +4000,7 @@ fn text_shadow_of(fmt: &RunFormattingIn) -> Option<String> {
 }
 
 fn text_primitive_requires_browser_path(fmt: &RunFormattingIn) -> bool {
-    fmt.all_caps == Some(true)
-        || fmt.small_caps == Some(true)
+    (fmt.small_caps == Some(true) && fmt.all_caps != Some(true))
         || fmt.hidden == Some(true)
         || fmt.text_shadow == Some(true)
         || fmt.emboss == Some(true)
@@ -8459,6 +8458,10 @@ fn attach_measured_glyphs<'a>(
     let Some(runs) = ooxml_text::unpack_glyph_runs(packed) else {
         return items;
     };
+    // Capitals are shaped one by one, where each is checked, but for scripts that join.
+    let joins = |item: &LineTextItem<'_>| {
+        item.fmt.all_caps != Some(true) || item.text.chars().any(ooxml_text::is_joining_or_indic)
+    };
     let mut out = Vec::with_capacity(items.len());
     let mut items = items.into_iter().peekable();
     while let Some(item) = items.next() {
@@ -8468,7 +8471,7 @@ fn attach_measured_glyphs<'a>(
         };
         let glyph_run = first
             .run_index
-            .filter(|_| !text_primitive_requires_browser_path(first.fmt))
+            .filter(|_| joins(&first) && !text_primitive_requires_browser_path(first.fmt))
             .and_then(|run_index| {
                 runs.iter().find(|run| {
                     run.head.run_index as usize == run_index
@@ -8482,6 +8485,8 @@ fn attach_measured_glyphs<'a>(
                     .store
                     .metrics(ooxml_text::FontId::from_u32(run.head.font_id))
                     .is_ok()
+                    && (first.fmt.all_caps != Some(true)
+                        || run.glyphs.iter().all(|glyph| glyph.id != 0))
             });
         let Some(glyph_run) = glyph_run else {
             out.push(LinePaintItem::Text(first));
@@ -8491,7 +8496,8 @@ fn attach_measured_glyphs<'a>(
         let mut group = vec![first];
         while let Some(LinePaintItem::Text(next)) = items.peek()
             && group.last().is_some_and(|previous| {
-                next.run_index == previous.run_index
+                joins(next)
+                    && next.run_index == previous.run_index
                     && next.level == previous.level
                     && next.source_start >= glyph_run.head.start_char as usize
                     && next.source_end <= glyph_run.head.end_char as usize
@@ -10921,6 +10927,23 @@ fn emit_inline_list_marker_glyphs(
     true
 }
 
+/// The capitals `w:caps` paints for `text`, and for each of their bytes the byte of `text` where
+/// its character starts: none when the two are the same.
+fn capitals_of(text: &str, language: Option<&str>) -> (String, Vec<u32>) {
+    let mut painted = String::with_capacity(text.len());
+    // Only the capital of `i` depends on the language.
+    if text.bytes().all(|byte| byte.is_ascii() && byte != b'i') {
+        painted.extend(text.chars().map(|ch| ch.to_ascii_uppercase()));
+        return (painted, Vec::new());
+    }
+    let mut sources = Vec::with_capacity(text.len());
+    for (start, ch) in text.char_indices() {
+        painted.extend(ooxml_text::uppercase_for_language(ch, language));
+        sources.resize(painted.len(), start as u32);
+    }
+    (painted, sources)
+}
+
 /// Shape one styled text slice into [`GlyphRunPrimitive`]s and push them, or
 /// return `false` to signal the caller to emit a [`TextRunPrimitive`]
 /// instead. Returns `false` (touching nothing) when the run has no text, its
@@ -10984,16 +11007,33 @@ fn try_emit_glyph_runs(
             .map(|(_, slot)| slot)
             .collect();
     let resolve_slot = shape_fonts.slot_resolver(chain, family, bold, italic, slots);
-    let resolve = |index: usize, ch| resolve_slot(slot_of[index], ch);
+    let all_caps = fmt.all_caps == Some(true);
+    let language = attrs.lang.as_deref();
+    let resolve = |index: usize, ch| {
+        let resolve_painted = |painted| resolve_slot(slot_of[index], painted);
+        if !all_caps {
+            return resolve_painted(ch);
+        }
+        let mut faces = ooxml_text::uppercase_for_language(ch, language)
+            .into_iter()
+            .map(resolve_painted);
+        let first = faces.next()??;
+        faces.all(|face| face == Some(first)).then_some(first)
+    };
     let size_px = effective_font_px_of(fmt);
     let features = kern_features_of(fmt, size_px);
     let ws_px = word_spacing.as_ref().map(num_f64).unwrap_or(0.0);
     let letter_spacing = fmt.letter_spacing.unwrap_or(0.0);
     let direction = shape_direction_for_level(bidi_level);
+    // A field takes its paragraph's direction whole, but its digits read left to right.
+    if all_caps && direction == ooxml_text::ShapeDirection::Rtl && text.chars().nth(1).is_some() {
+        return false;
+    }
 
     // resolve each char to a font (chain head fallback per ooxml-text). A run
     // covered by a single font — the overwhelmingly common case — is detected
     // in this validation pass without any per-char scratch allocation.
+    let mut capitals = all_caps.then(|| capitals_of(text, language));
     let mut first_font: Option<ooxml_text::FontId> = None;
     let mut uniform = true;
     for (index, ch) in text.chars().enumerate() {
@@ -11064,6 +11104,16 @@ fn try_emit_glyph_runs(
         }
         segments
     };
+    // One position for several letters, such as a field, cannot be shared among faces.
+    let units = || text.encode_utf16().count() as i64;
+    if all_caps
+        && segments.len() > 1
+        && pm_start
+            .zip(pm_end)
+            .is_some_and(|(start, end)| end - start != units())
+    {
+        return false;
+    }
 
     // build the glyph runs into a local buffer; commit only when every subrange
     // shapes, so a mid-segment failure never leaves a partial run behind
@@ -11107,18 +11157,34 @@ fn try_emit_glyph_runs(
             segments[range_index].utf16_end,
         );
         let is_last = range_index + 1 == segment_count;
-        let glyphs = match ooxml_text::shape::shape_with_word_features(
+        if all_caps && segment_count > 1 {
+            capitals = Some(capitals_of(&sub_text, language));
+        }
+        let mut glyphs = match ooxml_text::shape::shape_with_word_features(
             shape_fonts.store,
             font,
-            &sub_text,
+            capitals.as_ref().map_or(&sub_text, |(painted, _)| painted),
             size_px as f32,
             &features,
             direction,
-            attrs.lang.as_deref(),
+            language,
         ) {
             Ok(g) => g,
             Err(_) => return false,
         };
+        // The browser finds a letter that these faces lack, and it scales several as one.
+        if all_caps
+            && (glyphs.iter().any(|glyph| glyph.glyph_id == 0)
+                || (segment_count > 1 || glyphs.len() > 1)
+                    && fmt.horizontal_scale.is_some_and(|scale| scale != 100.0))
+        {
+            return false;
+        }
+        if let Some((_, sources)) = capitals.as_ref().filter(|(_, map)| !map.is_empty()) {
+            for glyph in &mut glyphs {
+                glyph.cluster = sources[glyph.cluster as usize];
+            }
+        }
 
         let auto_gaps: Vec<(usize, f64)> = if auto_space_active {
             let mut gaps = Vec::new();
@@ -11244,7 +11310,7 @@ fn try_emit_glyph_runs(
                 pm_start.map(|p| p + sub_end_utf16 as i64)
             };
         }
-        let echo = (!sub_text.chars().any(ooxml_text::is_joining_or_indic))
+        let echo = (!all_caps && !sub_text.chars().any(ooxml_text::is_joining_or_indic))
             .then(|| glyph_echo(fmt, &features, auto_space, chain.ids.first() == Some(&font)));
         local.push(Primitive::GlyphRun(glyph_run_primitive(
             shape_fonts.store,
