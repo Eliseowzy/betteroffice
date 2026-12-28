@@ -10,6 +10,10 @@ a fork of [openooxml/betteroffice](https://github.com/openooxml/betteroffice) (`
   validation. Verify that `origin/main` contains the change before marking the work
   complete. Leaving changes on development branches risks lost work and merge conflicts.
 - Merge only stable commits from `upstream/main` into the fork's `main` branch.
+- Fetch both remotes before merging. Use `upstream/main` as the source and the latest
+  `origin/main` as the target. Before pushing, compare the merged result with the
+  pre-merge `origin/main` and run regression tests for affected features, including
+  fork-specific ones. Fix any new errors or regressions before pushing.
 - Resolve any merge conflicts before completing the merge.
 - Never open a PR to upstream with the entire fork's `main` branch.
 - After the merge, you may push the result directly to `origin/main`.
