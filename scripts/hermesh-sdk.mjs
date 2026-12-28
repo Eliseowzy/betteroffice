@@ -26,7 +26,13 @@ for (const group of ['fonts', ...formats]) {
   const key = createHash('sha256').update(tools).update(inputs).digest('hex');
   const cached = names.every(name => previous[name]?.key === key &&
     existsSync(out + '/' + name + '.tgz') && checksum(out + '/' + name + '.tgz') === previous[name].sha256);
-  if (group === 'fonts' || !cached) execFileSync('bun', ['run', 'build:' + group], { stdio: 'inherit' });
+  if (group === 'fonts' || !cached) {
+    // The desktop SDK does not ship through Cloudflare Pages.
+    const env = group === 'docx'
+      ? { ...process.env, CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16', CARGO_PROFILE_RELEASE_LTO: 'false' }
+      : process.env;
+    execFileSync('bun', ['run', 'build:' + group], { stdio: 'inherit', env });
+  }
   for (const name of names) {
     const cwd = resolve('packages', name);
     const { version } = JSON.parse(readFileSync(cwd + '/package.json', 'utf8'));
