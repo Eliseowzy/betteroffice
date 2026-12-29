@@ -113,3 +113,20 @@ test('showNotes={false} hides the notes field with and without notes', async () 
   act(() => { value.view.rerender(value.ui(true)); });
   await waitFor(() => expect(notes()?.value).toBe('Kept'));
 });
+
+test('find stays focused while navigating matches across slides in both directions', async () => {
+  const { view, stage, client } = await open({ readOnly: true });
+  stage.focus();
+  fireEvent.keyDown(stage, { key: 'f', metaKey: true });
+  const input = view.getByRole('textbox', { name: 'Find' });
+  fireEvent.input(input, { target: { value: 'alpha' } });
+  for (const [shiftKey, index, slide] of [[false, 1, 0], [true, 4, 1], [false, 1, 0]] as const) {
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey });
+    await waitFor(() => expect(view.getByText(`${index} / 4`)).toBeDefined());
+    expect(client.state.activeSlideId).toBe(client.state.slides[slide]!.id);
+    expect(document.activeElement === input).toBe(true);
+  }
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(view.queryByRole('search')).toBeNull();
+  expect(document.activeElement === stage).toBe(true);
+});

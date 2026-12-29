@@ -1012,3 +1012,24 @@ test('workbook replace all over one visible and 128 hidden sheets stays within t
   expect(applied[0].steps.map((step) => replaceTarget(step).sheetId)).toEqual(['sheet:0']);
   await findByText(/Matched 1, replaced 1/);
 });
+
+test('read-only search reveals cells without enabling replacement', async () => {
+  const cell = { sheetId: target.sheetId, row: 0, col: 0, a1: 'A1' };
+  const revealed: string[] = [];
+  const api: ReplaceDialogApi = {
+    version: () => 'v1',
+    find: () => ({ ok: true, version: 'v1', truncated: false, matches: [{ cell, text: 'budget' }] }),
+    reveal: (match) => { revealed.push(match.a1); },
+    validate: () => { throw new Error('unexpected validation'); },
+    apply: () => { throw new Error('unexpected write'); },
+  };
+  const { getByRole, findByText } = render(<LocaleProvider>
+    <ReplaceDialog open readOnly target={target} api={api} onClose={() => {}} />
+  </LocaleProvider>);
+  const find = getByRole('textbox', { name: 'Find' });
+  type(find as HTMLInputElement, 'budget');
+  fireEvent.keyDown(find, { key: 'Enter' });
+  await findByText('1 of 1');
+  expect(revealed).toEqual(['A1']);
+  expect((getByRole('button', { name: 'Replace' }) as HTMLButtonElement).disabled).toBe(true);
+});

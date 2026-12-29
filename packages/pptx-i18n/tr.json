@@ -1,5 +1,11 @@
 {
   "_lang": "tr",
+  "find": {
+    "label": "Bul",
+    "previous": "Önceki sonuç",
+    "next": "Sonraki sonuç",
+    "close": "Kapat"
+  },
   "worker": {
     "previousRecovery": "Önceki sunu kurtarmasını indir",
     "preparing": "Düzenleyici hazırlanıyor. Düzenleme kısa süre içinde kullanılabilir olacak.",

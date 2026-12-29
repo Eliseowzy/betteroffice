@@ -331,7 +331,8 @@ export function ReplaceDialog({
 
   if (!open) return null;
   const busy = phase.kind === 'busy';
-  const ready = target !== null && !busy && !readOnly;
+  const searchable = target !== null && !busy;
+  const ready = searchable && !readOnly;
   const stats = phase.kind === 'preview' || phase.kind === 'applied' ? phase.stats : null;
   const activeSheetName = target?.sheets?.find((sheet) => sheet.sheetId === target.sheetId)?.name
     ?? target?.label ?? '';
@@ -405,7 +406,7 @@ export function ReplaceDialog({
 
   const stepMatch = async (direction: 1 | -1) => {
     const query = inputRef.current?.value ?? '';
-    if (!target || query.length === 0 || busy || readOnly) return;
+    if (!target || query.length === 0 || busy) return;
     setPhase({ kind: 'busy' });
     try {
       const found = await findMatches(query);
@@ -638,12 +639,12 @@ export function ReplaceDialog({
                 void stepMatch(event.shiftKey ? -1 : 1);
               }}
               style={{ flex: 1, minWidth: 0, height: 30, padding: '0 8px', border: '1px solid #dadce0', borderRadius: 4 }} />
-            <button type="button" disabled={!ready} onClick={() => void stepMatch(-1)}
+            <button type="button" disabled={!searchable} onClick={() => void stepMatch(-1)}
               aria-label={t('replaceDialog.findPrevious')} title={t('replaceDialog.findPrevious')}
               style={{ ...NAV_BUTTON, border: '1px solid #dadce0', background: '#fff', cursor: 'pointer' }}>
               ↑
             </button>
-            <button type="button" disabled={!ready} onClick={() => void stepMatch(1)}
+            <button type="button" disabled={!searchable} onClick={() => void stepMatch(1)}
               aria-label={t('replaceDialog.findNext')} title={t('replaceDialog.findNext')}
               style={{ ...NAV_BUTTON, border: '1px solid #dadce0', background: '#fff', cursor: 'pointer' }}>
               ↓
@@ -654,7 +655,7 @@ export function ReplaceDialog({
         <div style={{ display: 'grid', gap: 4 }}>
           <label htmlFor={replaceId}>{t('replaceDialog.replaceWith')}</label>
           <div style={{ display: 'flex', gap: 6 }}>
-            <input id={replaceId} ref={replaceRef}
+            <input id={replaceId} ref={replaceRef} disabled={readOnly}
               autoComplete="off"
               onKeyDown={(event) => {
                 if (event.key !== 'Enter') return;

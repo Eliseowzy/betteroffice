@@ -1,5 +1,11 @@
 {
   "_lang": "pl",
+  "find": {
+    "label": "Znajdź",
+    "previous": "Poprzedni wynik",
+    "next": "Następny wynik",
+    "close": "Zamknij"
+  },
   "worker": {
     "previousRecovery": "Pobierz plik odzyskiwania poprzedniej prezentacji",
     "preparing": "Przygotowywanie edytora. Edycja będzie wkrótce dostępna.",

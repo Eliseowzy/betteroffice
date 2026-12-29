@@ -1,5 +1,11 @@
 {
   "_lang": "zh-CN",
+  "find": {
+    "label": "查找",
+    "previous": "上一个匹配项",
+    "next": "下一个匹配项",
+    "close": "关闭"
+  },
   "worker": {
     "previousRecovery": "下载之前的演示文稿恢复文件",
     "preparing": "正在准备编辑器。稍后即可编辑。",

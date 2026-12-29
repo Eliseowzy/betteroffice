@@ -8,7 +8,7 @@ import type { XlsxShortcuts } from './shortcuts';
 import type { XlsxCommandId } from './types';
 
 /** Commands whose shortcuts also apply while a text field has focus. */
-const FIELD_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>(['save']);
+const FIELD_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>(['save', 'findReplace']);
 const REPEATABLE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>(['undo', 'redo']);
 
 /** Host shortcut settings of one editor. */

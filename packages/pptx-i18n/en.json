@@ -1,5 +1,11 @@
 {
   "_lang": "en",
+  "find": {
+    "label": "Find",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close"
+  },
   "worker": {
     "previousRecovery": "Download previous presentation recovery",
     "preparing": "Preparing editor. Editing will be available shortly.",

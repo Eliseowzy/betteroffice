@@ -1,5 +1,11 @@
 {
   "_lang": "da",
+  "find": {
+    "label": "Find",
+    "previous": "Forrige resultat",
+    "next": "Næste resultat",
+    "close": "Luk"
+  },
   "worker": {
     "previousRecovery": "Download tidligere gendannelse af præsentationen",
     "preparing": "Forbereder editoren. Redigering bliver mulig om et øjeblik.",

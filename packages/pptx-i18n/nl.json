@@ -1,5 +1,11 @@
 {
   "_lang": "nl",
+  "find": {
+    "label": "Zoeken",
+    "previous": "Vorig resultaat",
+    "next": "Volgend resultaat",
+    "close": "Sluiten"
+  },
   "worker": {
     "previousRecovery": "Herstel van vorige presentatie downloaden",
     "preparing": "Editor wordt voorbereid. Bewerken is binnenkort beschikbaar.",

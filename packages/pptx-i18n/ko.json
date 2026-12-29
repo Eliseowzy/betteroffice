@@ -1,5 +1,11 @@
 {
   "_lang": "ko",
+  "find": {
+    "label": "찾기",
+    "previous": "이전 결과",
+    "next": "다음 결과",
+    "close": "닫기"
+  },
   "worker": {
     "previousRecovery": "이전 프레젠테이션 복구 파일 다운로드",
     "preparing": "편집기를 준비하고 있습니다. 곧 편집할 수 있습니다.",

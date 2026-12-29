@@ -2487,7 +2487,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             target={replaceTarget}
             api={replaceApi}
             readOnly={Boolean(props.readOnly)}
-            onClose={() => setReplaceOpen(false)}
+            onClose={() => { setReplaceOpen(false); scrollRef.current?.focus(); }}
             onApplied={() => commands.refresh()}
           />
           {isProposalsAvailable() && proposalsPanelOpen && <ProposalsPanel proposals={proposals} staleFor={staleFor}

@@ -1,5 +1,11 @@
 {
   "_lang": "es",
+  "find": {
+    "label": "Buscar",
+    "previous": "Coincidencia anterior",
+    "next": "Siguiente coincidencia",
+    "close": "Cerrar"
+  },
   "worker": {
     "previousRecovery": "Descargar la recuperación de la presentación anterior",
     "preparing": "Preparando el editor. La edición estará disponible en breve.",

@@ -1,5 +1,11 @@
 {
   "_lang": "vi",
+  "find": {
+    "label": "Tìm",
+    "previous": "Kết quả trước",
+    "next": "Kết quả tiếp theo",
+    "close": "Đóng"
+  },
   "worker": {
     "previousRecovery": "Tải xuống bản khôi phục bản trình bày trước",
     "preparing": "Đang chuẩn bị trình chỉnh sửa. Bạn sẽ có thể chỉnh sửa trong giây lát.",

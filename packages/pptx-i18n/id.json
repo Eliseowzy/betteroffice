@@ -1,5 +1,11 @@
 {
   "_lang": "id",
+  "find": {
+    "label": "Cari",
+    "previous": "Hasil sebelumnya",
+    "next": "Hasil berikutnya",
+    "close": "Tutup"
+  },
   "worker": {
     "previousRecovery": "Unduh pemulihan presentasi sebelumnya",
     "preparing": "Menyiapkan editor. Pengeditan akan segera tersedia.",

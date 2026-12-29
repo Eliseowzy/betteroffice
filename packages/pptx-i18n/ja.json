@@ -1,5 +1,11 @@
 {
   "_lang": "ja",
+  "find": {
+    "label": "検索",
+    "previous": "前の一致",
+    "next": "次の一致",
+    "close": "閉じる"
+  },
   "worker": {
     "previousRecovery": "以前のプレゼンテーションの回復ファイルをダウンロード",
     "preparing": "エディターを準備しています。まもなく編集できるようになります。",

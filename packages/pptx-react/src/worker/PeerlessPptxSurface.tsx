@@ -1,3 +1,4 @@
+import { SlideFind } from './SlideFind';
 import { useFiles } from '../../../../shared/react-toolbar/fileActions';
 import { PptxFileMenu } from '../components/FileMenu';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
@@ -217,6 +218,7 @@ function measurePinch(touches: Map<number, PointerEvent<HTMLDivElement>>) {
 export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const { t } = useTranslation();
   const editor = useRef<HTMLDivElement>(null);
+  const [finding, setFinding] = useState(false);
   const [compact, setCompact] = useState(false);
   useLayoutEffect(() => {
     const element = editor.current;
@@ -482,7 +484,17 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     return () => { try { collaboration.onReplica?.(null); } finally { retirePeerlessReplica(replica); } };
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
-  return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} onKeyDownCapture={files?.keyDown} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
+  return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} onKeyDownCapture={files?.keyDown}
+    onKeyDown={(event) => {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || !api.current || review.presenting ||
+        !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
+      event.preventDefault();
+      setFinding(true);
+      event.currentTarget.querySelector<HTMLInputElement>('[role="search"] input')?.select();
+    }} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
+    {finding && presentation && api.current && <SlideFind api={api.current}
+      slideNumber={(id) => presentation.client.state.slides.findIndex((slide) => slide.id === id) + 1}
+      close={() => { setFinding(false); stage.current?.focus(); }} />}
     {showToolbarShell && !props.readOnly && toolbar === undefined && (files?.open || files?.saveAs) && <PptxFileMenu />}
     {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
