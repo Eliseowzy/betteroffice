@@ -342,7 +342,17 @@ pub(crate) fn write_json_with_report(
             depth,
             body_source_ordinals.as_ref(),
             WriteMode::default(),
-            |package| rezip_package(&package, Some(original_docx)),
+            |mut package| {
+                if let Some((index, bytes)) = package.numbered {
+                    package
+                        .overrides
+                        .entry(index)
+                        .or_insert_with(|| bytes.to_vec());
+                }
+                source
+                    .rewrite(&package.changes())
+                    .map_err(ParseError::Container)
+            },
         )
         .map_err(|error| error.to_string())
     })
