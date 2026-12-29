@@ -8,7 +8,8 @@ import { DisplayPositionIndex } from './displayPositionIndex';
 import { residentDisplayListQueries } from './residentDisplayListQueries';
 import { displayPositionToYrsLoc } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
-import { cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { textBoxList, pageRect, boxFrame, turn } from './textBoxGeometry';
+import { isTextBoxStory, cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
 import { leadingBlockCount } from './sectionBreak';
 import type { YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import type { YrsPositionProjection } from './yrsPositionProjection';
@@ -206,6 +207,7 @@ function locationAt(reads: SelectionReads, engine: DocxWorkerCommandEngine, root
 
 function scopedList(list: DisplayList, root: string, pageIndex?: number): DisplayList {
   if (root === 'body') return list;
+  if (isTextBoxStory(root)) return textBoxList(list, root, pageIndex);
   const noteKind = root.startsWith('fn:') ? 'footnote' : 'endnote';
   return {
     ...list,
@@ -250,6 +252,7 @@ function queriesFor(
 }
 
 function rootFor(reads: SelectionReads, engine: DocxWorkerCommandEngine, at: YrsLoc): string {
+  if (isTextBoxStory(at.story)) return at.story;
   const cached = reads.roots.get(at.story);
   if (cached) return cached;
   const roots = /^(body|(?:hf|fn|en):[^:]+)$/u.test(at.story)
@@ -284,6 +287,7 @@ export function readDocxSelectionFocus(
   if (position === null) return null;
   const queries = queriesFor(reads, engine, layout.frame, root);
   const rect = caretAt(queries, position);
+  if (isTextBoxStory(root) && rect) return pageRect(layout.frame.displayList, root, rect);
   return rect && { ...rect, pageIndex: queries.displayList.pages[rect.pageIndex]?.pageIndex ?? rect.pageIndex };
 }
 
@@ -502,21 +506,31 @@ export function resolveDocxSelectionIntent(
     const page = exact ?? pages[Math.max(0, Math.min(pages.length - 1, Math.trunc(point.page.pageIndex)))];
     clamped = !exact || (point.story !== undefined && !reader.hasStory(point.story));
     if (!page || !layout || page.page.unbuilt) return preserve();
-    const queries = queriesFor(reads, engine, layout.frame);
+    const story = point.story && isTextBoxStory(point.story) ? point.story : null;
+    const frame = story && boxFrame(page.page, story);
+    if (story && (!frame || !reader.hasStory(story))) return preserve();
+    if (story) selectPartPage(reads, story, page.pageIndex);
+    const queries = queriesFor(reads, engine, layout.frame, story ?? 'body');
     if (!queries.isReady()) return preserve();
-    const x = Math.max(0, Math.min(point.x, page.page.width));
-    const y = !exact && point.page.pageIndex >= pages.length ? page.page.height : Math.max(0, Math.min(point.y, page.page.height));
+    const { x, y } = frame ? turn(point.x, point.y, frame, true) : {
+      x: Math.max(0, Math.min(point.x, page.page.width)),
+      y: !exact && point.page.pageIndex >= pages.length ? page.page.height : Math.max(0, Math.min(point.y, page.page.height)),
+    };
     const hit = queries.hitTestRegions(page.pageIndex, x, y);
-    const hitRoot = hit?.region === 'header' || hit?.region === 'footer' ? hit.rId ? `hf:${hit.rId}` : null
+    const hitRoot = story ?? (hit?.region === 'header' || hit?.region === 'footer' ? hit.rId ? `hf:${hit.rId}` : null
       : hit?.region === 'footnote' || hit?.region === 'endnote' ? hit.noteId === undefined ? null
-        : `${hit.region === 'footnote' ? 'fn' : 'en'}:${hit.noteId}` : 'body';
+        : `${hit.region === 'footnote' ? 'fn' : 'en'}:${hit.noteId}` : 'body');
     const projection = hitRoot ? indexFor(reads, engine, hitRoot).projection(hitRoot) : null;
     const at = hitRoot && projection && hit?.pos != null && Number.isFinite(hit.pos) && hit.pos >= 0 && hit.pos <= projection.size
       ? atDisplay(hitRoot, hit.pos) : null;
     if (at) {
       focus = at;
       if (hitRoot?.startsWith('hf:')) selectPartPage(reads, hitRoot, page.pageIndex);
-      else if (hitRoot && hitRoot !== 'body') note = { story: hitRoot, pageIndex: page.pageIndex };
+      else if (!story && hitRoot && hitRoot !== 'body') note = { story: hitRoot, pageIndex: page.pageIndex };
+    } else if (story) {
+      const first = reader.paragraphSpans(story)[0];
+      if (!first) return preserve();
+      focus = { story, paraId: first.paraId, offset: 0 };
     } else {
       clamped = true;
       const lines = queries.visualLinesOnPage(page.pageIndex);

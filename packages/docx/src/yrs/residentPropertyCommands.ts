@@ -1,6 +1,7 @@
 import { docxInputText } from '../../../../shared/docxText';
 import type { DocxCommandEnvelope, DocxCommandIntent, DocxCommandApplyResult, DocxWorkerCommandEngine } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
+import { resolveResidentObject } from './residentObjectGeometry';
 import { patchSection, readResidentProperties, resolvePropertyImage, sectionProperties, watermarkDocument } from './residentProperties';
 
 export const PROPERTY_COMMANDS = ['setHyperlink', 'setObjectProperties', 'setSectionProperties', 'setNoteProperties', 'setWatermark'] as const;
@@ -50,6 +51,15 @@ function sectionPatch(value: unknown): boolean {
     if (key === 'footnotePr' || key === 'endnotePr') return note(entry, key === 'endnotePr');
     if (key === 'columns') return Array.isArray(entry) && entry.every(column => record(column) && Object.entries(column).every(([k, v]) => ['width', 'space'].includes(k) && finite(v) && v >= 0));
     return false;
+  });
+}
+
+function shapePatch(value: unknown): boolean {
+  return record(value) && Object.keys(value).length > 0 && Object.entries(value).every(([key, entry]) => {
+    if (key === 'shapeRotation') return finite(entry) && Math.abs(entry) <= 360;
+    if (key === 'shapeLayer') return finite(entry) && entry >= 0 && entry <= 4294967295;
+    if (/^guide:adj[123]?$/u.test(key)) return finite(entry) && Math.abs(entry) <= 100;
+    return key === 'wrapType' && imagePatch({ wrapType: entry });
   });
 }
 
@@ -105,7 +115,7 @@ export function validPropertyCommand(command: DocxCommandEnvelope): boolean {
     case 'setHyperlink': return (payload.suggesting === undefined || record(payload.suggesting) &&
       Object.keys(payload.suggesting).every(key => ['name', 'date'].includes(key)) && text(payload.suggesting.name) && text(payload.suggesting.date)) && record(payload.selection) && (payload.displayText === undefined || text(payload.displayText)) && (payload.hyperlink === null ||
       record(payload.hyperlink) && text(payload.hyperlink.href) && Object.entries(payload.hyperlink).every(([key, entry]) => ['href', 'tooltip', 'rId'].includes(key) && text(entry)));
-    case 'setObjectProperties': return text(payload.handle) && imagePatch(payload.patch);
+    case 'setObjectProperties': return text(payload.handle) && (imagePatch(payload.patch) || shapePatch(payload.patch));
     case 'setSectionProperties': return text(payload.section) && sectionPatch(payload.patch);
     case 'setNoteProperties': return text(payload.section) && note(payload.footnotePr) && note(payload.endnotePr, true);
     case 'setWatermark': return watermark(payload.watermark);
@@ -138,7 +148,11 @@ export function propertyCommandTarget(engine: DocxWorkerCommandEngine, command: 
       if (range && displayText) return null;
       return range && (range.start.paraId !== range.end.paraId || range.start.offset !== range.end.offset) ? null : 'invalid-range';
     }
-    case 'setObjectProperties': return resolvePropertyImage(engine, command.payload.handle) ? null : 'stale-object';
+    case 'setObjectProperties': {
+      const target = resolveResidentObject(engine, command.payload.handle);
+      if (target?.kind === 'shape') return shapePatch(command.payload.patch) ? null : 'unsupported-object';
+      return imagePatch(command.payload.patch) && resolvePropertyImage(engine, command.payload.handle) ? null : 'stale-object';
+    }
     case 'setSectionProperties': case 'setNoteProperties': return sectionProperties(engine.propertyDocument(), command.payload.section) ? null : 'unknown-section';
     default: return null;
   }
@@ -165,6 +179,13 @@ export function applyPropertyCommand(engine: DocxWorkerCommandEngine, command: D
       break;
     }
     case 'setObjectProperties': {
+      const shape = resolveResidentObject(engine, command.payload.handle);
+      if (shape?.kind === 'shape') {
+        engine.beginUndoCapture();
+        engine.addUndoBoundary();
+        engine.setShapeGeometryAt(shape, command.payload.patch);
+        break;
+      }
       const at = resolvePropertyImage(engine, command.payload.handle)!;
       const read = readResidentProperties(engine, { kind: 'object', at });
       if (read?.kind !== 'object') throw new Error('Image handle no longer resolves');

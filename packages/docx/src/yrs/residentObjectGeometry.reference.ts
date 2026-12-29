@@ -24,7 +24,7 @@ export interface ResidentObjectRect {
 
 export interface ResidentObjectGeometry {
   handle: string;
-  kind: 'text' | 'cell' | 'image';
+  kind: 'text' | 'cell' | 'image' | 'shape';
   story: string;
   rects: ResidentObjectRect[];
   floating?: boolean;

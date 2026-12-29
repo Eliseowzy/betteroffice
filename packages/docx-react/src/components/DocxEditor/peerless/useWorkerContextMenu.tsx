@@ -13,6 +13,7 @@ import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
 import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
 import { hasOversizedPicture } from '../internals/pictureSize';
+import { pictureAt } from './pictureDrag';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
 import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
@@ -101,7 +102,7 @@ export function useWorkerContextMenu(options: {
     binding: PeerlessEditSessionBinding; snapshot: ReturnType<PeerlessEditSessionBinding['viewStore']['getSnapshot']>;
     position: { x: number; y: number };
     inContents?: boolean;
-    object?: { kind: 'image' | 'cell'; handle: string; version: string; story?: string; x: number; y: number; width: number; height: number };
+    object?: { kind: 'image' | 'cell' | 'shape'; textStory?: string; pageIndex?: number; handle: string; version: string; story?: string; x: number; y: number; width: number; height: number };
   } | null>(null);
   const [dialog, setDialog] = useState<{ menu: NonNullable<typeof menu>; action: 'resizeImage' | 'moveImage' | 'resizeColumn' } | null>(null);
   const close = useCallback(() => setMenu(null), []);
@@ -120,7 +121,12 @@ export function useWorkerContextMenu(options: {
       objects.frameEpoch === geometry.frameEpoch && objects.layoutRevision === geometry.layoutRevision) {
       const x = (event.clientX - box.left) * page.bounds.width / box.width;
       const y = (event.clientY - box.top) * page.bounds.height / box.height;
-      for (const kind of ['image', 'cell'] as const) {
+      const drawing = pictureAt(geometry, page.page.pageIndex, x, y);
+      if (drawing?.shape && drawing.shape.textStory !== snapshot.workerSelection?.focus.story) {
+        object = { ...drawing.rect, kind: 'shape', handle: drawing.handle, version: drawing.version,
+          story: drawing.shape.story, textStory: drawing.shape.textStory, pageIndex: drawing.pageIndex };
+      }
+      if (!object) for (const kind of ['image', 'cell'] as const) {
         const found = objects.objects.find(target => target.kind === kind && target.rects.some(rect => rect.pageIndex === page.page.pageIndex &&
           x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height));
         const rect = found?.rects.find(rect => rect.pageIndex === page.page.pageIndex && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height);
@@ -182,7 +188,17 @@ export function useWorkerContextMenu(options: {
     items.push({ action: 'updatePageNumbers', label: t('contextMenu.updatePageNumbers') });
   }
   if (menu?.object && !readOnly && options.submit) {
-    if (menu.object.kind === 'image') {
+    if (menu.object.kind === 'shape') {
+      items.unshift(
+        { action: 'wrap:inline', label: t('imageWrap.menu.inLineWithText') },
+        { action: 'wrap:square', label: t('contextMenu.squareWrap') },
+        { action: 'wrap:behind', label: t('imageWrap.menu.behindText') },
+        { action: 'wrap:inFront', label: t('imageWrap.menu.inFrontOfText') },
+        { action: 'bringToFront', label: t('contextMenu.bringToFront') },
+        { action: 'sendToBack', label: t('contextMenu.sendToBack'), dividerAfter: true },
+      );
+      if (menu.object.textStory) items.unshift({ action: 'editShapeText', label: t('contextMenu.editShapeText') });
+    } else if (menu.object.kind === 'image') {
       items.unshift(
         ...IMAGE_LAYOUT_OPTIONS.map(option => ({
           action: `wrap:${option.choice}` as const,
@@ -284,6 +300,28 @@ export function useWorkerContextMenu(options: {
   };
   const action = async (action: TextContextAction) => {
     if (!menu) return;
+    if (menu.object?.kind === 'shape' && (action === 'editShapeText' || action === 'bringToFront' ||
+      action === 'sendToBack' || action.startsWith('wrap:'))) {
+      close();
+      const { handle, version, textStory, pageIndex, x, y } = menu.object;
+      const current = options.binding();
+      const geometry = current?.viewStore.getSnapshot().geometry;
+      if (current !== menu.binding || !geometry || geometry.documentVersion !== version || readOnly) return;
+      if (action === 'editShapeText') {
+        const page = geometry.pages.find(p => p.page.pageIndex === pageIndex);
+        if (page && textStory) current.commands.submit({ kind: 'selectPoint', payload: {
+          story: textStory, page: page.page, x, y, frameEpoch: geometry.frameEpoch, layoutRevision: geometry.layoutRevision,
+          clickCount: 1, modifiers: { shift: false, alt: false, ctrl: false, meta: false },
+        } }, { source: 'selection', fence: true });
+      } else {
+        const patch = action.startsWith('wrap:') ? { wrapType: action.slice(5) }
+          : { shapeLayer: action === 'bringToFront' ? 251658240 : 0 };
+        const result = await options.submit?.({ kind: 'setObjectProperties', payload: { handle, expectVersion: version, patch } });
+        if (result && !result.ok) options.onError?.(new Error(result.failure.message));
+      }
+      options.focusEditor?.();
+      return;
+    }
     if (action.startsWith('wrap:') && menu.object?.kind === 'image') {
       const handle = menu.object.handle;
       const wrap = action.slice(5);

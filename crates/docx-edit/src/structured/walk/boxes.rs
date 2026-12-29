@@ -73,7 +73,11 @@ impl Exporter<'_> {
         }
         let mut stories = Vec::new();
         let key = self.scratch_stories;
-        self.collect_boxes(ctx, shape, &base.anchor, depth, &mut stories);
+        let live = any_str(payload.get("textStory")).filter(|id| {
+            crate::text_boxes::parent(id) == Some(ctx.story.as_str())
+                && matches!(ctx.prov, Prov::Main)
+        });
+        self.collect_boxes(ctx, shape, &base.anchor, depth, &mut stories, live);
         if stories.is_empty() {
             return String::new();
         }
@@ -97,6 +101,7 @@ impl Exporter<'_> {
         owner: &Anchor,
         depth: usize,
         stories: &mut Vec<Vec<Block>>,
+        live: Option<&str>,
     ) {
         if depth >= MAX_DEPTH || self.stopped || shape["hidden"] == true {
             return;
@@ -111,7 +116,26 @@ impl Exporter<'_> {
             let counts = self.pending_counts.clone();
             let outer = std::mem::replace(&mut self.show_hidden, self.styles_disagree_on_hidden);
             let wrappers = std::mem::replace(&mut self.boxes.outer_wrappers, self.wrappers);
-            let built = self.scratch_blocks(ctx, &story, nodes, owner, depth);
+            let edited = live.zip(self.live_doc).and_then(|(id, doc)| {
+                let txn = doc.yrs_doc().transact();
+                crate::text_boxes::changed(&txn, id)?;
+                let mut list = effective_list_state(self.source, &txn);
+                let mut views = Views::new(doc, &txn);
+                Some(self.story_blocks(
+                    &mut views,
+                    id,
+                    Prov::Main,
+                    Some(ctx.anchor(owner.clone())),
+                    ctx.part.clone(),
+                    depth + 1,
+                    &mut list,
+                    false,
+                ))
+            });
+            let built = match edited {
+                Some(blocks) => Ok(blocks),
+                None => self.scratch_blocks(ctx, &story, nodes, owner, depth),
+            };
             self.boxes.outer_wrappers = wrappers;
             self.show_hidden = outer;
             let rest = std::mem::replace(&mut self.pending, pending);
@@ -135,7 +159,7 @@ impl Exporter<'_> {
                 if self.stopped {
                     break;
                 }
-                self.collect_boxes(ctx, child, owner, depth + 1, stories);
+                self.collect_boxes(ctx, child, owner, depth + 1, stories, None);
             }
         }
     }

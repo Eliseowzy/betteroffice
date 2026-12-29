@@ -1,3 +1,4 @@
+import { isTextBoxStory } from './stories';
 import { headerFooterStory } from './sessionInternals';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 import type { YrsCellLoc, YrsLoc, YrsSession, YrsStorySegment } from './index';
@@ -659,6 +660,7 @@ export function yrsLocToProjectedDisplayPosition(
       : null;
   if (!map) return null;
   const rootStory =
+    isTextBoxStory(loc.story) ? loc.story :
     loc.story === 'body' || loc.story.startsWith('body:') ? 'body' : activeRootStory;
   return (
     projectionFor(rootStory)?.positionForLoc(loc) ??

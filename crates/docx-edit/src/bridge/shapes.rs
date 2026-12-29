@@ -580,6 +580,31 @@ fn shape_transform(shape: &Value) -> Option<Value> {
     (!output.is_empty()).then_some(Value::Object(output))
 }
 
+pub(super) fn position_text(paragraphs: &mut [ParagraphBlock]) {
+    let mut pos = 0.0;
+    for para in paragraphs {
+        para.pm_start = Some(pos);
+        pos += 1.0;
+        for run in &mut para.runs {
+            let (start, end, len) = match run {
+                Run::Text(r) => (
+                    &mut r.pm_start,
+                    &mut r.pm_end,
+                    r.text.encode_utf16().count(),
+                ),
+                Run::Tab(r) => (&mut r.pm_start, &mut r.pm_end, 1),
+                Run::LineBreak(r) => (&mut r.pm_start, &mut r.pm_end, 1),
+                _ => continue,
+            };
+            *start = Some(pos);
+            pos += len as f64;
+            *end = Some(pos);
+        }
+        pos += 1.0;
+        para.pm_end = Some(pos);
+    }
+}
+
 fn shape_inner_text(
     shape: &Value,
     block_id: &str,

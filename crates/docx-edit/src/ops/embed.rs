@@ -128,6 +128,18 @@ impl EditingDoc {
         Ok(crate::map_string(&map, &txn, KIND_KEY))
     }
 
+    pub(crate) fn shape_placement_at(
+        &self,
+        at: &Position,
+    ) -> OpResult<Option<std::collections::BTreeMap<String, Any>>> {
+        let txn = self.yrs_doc().transact();
+        let story = story_ref(&txn, &at.story)?;
+        let map = embed_map_at(&story, &txn, at.index)?;
+        Ok(crate::text_boxes::placement(&crate::embed_payload(
+            &map, &txn,
+        )))
+    }
+
     /// Sets (or, with [`Any::Null`], removes) payload entries on the map-backed
     /// embed at `at` in ONE transaction — the mutation behind image geometry
     /// commits and content-control state changes. The `_kind` discriminator is

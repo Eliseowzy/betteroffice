@@ -138,15 +138,30 @@ impl EditSessionCore {
         offset: u32,
         geometry_json: &str,
     ) -> EngineResult<()> {
-        let entries = image_geometry_entries(geometry_json)?;
+        let mut entries = image_geometry_entries(geometry_json)?;
         let doc = self.engine.doc();
         let at = Position::new(story, loc_index(doc, story, para_id, offset)?);
-        if doc
-            .embed_kind(&at)
-            .map_err(EngineError::message)?
-            .as_deref()
-            != Some("image")
-        {
+        let kind = doc.embed_kind(&at).map_err(EngineError::message)?;
+        if kind.as_deref() == Some("shape") {
+            writable_story(doc, story)?;
+            let placement = doc
+                .shape_placement_at(&at)
+                .map_err(EngineError::message)?
+                .ok_or_else(|| EngineError::message("Shape is locked or unsupported"))?;
+            if entries.iter().any(|(key, _)| key == "position")
+                && !entries.iter().any(|(key, _)| key == "wrapType")
+                && matches!(placement.get("wrapType"), Some(Any::String(w)) if matches!(w.as_ref(), "inline" | "topAndBottom"))
+            {
+                entries.push(("wrapType".into(), Any::from("square")));
+            }
+            if entries.is_empty()
+                || entries
+                    .iter()
+                    .any(|(key, value)| !crate::text_boxes::valid_geometry(key, value))
+            {
+                return Err(EngineError::message("Invalid shape geometry"));
+            }
+        } else if kind.as_deref() != Some("image") {
             return Err(EngineError::message(format!(
                 "offset {offset} of paragraph {para_id:?} holds no image"
             )));

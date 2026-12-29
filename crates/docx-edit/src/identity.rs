@@ -1601,7 +1601,7 @@ fn ordered_map<'a>(entries: impl Iterator<Item = (&'a String, &'a Any)>) -> serd
 const DISPLAY_ONLY: &str = crate::list_definitions::LIST_LEVEL_INDENTS;
 
 /// `segment` as the `[content, attributes]` value a unit keeps for a block embed, map keys sorted.
-fn segment_value(segment: &crate::StorySegment) -> serde_json::Value {
+pub(crate) fn segment_value(segment: &crate::StorySegment) -> serde_json::Value {
     let content = match &segment.content {
         crate::SegmentContent::Text(text) => serde_json::json!({ "text": text }),
         crate::SegmentContent::Pilcrow(properties) => {
@@ -2202,7 +2202,14 @@ impl<'a> StoryFingerprint<'a> {
             .map(|seeded| seeded.units)
             .filter(|units| units.unique);
         let mut digested = 0usize;
-        while let Some(segment) = self.next_segment(txn, budget)? {
+        while let Some(mut segment) = self.next_segment(txn, budget)? {
+            if let crate::SegmentContent::OtherEmbed { kind, payload } = &mut segment.content
+                && kind == "shape"
+                && let Some(Any::String(id)) = payload.get("textStory")
+                && let Some(digest) = crate::text_boxes::changed(txn, id)
+            {
+                payload.insert("textStoryDigest".into(), Any::from(digest));
+            }
             let image = image_digest_segment(&segment);
             let (input, source_bytes) = image
                 .as_ref()

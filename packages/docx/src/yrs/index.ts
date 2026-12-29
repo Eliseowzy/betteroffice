@@ -1590,6 +1590,8 @@ export interface YrsSession extends CollaborationReplica {
   paragraphSpans(story: string): YrsParagraphLength[];
   /** The raw formatted-segment view (the render bridge's input). */
   storySegments(story: string): YrsStorySegment[];
+  /** @internal Drawing placement projected onto a detached copy for the package writer. */
+  saveStorySegments?(story: string): YrsStorySegment[];
   /** The first matching paragraph's segments, including leading embeds and its pilcrow. Null for a missing paragraph. @internal */
   paragraphSegments(story: string, paraId: string): YrsStorySegment[] | null;
   /** Cumulative work counts for the current replica. @internal */

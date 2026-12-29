@@ -352,6 +352,8 @@ pub struct Shape {
     pub text_body: Option<ShapeTextBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry_path: Option<Vec<GeometryPathCommand>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub preset_adjustments: std::collections::BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<Shape>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +409,7 @@ impl Shape {
             transform: None,
             text_body: None,
             geometry_path: None,
+            preset_adjustments: Default::default(),
             children: None,
             custom_geometry: None,
             scene: None,
@@ -472,6 +475,11 @@ pub fn parse_shape(node: &XmlElement) -> Shape {
     shape.outline = outline;
     shape.transform = transform.transform;
     shape.geometry_path = custom_path.or(preset_path);
+    if let Some(preset) = preset.filter(|_| has_adjustments) {
+        shape.preset_adjustments = crate::drawingml::preset_adjustments(preset)
+            .into_iter()
+            .collect();
+    }
     if let Some(paint) = fill_paint {
         if matches!(paint.kind.as_deref(), Some("pattern" | "picture" | "theme"))
             || paint.focus_rect.is_some()

@@ -273,6 +273,8 @@ export declare class EditSession {
   story_segment_units(story: string, units: Uint32Array): string
   story_segments(story: string): string
   /** @internal */
+  save_story_segments(story: string): string
+  /** @internal */
   paragraph_segments(story: string, paraId: string): string
   /** @internal */
   work_counts(): string

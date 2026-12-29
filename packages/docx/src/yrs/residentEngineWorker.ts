@@ -392,7 +392,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   const selectionPageOf = (selected: DocxCommandSelection['focus'], limit = Infinity): number | undefined => {
     const at = selected.sticky
       ? engine.resolveStickyPosition({ story: selected.story, encoded: selected.sticky }) : selected;
-    if (!at || (at.story !== 'body' && !at.story.startsWith('body:'))) return undefined;
+    if (!at || rootOf(at.story) !== 'body') return undefined;
     const position = displayPositionIndex(engine).positionOf(at, 'body');
     if (position === null) return undefined;
     const { frame: selectedFrame, version } = readSelectionFrame();
@@ -464,8 +464,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
       }
       if (selectionNavigation) {
         const { focus, direction, distance } = selectionNavigation;
-        const root = focus.story === 'body' || focus.story.startsWith('body:') ? 'body'
-          : focus.story.split(':').slice(0, 2).join(':');
+        const root = rootOf(focus.story);
         const position = displayPositionIndex(engine).positionOf(focus, root);
         if (position !== null && root === 'body') {
           const queryFailed = () => {
@@ -919,7 +918,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           const focus = selected?.sticky
             ? engine.resolveStickyPosition({ story: selected.story, encoded: selected.sticky }) : selected;
           const nativeCaret = finalized.caret.caretRect;
-          if (focus && (focus.story === 'body' || focus.story.startsWith('body:')) &&
+          if (focus && rootOf(focus.story) === 'body' &&
             (!nativeCaret || nativeCaret.height <= 0 || retainedFrame.pages[nativeCaret.pageIndex]?.page.unbuilt)) {
             const paragraph = engine.geometryReader.locateParagraph(focus.story, focus.paraId);
             const length = paragraph.end - paragraph.start;
@@ -1143,6 +1142,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
+        if (selected && !shown.layoutProvisional && !finalized.caret.caretRect && rootOf(selected.focus.story) !== 'body') {
+          await loadRustDisplayListQueryEngine();
+        }
         const cells = readCellSelection(engine);
         const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
           (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||

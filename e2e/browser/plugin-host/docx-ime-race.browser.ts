@@ -221,3 +221,59 @@ for (const local of ['bold', 'undo', 'paste'] as const) {
     observe(`${local}-saved`, { paragraphs: files[0].paragraphs, bold: files[0].bold });
   });
 }
+
+test('double click edits callout text in the shared editor and dragging its handle changes the saved guide', async ({ page }) => {
+  await open(page, `<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:drawing
+    xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+    xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wp:anchor relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+    <wp:positionH relativeFrom="page"><wp:posOffset>1905000</wp:posOffset></wp:positionH>
+    <wp:positionV relativeFrom="page"><wp:posOffset>1905000</wp:posOffset></wp:positionV>
+    <wp:extent cx="1905000" cy="952500"/><wp:wrapNone/><wp:docPr id="1" name="Callout"/>
+    <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+    <a:prstGeom prst="wedgeRectCallout"><a:avLst><a:gd name="adj1" fmla="val -25000"/></a:avLst></a:prstGeom>
+    </wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+    <wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`);
+  const host = editor(page, 0);
+  const canvas = await host.locator('canvas').first().boundingBox();
+  const scale = canvas!.width / 816;
+  const x = canvas!.x + 225 * scale;
+  const y = canvas!.y + 214 * scale;
+  const guide = host.locator('[data-shape-handle="0"]');
+  await page.mouse.click(x, y);
+  await expect(guide).toBeVisible();
+  const start = await guide.boundingBox();
+  await page.mouse.move(start!.x + start!.width / 2, start!.y + start!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start!.x + start!.width / 2 + 60 * scale, start!.y + start!.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await guide.boundingBox())?.x ?? 0).toBeGreaterThan(start!.x + 40 * scale);
+  await page.mouse.dblclick(x, y);
+  await expect(guide).toHaveCount(0);
+  const composing = input(page, 0);
+  await expect(composing).toBeFocused();
+  await stage(composing, 'shuru', true);
+  await end(composing, '输入');
+  await expect.poll(() => page.evaluate(() => window.__docxPeerlessCollab.painted(1))).toContain('输入');
+  await page.keyboard.press('Escape');
+  await expect(guide).toBeVisible();
+  await vectorsMatch(page);
+  const result = await save(page, 0);
+  expect(result.paragraphs[1]).toContain('输入');
+  expect(result.paragraphs[1]!.replace('输入', '')).toBe('Label');
+  expect(result.xml).not.toContain('val -25000');
+  await load(page, result.bytes);
+  await expect.poll(() => page.evaluate(() => window.__docxPeerlessCollab.painted(0))).toContain('输入');
+  await page.mouse.click(x, y, { button: 'right' });
+  await page.getByText('Edit text', { exact: true }).click();
+  await input(page, 0).evaluate(element => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'Z');
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect.poll(() => page.evaluate(() => window.__docxPeerlessCollab.painted(1))).toContain('Z');
+  const again = await save(page, 1);
+  expect(again.paragraphs[1]!.replace('Z', '')).toBe(result.paragraphs[1]);
+});

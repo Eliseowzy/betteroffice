@@ -59,6 +59,7 @@ export interface ShapeEffect {
 }
 
 export interface ShapeTextBodyProperties {
+  textStory?: string;
   vertical?:
     | 'horizontal'
     | 'vertical'

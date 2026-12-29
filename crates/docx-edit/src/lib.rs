@@ -131,6 +131,7 @@ mod sections;
 mod session_ids;
 mod sha256;
 mod shape_styles;
+mod text_boxes;
 pub use sections::SectionInfo;
 mod seed;
 #[doc(hidden)]
@@ -845,6 +846,9 @@ impl StoryRevisions {
             match event.path().front() {
                 Some(yrs::types::PathSegment::Key(story)) => {
                     self.stamped.insert(Arc::clone(story), self.current);
+                    if let Some(parent) = crate::text_boxes::parent(story) {
+                        self.stamped.insert(Arc::from(parent), self.current);
+                    }
                     self.stamp_projection_root(story);
                     if !text_change(event).map_or_else(
                         || inserts_plain_text(txn, event),

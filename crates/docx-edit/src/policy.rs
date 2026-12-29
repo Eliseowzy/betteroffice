@@ -97,6 +97,22 @@ impl Ownership {
                             }
                         }
                     }
+                    Some("shape") => {
+                        if let Some(child) = map_string(map, txn, "textStory")
+                            && crate::text_boxes::parent(&child) == Some(story_id)
+                        {
+                            ownership.record(
+                                child,
+                                Owner {
+                                    parent: story_id.to_owned(),
+                                    cell: false,
+                                    lock: None,
+                                    group: false,
+                                    revision,
+                                },
+                            );
+                        }
+                    }
                     Some("blockSdt") => {
                         if let Some(child) = map_string(map, txn, "story") {
                             ownership.record(

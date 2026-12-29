@@ -714,6 +714,11 @@ impl EditingDoc {
                         offset += text.encode_utf16().count() as u64;
                         continue;
                     }
+                    SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                        if let Some(payload) = crate::text_boxes::placement(&payload) {
+                            images.push(ResidentImage { offset, payload });
+                        }
+                    }
                     SegmentContent::OtherEmbed { kind, mut payload } if kind == "image" => {
                         payload.retain(|key, _| {
                             matches!(

@@ -282,6 +282,10 @@ pub(crate) fn capture_bookmark_source(shape: &mut Shape, source: &XmlElement) {
     if !has_bookmarked_text_box(source) {
         return;
     }
+    capture_text_source(shape, source);
+}
+
+pub(crate) fn capture_text_source(shape: &mut Shape, source: &XmlElement) {
     shape.drawing_xml = Some(source.to_bookmarked_raw_inline_xml());
     shape.drawing_run_xml = None;
     let bodies = shape_text_bodies(shape);

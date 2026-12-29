@@ -8,6 +8,7 @@ import type { DocxExportStory } from './structuredExport';
 export type DocxStoryInfoKind =
   | 'body'
   | 'tableCell'
+  | 'textBox'
   | 'contentControl'
   | 'header'
   | 'footer'
@@ -47,4 +48,13 @@ export interface DocxListStoriesResult {
   ok: true;
   version: string;
   stories: DocxStoryInfo[];
+}
+
+export function isTextBoxStory(story: string): boolean {
+  return /:tx[0-9]+$/u.test(story);
+}
+
+export function rootOf(story: string): string {
+  if (isTextBoxStory(story)) return story;
+  return story === 'body' || story.startsWith('body:') ? 'body' : story.split(':').slice(0, 2).join(':');
 }

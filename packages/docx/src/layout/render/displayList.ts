@@ -298,6 +298,8 @@ export interface ChartData {
 // attributes shared by primitives that map back to document content; replaces
 // the painted-DOM dataset contract (data-doc-start/end, data-block-id, ...)
 export interface DocAttrs {
+  boxRange?: { story: string; start: number | null; end: number | null; fragmentStart: number | null;
+    fragmentEnd: number | null; rotation: number; origin?: [number, number] | null };
   docStart?: number;
   docEnd?: number;
   blockId?: number;

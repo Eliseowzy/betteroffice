@@ -1,3 +1,4 @@
+import { rootOf } from './stories';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { YrsCellLoc, YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import { cellSelectionContainsCaret, cellSelectionRanges } from './cellSelectionFormatting';
@@ -7,9 +8,7 @@ import { createYrsPositionProjection, isUnavailableTablePayload, type YrsLocProj
 
 export type TableSelectionTarget = 'table' | 'row' | 'column';
 
-export function rootOf(story: string): string {
-  return story === 'body' || story.startsWith('body:') ? 'body' : story.split(':').slice(0, 2).join(':');
-}
+export { isTextBoxStory, rootOf } from './stories';
 
 export function readCellSelection(engine: Pick<DocxWorkerCommandEngine, 'cellSelection'>): YrsTableRange | null {
   try {

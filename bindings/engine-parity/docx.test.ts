@@ -1361,6 +1361,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
   { method: 'EditSession.story_segments', call: ({ session: s }) => s.story_segments('body') },
+  { method: 'EditSession.save_story_segments', call: ({ session: s }) => s.save_story_segments('body') },
   { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },

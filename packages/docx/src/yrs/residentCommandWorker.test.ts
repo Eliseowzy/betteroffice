@@ -6399,3 +6399,117 @@ test('worker command sessions name OffscreenCanvas when the runtime lacks it', a
   const factory = await residentWorkerFactory({ offscreenCanvas: undefined });
   await expect(openWorker({ factory })).rejects.toThrow('DOCX worker editing paints frames and needs OffscreenCanvas');
 }, TIMEOUT);
+
+const calloutParagraph = `<w:p w14:paraId="00000001"><w:r><w:t>Body</w:t></w:r><w:r><w:drawing
+    xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+    xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wp:anchor relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+    <wp:positionH relativeFrom="page"><wp:posOffset>1905000</wp:posOffset></wp:positionH>
+    <wp:positionV relativeFrom="page"><wp:posOffset>1905000</wp:posOffset></wp:positionV>
+    <wp:extent cx="1905000" cy="952500"/><wp:wrapNone/><wp:docPr id="1" name="Callout"/>
+    <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>
+    <a:prstGeom prst="wedgeRectCallout"><a:avLst><a:gd name="adj1" fmla="val -25000"/></a:avLst></a:prstGeom>
+    </wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Label</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+    <wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
+
+test('textbox story routes pointer, keyboard, formatting and geometry through the worker', async () => {
+  const bodyXml = calloutParagraph;
+  const { client, engine, initial } = await openWorker({ bodyXml });
+  try {
+    await loadRustDisplayListQueryEngine();
+    const geometry = initial.frame.payload.geometry!;
+    const shape = geometry.objects.find(obj => obj.kind === 'shape')!;
+    expect(shape?.textStory).toBe('body:tx0');
+    expect(shape.handles?.[0]?.dx).toBe(-0.25);
+    const selected = await editWithFrame(client, intent(1, 0, 'select', { object: { handle: shape.handle, expectVersion: geometry.version } }));
+    expect(selected.frame!.payload.geometry!.objects.some(obj => obj.kind === 'shape' && obj.selected)).toBe(true);
+    const rect = shape.rects[0]!;
+    const clicked = await editWithFrame(client, intent(2, 0, 'selectPoint', {
+      page: { pageId: rect.pageId, pageIndex: rect.pageIndex }, x: rect.x + 10, y: rect.y + 10, story: shape.textStory,
+      layoutRevision: selected.frame!.payload.layoutRevision, frameEpoch: selected.frame!.revision, clickCount: 1,
+      modifiers: { shift: false, alt: false, ctrl: false, meta: false },
+    }));
+    expect(clicked.selection?.focus.story).toBe(shape.textStory!);
+    expect(clicked.frame!.payload.selectionFocus ?? clicked.frame!.payload.caret.caretRect).toBeTruthy();
+    const typed = await editWithFrame(client, intent(3, 0, 'insertText', { text: 'X' }));
+    expect(typed.selection?.focus.story).toBe(shape.textStory!);
+    let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    for (const ack of [selected, clicked, typed]) frame = applyFrameDeltaOwned(frame, decodeFrameDelta(ack.frame!.payload.frame));
+    expect(frameText(frame)).toContain('X');
+    expect(engine.paragraphs(shape.textStory!)[0]!.text).toContain('X');
+    expect(engine.paragraphs('body')[0]!.text).not.toContain('X');
+    const highlighted = await editWithFrame(client, intent(4, 1, 'navigate', { unit: 'character', direction: 'backward', extend: true }));
+    expect(highlighted.frame!.payload.selectionRects?.length).toBeGreaterThan(0);
+    const bold = await editWithFrame(client, intent(5, 1, 'toggleMark', { mark: { type: 'bold' } }));
+    expect(bold.outcomes[0]?.status).toBe('applied');
+    const adjusted = await editWithFrame(client, intent(6, 2, 'setObjectProperties', {
+      handle: shape.handle, expectVersion: engine.proposalEngine.version(), patch: { 'guide:adj1': 0.9, shapeRotation: 15 },
+    }));
+    const updated = adjusted.frame!.payload.geometry!.objects.find(obj => obj.kind === 'shape');
+    expect(updated?.handles?.[0]?.dx).toBe(0.9);
+    expect(updated?.rotation).toBe(15);
+    const resized = await editWithFrame(client, intent(7, 3, 'resizeObject', {
+      handle: shape.handle, expectVersion: engine.proposalEngine.version(), widthEmu: 2857500, heightEmu: 952500,
+    }));
+    expect(resized.frame!.payload.geometry!.objects.find(obj => obj.kind === 'shape')?.rects[0]?.width).toBeCloseTo(300);
+    const moved = await editWithFrame(client, intent(8, 4, 'moveObject', {
+      handle: shape.handle, expectVersion: engine.proposalEngine.version(), hOffsetEmu: 2381250, vOffsetEmu: 1428750,
+    }));
+    expect(moved.frame!.payload.geometry!.objects.find(obj => obj.kind === 'shape')?.rects[0]?.x).toBeCloseTo(250);
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']);
+    expect(xml).toContain('val 90000');
+    expect(xml.split('<w:txbxContent>')[1]?.split('</w:txbxContent>')[0]).toContain('X');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('textbox story accepts the first character in an empty paragraph', async () => {
+  const { client, engine, initial } = await openWorker({ bodyXml: calloutParagraph.replace('<w:r><w:t>Label</w:t></w:r>', '') });
+  try {
+    await loadRustDisplayListQueryEngine();
+    const shape = initial.frame.payload.geometry!.objects.find(obj => obj.kind === 'shape')!;
+    const rect = shape.rects[0]!;
+    const clicked = await editWithFrame(client, intent(1, 0, 'selectPoint', {
+      page: { pageId: rect.pageId, pageIndex: rect.pageIndex }, x: rect.x + 10, y: rect.y + 10, story: shape.textStory,
+      layoutRevision: initial.frame.payload.layoutRevision, frameEpoch: initial.frame.revision, clickCount: 1,
+      modifiers: { shift: false, alt: false, ctrl: false, meta: false },
+    }));
+    expect(clicked.selection?.focus.story).toBe('body:tx0');
+    expect(clicked.frame!.payload.selectionFocus ?? clicked.frame!.payload.caret.caretRect).toBeTruthy();
+    await editWithFrame(client, intent(2, 0, 'insertText', { text: 'First' }));
+    expect(engine.paragraphs('body:tx0')[0]!.text).toBe('First');
+    const list = await editWithFrame(client, intent(3, 1, 'toggleList', { kind: 'numbered' }));
+    expect(list.outcomes[0]?.status).toBe('applied');
+    const saved = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+    const xml = new TextDecoder().decode(saved['word/document.xml']);
+    const content = xml.split('<w:txbxContent>')[1]?.split('</w:txbxContent>')[0];
+    expect(content).toContain('First');
+    expect(content).toContain('w:numPr');
+    expect(saved['word/numbering.xml']).toBeDefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('textbox story maps a quarter-turn caret back to the same insertion point', async () => {
+  const { client, engine, initial } = await openWorker({ bodyXml: calloutParagraph.replace('<a:xfrm>', '<a:xfrm rot="5400000">') });
+  try {
+    const shape = initial.frame.payload.geometry!.objects.find(obj => obj.kind === 'shape')!;
+    expect(shape.rotation).toBe(90);
+    const rect = shape.rects[0]!;
+    const point = (x: number, y: number, frame: DocxCommandFrame) => ({
+      page: { pageId: rect.pageId, pageIndex: rect.pageIndex }, x, y, story: shape.textStory,
+      layoutRevision: frame.payload.layoutRevision, frameEpoch: frame.revision, clickCount: 1,
+      modifiers: { shift: false, alt: false, ctrl: false, meta: false },
+    });
+    const first = await editWithFrame(client, intent(1, 0, 'selectPoint', point(rect.x + 138, rect.y - 25, initial.frame)));
+    const caret = first.frame!.payload.selectionFocus!;
+    expect(first.selection?.focus.story).toBe('body:tx0');
+    expect(first.selection?.focus.offset).toBeGreaterThan(0);
+    expect(caret.height).toBeGreaterThanOrEqual(1);
+    expect(caret.width).toBeGreaterThan(2);
+    const next = await editWithFrame(client, intent(2, 0, 'selectPoint',
+      point(caret.x + caret.width / 2, caret.y + caret.height / 2, first.frame!)));
+    expect(next.outcomes[0]?.status).not.toBe('refused');
+    expect(engine.selection()?.head.offset).toBe(first.selection!.focus.offset);
+  } finally { client.destroy(); }
+}, TIMEOUT);

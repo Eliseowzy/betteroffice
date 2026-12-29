@@ -71,6 +71,7 @@ export interface Shape {
   textBody?: ShapeTextBody;
   /** Normalized custom or resolved shape geometry path */
   geometryPath?: PresetGeometryPathCommand[];
+  presetAdjustments?: Record<string, number>;
   /** Nested shapes when this shape is used as a drawing/diagram group. */
   children?: Shape[];
   /** Custom geometry points */

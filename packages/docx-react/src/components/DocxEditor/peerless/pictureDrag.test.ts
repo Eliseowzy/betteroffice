@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { beginPictureDrag, floatingPictureAt, inlinePictureAt, pictureInSelection, movePictureDrag, pictureAt, pictureDropIntent, selectedPicture } from './pictureDrag';
+import { beginPictureDrag, guidePosition, rotateVector, shapeAdjustment, floatingPictureAt, inlinePictureAt, pictureInSelection, movePictureDrag, pictureAt, pictureDropIntent, selectedPicture } from './pictureDrag';
 import type { PeerlessFrameGeometry } from './viewStore';
 
 const rect = (x: number, y: number) => ({ pageId: '1', pageIndex: 0, x, y, width: 40, height: 20 });
@@ -171,4 +171,23 @@ test('an inline picture painted above a behind-text picture keeps the press', ()
     { handle: 'behind', kind: 'image', story: 'body', floating: true, behindText: true, paintOrder: 0, rects: [rect(100, 50)] },
   ];
   expect(floatingPictureAt(frame, 0, 120, 60)).toBeNull();
+});
+
+test('rotated shape hits and flipped guide coordinates round-trip in page space', () => {
+  const frame = geometry();
+  const object = frame.objects!.objects[1]!;
+  Object.assign(object, { kind: 'shape', rotation: 90, flipH: true });
+  expect(pictureAt(frame, 0, 102, 60)).toBeNull();
+  const target = pictureAt(frame, 0, 120, 42)!;
+  expect(target.shape).toBe(object);
+  for (const guide of [
+    { x: 'adj1', y: 'adj2', dx: -0.25, dy: 0.92, base: 0.5, short: false },
+    { x: 'adj', y: '', dx: 0.15, dy: 0, base: 0, short: true },
+  ]) {
+    const p = guidePosition(target, guide);
+    const v = rotateVector(p.x - 20, p.y - 10, 90);
+    expect(shapeAdjustment(target, guide, 120 + v.x, 60 + v.y)).toEqual(
+      guide.short ? { 'guide:adj': 0.15 } : { 'guide:adj1': -0.25, 'guide:adj2': 0.92 });
+  }
+  expect(shapeAdjustment(target, null, 155, 60)).toEqual({ shapeRotation: 90 });
 });

@@ -702,6 +702,7 @@ struct Exporter<'a> {
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
     section_ends: HashMap<String, usize>,
+    live_doc: Option<&'a EditingDoc>,
     story_ids: BTreeSet<String>,
     comment_ids: BTreeSet<String>,
     /// Private documents for comment bodies and field results, one per walk reading at once.
@@ -763,7 +764,8 @@ fn walk(
     walk_with(doc, exporter)
 }
 
-fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> Exported {
+fn walk_with<'a>(doc: &'a EditingDoc, mut exporter: Exporter<'a>) -> Exported {
+    exporter.live_doc = Some(doc);
     let txn = doc.yrs_doc().transact();
     exporter.story_ids = txn
         .get_map(crate::STORIES)
@@ -840,6 +842,7 @@ impl<'a> Exporter<'a> {
             show_hidden: styles_disagree_on_hidden,
             sections: Vec::new(),
             section_ends: HashMap::new(),
+            live_doc: None,
             story_ids: BTreeSet::new(),
             comment_ids: BTreeSet::new(),
             scratch: Vec::new(),

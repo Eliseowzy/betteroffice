@@ -330,6 +330,8 @@ pub struct CanvasTextCluster {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DocAttrs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_range: Option<Box<BoxRange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_start: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -13122,6 +13124,29 @@ fn emit_shape_fragment_with_clip(
                 .and_then(|properties| properties.get("rotation"))
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
+        if let Some(id) = properties
+            .and_then(|p| p.get("textStory"))
+            .and_then(Value::as_str)
+        {
+            for primitive in &mut prims[text_start..] {
+                let origin = match primitive {
+                    Primitive::Text(t) => Some((num_f64(&t.x), num_f64(&t.baseline_y))),
+                    Primitive::GlyphRun(g) => g.glyphs.first().map(|p| (p.x, p.y)),
+                    _ => None,
+                };
+                if let Some(attrs) = doc_attrs_mut(primitive) {
+                    attrs.box_range = Some(Box::new(BoxRange {
+                        story: id.to_owned(),
+                        start: attrs.doc_start.take(),
+                        end: attrs.doc_end.take(),
+                        fragment_start: attrs.fragment_doc_start.take(),
+                        fragment_end: attrs.fragment_doc_end.take(),
+                        rotation,
+                        origin: if rotation == 0.0 { None } else { origin },
+                    }));
+                }
+            }
+        }
         rotate_shape_text(
             &mut prims[text_start..],
             (frag.x + frag.width / 2.0, frag.y + frag.height / 2.0),
@@ -13168,6 +13193,18 @@ fn emit_shape_fragment_with_clip(
     }
 
     stamp_sdt_range(&mut prims[stamp_from..], &block.sdt_groups, false);
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxRange {
+    story: String,
+    start: Option<i64>,
+    end: Option<i64>,
+    fragment_start: Option<i64>,
+    fragment_end: Option<i64>,
+    rotation: f64,
+    origin: Option<(f64, f64)>,
 }
 
 fn rotate_shape_text(primitives: &mut [Primitive], center: (f64, f64), rotation: f64) {

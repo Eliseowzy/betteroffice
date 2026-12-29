@@ -9304,6 +9304,7 @@ fn seed_lowered(
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
         .map_err(|error| error.to_string())?;
+    crate::text_boxes::seed_baselines(document, ranges.keys());
     document.package_depth.set(context.package_depth);
     seed_opaque_sequences(document, &context.opaque_sequences, seeded);
     let spacing = lowered
@@ -9681,7 +9682,53 @@ fn lower_package(
             );
         }
     }
+    seed_text_boxes(&mut context);
     (context, roots)
+}
+
+fn seed_text_boxes(context: &mut LoweringContext) {
+    let mut boxes = Vec::new();
+    for plan in &mut context.plans {
+        for unit in &mut plan.units {
+            let UnitContent::Embed { kind, payload } = &mut unit.content else {
+                continue;
+            };
+            if kind != "shape" {
+                continue;
+            }
+            let Some(mut shape) = payload
+                .get("shapeJson")
+                .and_then(Value::as_str)
+                .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            else {
+                continue;
+            };
+            if shape.get("children").is_some_and(Value::is_array) {
+                continue;
+            }
+            let Some(content) = shape
+                .pointer_mut("/textBody/content")
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            if content.is_empty() || !content.iter().all(crate::text_boxes::editable_paragraph) {
+                continue;
+            }
+            let id = format!("{}:tx{}", plan.story_id, boxes.len());
+            payload.insert("textStory".to_owned(), Value::String(id.clone()));
+            boxes.push((id, std::mem::take(content)));
+        }
+    }
+    if boxes.is_empty() {
+        return;
+    }
+    let mut nested = scratch_context(context.styles.for_shape_styles(), context.package_depth);
+    nested.theme.clone_from(&context.theme);
+    for (id, blocks) in boxes {
+        visit_story(&mut nested, id, &blocks, scratch_options());
+    }
+    context.plans.extend(nested.plans);
 }
 
 const COMMENT_COMPANIONS: [&str; 2] = ["word/commentsExtended.xml", "word/commentsIds.xml"];

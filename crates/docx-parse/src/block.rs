@@ -817,7 +817,18 @@ impl StoryParser<'_, '_> {
             shape.size.height = height;
         }
         shape.text_body.as_mut().unwrap().content = content;
-        crate::text_box::capture_bookmark_source(&mut shape, source);
+        if shape.text_body.as_ref().is_some_and(|body| {
+            !body.content.is_empty()
+                && body
+                    .content
+                    .iter()
+                    .all(|block| block["type"] == "paragraph")
+        }) && crate::text_box::contains_text_box(source)
+        {
+            crate::text_box::capture_text_source(&mut shape, source);
+        } else {
+            crate::text_box::capture_bookmark_source(&mut shape, source);
+        }
         let mut target = run_index;
         if target >= paragraph.content.len() {
             let Some(last_run) = paragraph.content.iter().rposition(|content| {

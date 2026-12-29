@@ -1,3 +1,5 @@
+import { isTextBoxStory, rootOf } from './stories';
+import { textBoxList, pageRect } from './textBoxGeometry';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { CollaborationError, type CollaborationTextInsertion } from '../collaboration/types';
 import { stateVectorClock } from '../collaboration/protocol';
@@ -159,11 +161,21 @@ export async function readResidentPresence(
       const anchor = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.anchor }));
       const head = peer.inferred ? inferred : (peer.cursor && engine.resolveStickyPosition({ story: peer.cursor.story, encoded: peer.cursor.head }));
       if (!anchor || !head || anchor.story !== head.story) return unresolved;
-      const root = head.story === 'body' || head.story.startsWith('body:') ? 'body' : head.story.split(':').slice(0, 2).join(':');
+      const root = rootOf(head.story);
       const from = index.positionOf(anchor, root), to = index.positionOf(head, root);
       if (from === null || to === null) return unresolved;
       const [kind, id] = root.split(':');
       const start = Math.min(from, to), end = Math.max(from, to);
+      if (isTextBoxStory(root)) {
+        const local = createDisplayListQueries(textBoxList(frame.displayList, root), native);
+        try {
+          const map = (rect: DisplayListRect) => attach(pageRect(frame.displayList, root, rect));
+          const caret = local.caretRect(to);
+          return { clientId: peer.clientId, clock: peer.clock, status: 'ok' as const,
+            caret: caret && visible(caret) ? map(caret)[0] ?? null : null,
+            rects: start === end ? [] : local.rangeRects(start, end).filter(visible).flatMap(map).slice(0, 64) };
+        } finally { local.dispose(); }
+      }
       const rects = start === end ? [] : root === 'body' ? (queries.rangeRectsOnPages?.(start, end, pages[0], pages[1] - 1) ?? queries.rangeRects(start, end))
         : kind === 'hf' ? [...queries.hfRangeRects('header', id!, start, end), ...queries.hfRangeRects('footer', id!, start, end)]
         : kind === 'fn' || kind === 'en' ? queries.noteRangeRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), start, end) : [];

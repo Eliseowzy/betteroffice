@@ -1146,6 +1146,10 @@ export class EditSession {
      * @internal
      */
     save_docx_native(): Uint8Array;
+    /**
+     * @internal
+     */
+    save_story_segments(story: string): string;
     search_text(query: string, case_sensitive: boolean, limit?: number | null): string;
     section_margins_json(): string;
     /**
@@ -2142,6 +2146,7 @@ export interface InitOutput {
     readonly editsession_revision_stamps_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_run_inheritance: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_save_docx_native: (a: number) => [number, number, number, number];
+    readonly editsession_save_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
     readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];

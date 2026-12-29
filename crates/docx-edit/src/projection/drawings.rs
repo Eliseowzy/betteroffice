@@ -350,6 +350,25 @@ pub(super) fn shape_run_from_payload(
         }))
         .expect("default shape")
     });
+    if let Some(id) = any_str(payload.get("textStory"))
+        && crate::text_boxes::changed(context.txn, id).is_some()
+        && let Some(body) = &mut shape.text_body
+    {
+        let projected = context.project_content_story(id, StoryState::default())?;
+        if !projected.deferred.is_empty() {
+            return Err(ProjectionError::InvalidInput(format!(
+                "unsupported content in {id}"
+            )));
+        }
+        body.content = projected
+            .blocks
+            .iter()
+            .map(|block| {
+                serde_json::to_value(block)
+                    .map_err(|error| ProjectionError::InvalidInput(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+    }
     if let Some(shape_type) = non_empty_str(payload.get("shapeType")) {
         shape.shape_type = shape_type;
     }
@@ -472,6 +491,7 @@ pub(super) fn shape_run_from_payload(
         });
     }
 
+    crate::text_boxes::apply_geometry(&mut shape, |key| payload.get(key));
     let live_props = runs::attributes(attributes)?;
     let formatting = if shape.drawing_run_xml.is_some() {
         replayed_run_properties(context, state, paragraph_attrs, payload, attributes)?

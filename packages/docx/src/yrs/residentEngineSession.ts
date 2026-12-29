@@ -206,6 +206,7 @@ export type ResidentEngineSession = Pick<
     selection: [number, number] | null;
   };
   /** Rects of the resident display list for each `[from, to)` range of one region, in order. */
+  setShapeGeometryAt(at: YrsLoc, patch: Record<string, unknown>): void;
   storyRangeRects(region: DisplayListHitRegion, partId: string, ranges: readonly (readonly [number, number])[]): DisplayListRect[][];
   clearCellSelection(): YrsLoc | null;
   /**
@@ -972,6 +973,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     setHyperlink: (range, hyperlink, suggesting) => applyCommandMutation(range.story, () =>
       session.set_hyperlink(...rangeArgs(range), JSON.stringify(hyperlink), suggesting?.name, suggesting?.date)),
+    setShapeGeometryAt: (at, patch) => applyCommandMutation(at.story, () =>
+      session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(patch))),
     setImageGeometryAt: (at, geometry) => applyCommandMutation(at.story, () =>
       session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(geometry))),
     setColumnWidth: (at, width) => applyCommandMutation(at.story, () =>

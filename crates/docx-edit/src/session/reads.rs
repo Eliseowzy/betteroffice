@@ -361,12 +361,31 @@ impl EditSessionCore {
     /// `attributes` holds the segment's run marks together with any `ins`/`del`
     /// tracked-change stamps. Errors on an unknown story.
     pub fn story_segments(&self, story: &str) -> EngineResult<String> {
+        self.read_segments(story, false)
+    }
+
+    pub fn save_story_segments(&self, story: &str) -> EngineResult<String> {
+        self.read_segments(story, true)
+    }
+
+    fn read_segments(&self, story: &str, saving: bool) -> EngineResult<String> {
         let mut segments = self
             .engine
             .doc()
             .story_segments(story)
             .map_err(EngineError::message)?;
         self.project_block_bookmarks(story, &mut segments);
+        if saving {
+            let txn = self.engine.doc().yrs_doc().transact();
+            for segment in &mut segments {
+                if let SegmentContent::OtherEmbed { kind, payload } = &mut segment.content
+                    && kind == "shape"
+                {
+                    crate::text_boxes::project_placement(&txn, story, payload)
+                        .map_err(EngineError::message)?;
+                }
+            }
+        }
         crate::segment_json::segments_json_string(&segments).map_err(EngineError::message)
     }
 

@@ -255,7 +255,7 @@ pub(crate) fn connector_guides(sp_pr: &XmlElement) -> Option<(String, HashMap<St
     Some((shape_type.to_owned(), adjustments))
 }
 
-fn preset_adjustments(preset: &XmlElement) -> HashMap<String, f64> {
+pub(crate) fn preset_adjustments(preset: &XmlElement) -> HashMap<String, f64> {
     let mut values = standard_guide_values(PRESET_GUIDE_SPACE, PRESET_GUIDE_SPACE);
     apply_guide_list(Some(preset), "avLst", &mut values);
     let mut adjustments = HashMap::new();

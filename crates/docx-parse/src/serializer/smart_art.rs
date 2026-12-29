@@ -9,7 +9,10 @@ use super::context::SerializerContext;
 use super::raw::validate_replayed_fragment;
 use super::xml_writer::int_attr;
 
-fn child_mut<'a>(element: &'a mut XmlElement, local: &str) -> Option<&'a mut XmlElement> {
+pub(super) fn child_mut<'a>(
+    element: &'a mut XmlElement,
+    local: &str,
+) -> Option<&'a mut XmlElement> {
     element.children.iter_mut().find_map(|child| match child {
         XmlNode::Element(child) if child.local_name() == local => Some(child),
         _ => None,
@@ -24,7 +27,7 @@ fn drawing_mut(element: &mut XmlElement) -> Option<&mut XmlElement> {
     }
 }
 
-fn empty(name: String) -> XmlElement {
+pub(super) fn empty(name: String) -> XmlElement {
     XmlElement {
         name,
         attributes: Default::default(),

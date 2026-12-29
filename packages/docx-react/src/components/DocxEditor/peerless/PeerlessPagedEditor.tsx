@@ -17,7 +17,7 @@ import { captureSelectionIntent } from './selection';
 import { holdPointerExtension, isCollapsed, type PeerlessAdmissionResult } from './inputAdmission';
 import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewSnapshot, type PeerlessViewStore } from './viewStore';
 import { clientPointToPage } from './pagePoint';
-import { beginPictureDrag, floatingPictureAt, inlinePictureAt, movePictureDrag, pictureAt, pictureDropIntent, pictureInSelection, type PictureDrag } from './pictureDrag';
+import { guidePosition, shapeAdjustment, type ShapeGuideHandle, beginPictureDrag, floatingPictureAt, inlinePictureAt, movePictureDrag, pictureAt, pictureDropIntent, pictureInSelection, type PictureDrag } from './pictureDrag';
 import { beginPictureResize, movePictureResize, pictureResizeIntent, type PictureResize, type PictureResizeHandle } from './pictureResize';
 import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent, type TableResizeHandle, type TableRowHandle } from './tableResize';
 import type { PeerlessPropertyIntent } from './inputEvents';
@@ -220,7 +220,9 @@ function PeerlessCaret({ caret, input, pages }: { caret: DocxEchoRect; input: Re
 /** The engine gives a caret for the body only. In a header, footer or note it stands at the focus; a header or footer shows it on the opened page. */
 function partCaret({ workerSelection: selection, geometry, editState }: PeerlessViewSnapshot, pages: readonly PageGeometry[]): DocxEchoRect | null {
   const focus = geometry?.selectionFocus;
-  if (!focus || geometry.selectionRects.length || !selection || !isCollapsed(selection) || /^body(?::|$)/u.test(selection.focus.story)) return null;
+  if (!focus || geometry.selectionRects.length || !selection || !isCollapsed(selection)) return null;
+  if (/:tx[0-9]+$/u.test(selection.focus.story)) return focus;
+  if (/^body(?::|$)/u.test(selection.focus.story)) return null;
   const page = clientPointToPage(focus.x, focus.y, { left: 0, top: 0 }, 1, pages)?.page.page.pageIndex;
   return selection.focus.story.startsWith('hf:') && editState?.activePart?.page !== page ? null : focus;
 }
@@ -561,7 +563,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const canEditPictures = pictures?.canMove() ?? false;
   // Handles follow the worker selection, so a picture selected by click or keyboard shows them and any other selection hides them.
   const selected = geometry && canEditPictures ? pictureInSelection(geometry) : null;
-  const canResizePicture = selected != null && (selected.rotation ?? 0) % 360 === 0;
+  const canResizePicture = selected != null && (!!selected.shape || (selected.rotation ?? 0) % 360 === 0);
   const selectedPage = selected && pages.find(page => page.page.pageIndex === selected.pageIndex);
   const resize = useRef<{ pointerId: number; host: HTMLDivElement; pageHost: HTMLDivElement; gesture: PictureResize } | null>(null);
   const [resizePreview, setResizePreview] = useState<PictureResize | null>(null);
@@ -587,10 +589,16 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const point = clientPointToPage(event.clientX, event.clientY, bounds, scale, current.pages);
     const hit = point && pictureAt(current, point.page.page.pageIndex, point.x, point.y);
     if (!hit || !point) return false;
+    if (hit.shape?.textStory) {
+      const last = click.current;
+      if (binding.viewStore.getSnapshot().workerSelection?.focus.story === hit.shape.textStory ||
+        last && last.press === presses.current - 1 && event.timeStamp - last.time < 500 &&
+        last.pageId === point.page.page.pageId && Math.hypot(point.x - last.x, point.y - last.y) * scale < 5) return false;
+    }
     // The press first places the caret as any press does, so an earlier selection never survives it, even when the worker
     // refuses the picture selection below as stale. The worker then selects the body picture its handle names.
     if (!onPoint(event, false)) return true;
-    if (current.objects?.objects.find(object => object.handle === hit.handle)?.story === 'body') {
+    if (hit.shape || current.objects?.objects.find(object => object.handle === hit.handle)?.story === 'body') {
       const selecting = binding.commands.submit({ kind: 'select', payload: { object: { handle: hit.handle, expectVersion: hit.version } } }, { source: 'selection', fence: true });
       if (selecting.status === 'submitted') {
         const settle = () => setSelectingPicture(count => count - 1);
@@ -598,7 +606,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         void selecting.ticket.presented.then(settle, settle);
       }
     }
-    const target = floatingPictureAt(current, point.page.page.pageIndex, point.x, point.y) ??
+    const target = hit.shape ? { ...hit, floating: true } : floatingPictureAt(current, point.page.page.pageIndex, point.x, point.y) ??
       (pictures.canMoveInline() ? inlinePictureAt(current, point.page.page.pageIndex, point.x, point.y) : null);
     if (target) picture.current = { pointerId: event.pointerId, host: event.currentTarget, start: { x: point.x, y: point.y }, drag: beginPictureDrag(target, event.clientX, event.clientY) };
     return true;
@@ -629,6 +637,42 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     } }, current);
     return intent.kind === 'selectPoint' ? { caret: hit.caret, drop: intent.payload } : null;
   };
+  const adjust = useRef<{ pointer: number; guide: ShapeGuideHandle | null; target: NonNullable<typeof selected> } | null>(null);
+  const [adjustPoint, setAdjustPoint] = useState<{ x: number; y: number } | null>(null);
+  const adjustmentControl = (guide: ShapeGuideHandle | null, key: string) => {
+    if (!selected) return null;
+    const pos = guide ? guidePosition(selected, guide) : { x: selected.rect.width / 2, y: -24 };
+    const finish = () => { adjust.current = null; setAdjustPoint(null); };
+    const point = (event: PointerEvent<HTMLDivElement>) => {
+      const host = event.currentTarget.closest<HTMLDivElement>('[data-docx-pages-host]');
+      return host && picturePoint(host, selected.pageIndex, event.clientX, event.clientY);
+    };
+    return <div key={key} data-shape-handle={key} style={{ position: 'absolute', left: pos.x, top: pos.y, width: 11, height: 11,
+      background: guide ? '#ffc400' : '#16a34a', border: '1px solid #594700', borderRadius: guide ? 1 : '50%',
+      transform: guide ? 'translate(-50%,-50%) rotate(45deg)' : 'translate(-50%,-50%)',
+      touchAction: 'none', pointerEvents: 'auto', cursor: 'grab' }}
+      onPointerDown={event => {
+        event.stopPropagation(); event.preventDefault();
+        if (event.button !== 0 || adjust.current) return;
+        adjust.current = { pointer: event.pointerId, guide, target: selected };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (adjust.current?.pointer !== event.pointerId) return;
+        event.stopPropagation();
+        setAdjustPoint(point(event));
+      }}
+      onPointerUp={event => {
+        const active = adjust.current;
+        if (active?.pointer !== event.pointerId) return;
+        event.stopPropagation();
+        const end = point(event);
+        finish();
+        if (end && pictures?.canMove()) pictures.resize({ kind: 'setObjectProperties', payload: { handle: active.target.handle,
+          expectVersion: active.target.version, patch: shapeAdjustment(active.target, active.guide, end.x, end.y) } });
+      }}
+      onLostPointerCapture={finish} onPointerCancel={finish} />;
+  };
   const resizePicture = (active: NonNullable<typeof resize.current>, clientX: number, clientY: number, shift: boolean): PictureResize | null => {
     const point = picturePoint(active.pageHost, active.gesture.target.pageIndex, clientX, clientY);
     return point ? movePictureResize(active.gesture, point.x, point.y, 1, shift) : null;
@@ -641,16 +685,21 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   };
   const previewingPicture = pictureDragging || picturePreview !== null || pictureDropCaret !== null;
   const selectedHandle = selected?.handle ?? null;
+  const activeBox = geometry?.objects?.objects.find(obj => obj.textStory && obj.textStory === snapshot.workerSelection?.focus.story);
   useEffect(() => {
-    if (!selectedHandle && !previewingPicture && !selectingPicture) return;
+    if (!selectedHandle && !previewingPicture && !selectingPicture && !activeBox) return;
     const cancel = (event: KeyboardEvent) => {
       const active = picture.current;
       // With no gesture running, only Escape typed in the editor leaves the picture; menus and dialogs keep theirs.
-      if (event.key !== 'Escape' || (!active && !resize.current && event.target !== input.current)) return;
+      if (event.key !== 'Escape' || event.isComposing || (!active && !resize.current && event.target !== input.current)) return;
       event.preventDefault();
       event.stopPropagation();
       if (resize.current) { endResize(); return; }
       if (!active) {
+        if (activeBox && geometry?.objects) {
+          binding.commands.submit({ kind: 'select', payload: { object: { handle: activeBox.handle, expectVersion: geometry.objects.version } } }, { source: 'selection', fence: true });
+          return;
+        }
         // Escape leaves the picture: the selection collapses to its end, after the picture.
         binding.commands.submit({ kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } }, { source: 'selection', fence: true });
         return;
@@ -661,7 +710,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     };
     document.addEventListener('keydown', cancel, true);
     return () => document.removeEventListener('keydown', cancel, true);
-  }, [selectedHandle, previewingPicture, selectingPicture]);
+  }, [selectedHandle, previewingPicture, selectingPicture, activeBox, geometry?.objects]);
   const startResize = (event: PointerEvent<HTMLDivElement>, handle: PictureResizeHandle) => {
     event.stopPropagation();
     event.preventDefault();
@@ -747,23 +796,27 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (!drag) {
       const previous = click.current;
       const continued = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
-        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous : null;
+        Math.hypot(x - previous.x, y - previous.y) * zoom < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous : null;
       // While a header or footer opens, further presses belong to the double-click that opens it.
       opening = continued?.opening === true;
       clickCount = opening ? 3 : continued ? continued.count % 3 + 1 : 1;
-      click.current = { time: event.timeStamp, x: event.clientX, y: event.clientY, pageId: page.page.pageId, count: clickCount, press: presses.current };
+      click.current = { time: event.timeStamp, x, y, pageId: page.page.pageId, count: clickCount, press: presses.current };
     } else click.current = null;
+    const active = currentSnapshot.workerSelection?.focus.story;
+    const hitStory = pictureAt(current, page.page.pageIndex, x, y)?.shape?.textStory;
+    const story = drag && active && /:tx[0-9]+$/u.test(active) ? active
+      : hitStory && (hitStory === active || clickCount >= 2) ? hitStory : undefined;
     const capture = () => captureSelectionIntent({
       kind: drag ? 'drag' : 'point',
       point: {
-        page: page.page, x, y,
+        page: page.page, x, y, ...(story ? { story } : {}),
         frameEpoch: current.frameEpoch, layoutRevision: current.layoutRevision,
-        clickCount,
+        clickCount: story && active !== story ? 1 : clickCount,
         modifiers: { shift: event.shiftKey, alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey },
       },
     }, current);
     let intent = capture();
-    if (!drag && intent.kind === 'selectPoint') {
+    if (!story && !drag && intent.kind === 'selectPoint') {
       let part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
       if (opening && part !== true) {
         // The part is open now, so this press is the first one in it.
@@ -784,7 +837,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     }
     const admission = binding.admission.getSnapshot();
     const tailSeq = admission.tail?.seq;
-    const provisional = !drag && event.type === 'pointerdown' && event.pointerType !== 'touch' && event.button === 0 &&
+    const provisional = !story && !drag && event.type === 'pointerdown' && event.pointerType !== 'touch' && event.button === 0 &&
       event.isPrimary !== false && (event.detail === 0 || event.detail === 1) && clickCount === 1 && intent.kind === 'selectPoint' &&
       !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && composition?.phase !== 'active' &&
       admission.compositionSlot === null && !admission.readOnly &&
@@ -1007,13 +1060,18 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
           width: 1, height: pictureDropCaret.height, background: '#2563eb', pointerEvents: 'none', zIndex: 16 }} />}
         {selected && selectedPage && <div className="canvas-image-selection-overlay" aria-hidden style={{ position: 'absolute',
           left: selectedPage.bounds.x + selected.rect.x, top: selectedPage.bounds.y + selected.rect.y,
-          width: selected.rect.width, height: selected.rect.height, outline: '2px solid #2563eb', pointerEvents: 'none', zIndex: 15 }}>
+          width: selected.rect.width, height: selected.rect.height, transform: selected.shape ? `rotate(${selected.rotation ?? 0}deg)` : undefined, outline: '2px solid #2563eb', pointerEvents: 'none', zIndex: 15 }}>
+          {selected.shape && adjustmentControl(null, 'rotate')}
+          {selected.shape?.handles?.map((guide, i) => adjustmentControl(guide, String(i)))}
           {canResizePicture && pictureHandles.map(({ handle, x, y, cursor }) => <div key={handle} data-handle={handle}
             onPointerDown={event => startResize(event, handle)} onLostPointerCapture={event => { if (resize.current?.host === event.currentTarget) endResize(); }}
             style={{ position: 'absolute', left: `${x * 100}%`, top: `${y * 100}%`, width: 10, height: 10,
               transform: 'translate(-50%, -50%)', background: 'white', border: '1.5px solid #2563eb', borderRadius: '50%',
               boxSizing: 'border-box', boxShadow: '0 1px 2.5px #0006', pointerEvents: 'auto', touchAction: 'none', cursor }} />)}
         </div>}
+        {adjustPoint && selectedPage && <div style={{ position: 'absolute', left: selectedPage.bounds.x + adjustPoint.x,
+          top: selectedPage.bounds.y + adjustPoint.y, pointerEvents: 'none', width: 12, height: 12, transform: 'translate(-50%,-50%)',
+          outline: '2px solid #2563eb', borderRadius: '50%', zIndex: 16 }} />}
         {resizePreview && selectedPage && <div className="paged-editor__picture-resize-preview" aria-hidden style={{ position: 'absolute',
           left: selectedPage.bounds.x + resizePreview.rect.x, top: selectedPage.bounds.y + resizePreview.rect.y,
           width: resizePreview.rect.width, height: resizePreview.rect.height, outline: '1px dashed rgb(59, 130, 246)',

@@ -1,3 +1,6 @@
+import { createDisplayListQueries } from '../layout/render/displayListQueries';
+import { isTextBoxStory, rootOf } from './residentCommandTableSelection';
+import { textBoxList, pageRect } from './textBoxGeometry';
 import type { YrsLoc, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
 import { DisplayPositionIndex } from './displayPositionIndex';
@@ -31,7 +34,7 @@ function drawnFrom(index: DisplayPositionIndex, loc: YrsLoc, root: string): numb
 export async function readResidentRangeHighlights(
   engine: ResidentEngineSession, frame: RetainedFrame, ranges: readonly YrsStoryRange[], layoutRevision: number
 ): Promise<DocxRangeHighlights> {
-  await loadRustDisplayListQueryEngine();
+  const queryEngine = await loadRustDisplayListQueryEngine();
   const index = new DisplayPositionIndex({ ...engine.geometryReader, selectionText: engine.selectionText });
   const queries = residentDisplayListQueries(engine, frame.displayList);
   const rects = ranges.map(range => {
@@ -39,11 +42,17 @@ export async function readResidentRangeHighlights(
       anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end },
     });
     if (!resolved || (resolved.start.paraId === resolved.end.paraId && resolved.start.offset === resolved.end.offset)) return [];
-    const root = range.story === 'body' || range.story.startsWith('body:') ? 'body'
-      : range.story.split(':').slice(0, 2).join(':');
+    const root = rootOf(range.story);
     const from = drawnFrom(index, { ...resolved.start, story: range.story }, root);
     const to = index.positionOf({ ...resolved.end, story: range.story }, root);
     if (from === null || to === null || from >= to) return [];
+    if (isTextBoxStory(root)) {
+      const local = createDisplayListQueries(textBoxList(frame.displayList, root), queryEngine);
+      try {
+        return local.rangeRects(from, to).map(rect => ({ ...pageRect(frame.displayList, root, rect),
+          pageId: frame.pages[rect.pageIndex]!.pageId.toString() }));
+      } finally { local.dispose(); }
+    }
     const [kind, id] = root.split(':');
     const found = root === 'body' ? queries.rangeRects(from, to)
       : kind === 'hf' ? [...queries.hfRangeRects('header', id!, from, to), ...queries.hfRangeRects('footer', id!, from, to)]

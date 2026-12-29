@@ -50,9 +50,99 @@ fn matches_source(drawing: &XmlElement, shape: &Shape) -> bool {
     let Some(baseline) = crate::text_box::text_box_shape(drawing, Vec::new()) else {
         return false;
     };
-    crate::smart_art::frame_model(&baseline) == crate::smart_art::frame_model(shape)
-        && crate::text_box::group_model_sha256(&baseline)
-            == crate::text_box::group_model_sha256(shape)
+    let mut adjusted = baseline.clone();
+    adjusted.transform.clone_from(&shape.transform);
+    adjusted
+        .preset_adjustments
+        .clone_from(&shape.preset_adjustments);
+    if adjusted.preset_adjustments != baseline.preset_adjustments || adjusted.size != shape.size {
+        adjusted.geometry_path.clone_from(&shape.geometry_path);
+    }
+    crate::text_box::group_model_sha256(&adjusted) == crate::text_box::group_model_sha256(shape)
+}
+
+fn update_shape_properties(drawing: &mut XmlElement, shape: &Shape, baseline: &Shape) {
+    use super::smart_art::{child_mut, empty};
+    use super::xml_writer::int_attr;
+    let Some(container) = drawing.children.iter_mut().find_map(|child| match child {
+        XmlNode::Element(e) if matches!(e.local_name(), "anchor" | "inline") => Some(e),
+        _ => None,
+    }) else {
+        return;
+    };
+    let Some(props) = child_mut(container, "graphic")
+        .and_then(|g| child_mut(g, "graphicData"))
+        .and_then(|d| child_mut(d, "wsp"))
+        .and_then(|s| child_mut(s, "spPr"))
+    else {
+        return;
+    };
+    if shape.transform != baseline.transform || shape.size != baseline.size {
+        if child_mut(props, "xfrm").is_none() {
+            props
+                .children
+                .insert(0, XmlNode::Element(empty("a:xfrm".into())));
+        }
+        let transform = child_mut(props, "xfrm").unwrap();
+        if shape.transform != baseline.transform {
+            let value = shape.transform.clone().unwrap_or_default();
+            for (name, attr) in [
+                ("rot", value.rotation.map(|r| int_attr(Some(r * 60000.0)))),
+                ("flipH", value.flip_h.map(|b| u8::from(b).to_string())),
+                ("flipV", value.flip_v.map(|b| u8::from(b).to_string())),
+            ] {
+                if let Some(attr) = attr {
+                    transform.attributes.insert(name.into(), attr);
+                } else {
+                    transform.attributes.shift_remove(name);
+                }
+            }
+        }
+        if shape.size != baseline.size {
+            if child_mut(transform, "ext").is_none() {
+                transform
+                    .children
+                    .push(XmlNode::Element(empty("a:ext".into())));
+            }
+            let ext = child_mut(transform, "ext").unwrap();
+            ext.attributes
+                .insert("cx".into(), int_attr(Some(shape.size.width)));
+            ext.attributes
+                .insert("cy".into(), int_attr(Some(shape.size.height)));
+        }
+    }
+    if shape.preset_adjustments != baseline.preset_adjustments
+        && let Some(preset) = child_mut(props, "prstGeom")
+    {
+        if child_mut(preset, "avLst").is_none() {
+            preset
+                .children
+                .push(XmlNode::Element(empty("a:avLst".into())));
+        }
+        let list = child_mut(preset, "avLst").unwrap();
+        for (key, val) in &shape.preset_adjustments {
+            if baseline.preset_adjustments.get(key) == Some(val) {
+                continue;
+            }
+            let formula = format!("val {}", int_attr(Some(val * 100000.0)));
+            if let Some(g) = list.children.iter_mut().find_map(|node| match node {
+                XmlNode::Element(g)
+                    if g.local_name() == "gd"
+                        && g.attribute(None, "name") == Some(key.as_str()) =>
+                {
+                    Some(g)
+                }
+                _ => None,
+            }) {
+                g.attributes.insert("fmla".into(), formula);
+            } else {
+                let mut g = empty("a:gd".into());
+                g.attributes.insert("name".into(), key.clone());
+                g.attributes.insert("fmla".into(), formula);
+                list.children.push(XmlNode::Element(g));
+            }
+        }
+    }
 }
 
 pub(super) fn replay_group(
@@ -321,8 +411,23 @@ pub(super) fn replay(
             output.replace_range(span, &xml);
         }
     }
+    let source_shape = shape
+        .children
+        .is_none()
+        .then(|| {
+            crate::text_box::text_box_shape(
+                element_at(parsed.roots.first().unwrap(), &drawing).unwrap(),
+                Vec::new(),
+            )
+        })
+        .flatten();
+    let properties_changed = source_shape.as_ref().is_some_and(|before| {
+        before.transform != shape.transform
+            || before.preset_adjustments != shape.preset_adjustments
+            || before.size != shape.size
+    });
     if let Some(frame) = model.get("frame")
-        && frame_changed
+        && (frame_changed || properties_changed)
         && !redraw
     {
         parsed = parse_xml(
@@ -333,6 +438,9 @@ pub(super) fn replay(
         let root = parsed.roots.first_mut().unwrap();
         let drawing_element = at_path(root, &drawing).unwrap();
         super::smart_art::update_frame(drawing_element, shape, frame, context);
+        if let Some(before) = source_shape {
+            update_shape_properties(drawing_element, shape, &before);
+        }
         let xml = drawing_element.to_bookmarked_raw_inline_xml();
         let span = element_span(&output, &drawing).ok_or_else(|| {
             ParseError::Canonical("text box drawing has no source span".to_owned())

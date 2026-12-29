@@ -2067,7 +2067,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 if shared_map_string(shape, txn, "_kind").as_deref() == Some("shape") =>
             {
                 let pm_offset = paragraph_pm_units;
-                let Some((block, text_box, provenance)) = lower_shape_block(
+                let Some((mut block, text_box, provenance)) = lower_shape_block(
                     shape,
                     txn,
                     paragraph_pm_start + 1 + u64::from(pm_offset),
@@ -2080,6 +2080,41 @@ fn walk_story_chunks<T: ReadTxn>(
                         index: story_index,
                     });
                 };
+                if let Some(id) = shared_map_string(shape, txn, "textStory")
+                    && crate::text_boxes::parent(&id) == Some(story_id)
+                    && crate::story_text(txn, &id).is_some()
+                {
+                    let properties = block
+                        .text_body_properties
+                        .get_or_insert_with(|| serde_json::json!({}));
+                    properties["textStory"] = Value::String(id.clone());
+                    if crate::text_boxes::changed(txn, &id).is_some() {
+                        let (blocks, _) = lower_story(
+                            txn,
+                            &id,
+                            env,
+                            0,
+                            stories,
+                            &mut list_state.clone(),
+                            CellEdges::default(),
+                            &mut preview::LoweringOutput::default(),
+                            &mut BTreeSet::new(),
+                            &mut None,
+                            &mut local::LocalLowering::new(false),
+                        )?;
+                        block.inner_text = Some(
+                            blocks
+                                .into_iter()
+                                .filter_map(|block| match block {
+                                    LayoutBlock::Paragraph(p) => Some(p),
+                                    _ => None,
+                                })
+                                .collect(),
+                        );
+                    } else if let Some(paragraphs) = &mut block.inner_text {
+                        shapes::position_text(paragraphs);
+                    }
+                }
                 let formatting = lower_run_formatting(attributes, env);
                 if shapes::inline_native_shape(&block) {
                     let image = ImageRun {
@@ -4122,7 +4157,15 @@ fn lower_shape_block<T: ReadTxn>(
         }
         _ => None,
     };
-    if let Some((block, text_box, provenance)) = value.and_then(|value| {
+    if let Some((block, text_box, provenance)) = value.and_then(|mut value| {
+        if values
+            .keys()
+            .any(|key| crate::text_boxes::geometry_key(key))
+            && let Ok(mut shape) = serde_json::from_value::<docx_parse::shape::Shape>(value.clone())
+        {
+            crate::text_boxes::apply_geometry(&mut shape, |key| values.get(key));
+            value = serde_json::to_value(shape).ok()?;
+        }
         let provenance = shape_drawing_provenance(&value);
         let projected =
             group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);

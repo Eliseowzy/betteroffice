@@ -1,5 +1,5 @@
 import type { PeerlessPropertyIntent } from './inputEvents';
-import type { PictureDragTarget } from './pictureDrag';
+import { rotateVector, type PictureDragTarget } from './pictureDrag';
 
 export type PictureResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -20,8 +20,10 @@ export function movePictureResize(resize: PictureResize, clientX: number, client
   const { handle, target: { rect, noChangeAspect } } = resize;
   const horizontal = handle.includes('w') || handle.includes('e');
   const vertical = handle.includes('n') || handle.includes('s');
-  let width = horizontal ? rect.width + (clientX - resize.startX) / zoom * (handle.includes('w') ? -1 : 1) : rect.width;
-  let height = vertical ? rect.height + (clientY - resize.startY) / zoom * (handle.includes('n') ? -1 : 1) : rect.height;
+  const angle = resize.target.shape ? resize.target.rotation ?? 0 : 0;
+  const local = rotateVector((clientX - resize.startX) / zoom, (clientY - resize.startY) / zoom, -angle);
+  let width = horizontal ? rect.width + local.x * (handle.includes('w') ? -1 : 1) : rect.width;
+  let height = vertical ? rect.height + local.y * (handle.includes('n') ? -1 : 1) : rect.height;
   if (horizontal && vertical && (noChangeAspect === true || shift)) {
     const widthScale = width / rect.width;
     const heightScale = height / rect.height;
@@ -33,9 +35,11 @@ export function movePictureResize(resize: PictureResize, clientX: number, client
     width = Math.max(1, width);
     height = Math.max(1, height);
   }
+  const center = rotateVector((width - rect.width) * (handle.includes('w') ? -0.5 : 0.5),
+    (height - rect.height) * (handle.includes('n') ? -0.5 : 0.5), angle);
   return { ...resize, rect: {
-    x: handle.includes('w') ? rect.x + rect.width - width : rect.x,
-    y: handle.includes('n') ? rect.y + rect.height - height : rect.y,
+    x: rect.x + center.x + (rect.width - width) / 2,
+    y: rect.y + center.y + (rect.height - height) / 2,
     width, height,
   } };
 }

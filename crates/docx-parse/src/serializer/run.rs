@@ -878,9 +878,18 @@ pub fn serialize_shape_content(
                 &shape.shape_type
             },
         )
-        .start_element("a:avLst")
-        .end_element()
-        .end_element();
+        .start_element("a:avLst");
+    for (name, value) in &shape.preset_adjustments {
+        graphic
+            .start_element("a:gd")
+            .attribute("name", name)
+            .attribute(
+                "fmla",
+                &format!("val {}", int_attr(Some(value * 100_000.0))),
+            )
+            .end_element();
+    }
+    graphic.end_element().end_element();
     write_fill(&mut graphic, shape.fill.as_ref());
     write_outline(&mut graphic, shape.outline.as_ref());
     graphic.end_element();

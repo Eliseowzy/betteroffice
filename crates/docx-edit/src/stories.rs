@@ -15,6 +15,7 @@ use crate::target::Views;
 pub enum StoryInfoKind {
     Body,
     TableCell,
+    TextBox,
     ContentControl,
     Header,
     Footer,
@@ -27,6 +28,7 @@ impl StoryInfoKind {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "body" => Self::Body,
+            "textBox" => Self::TextBox,
             "tableCell" => Self::TableCell,
             "contentControl" => Self::ContentControl,
             "header" => Self::Header,
@@ -113,7 +115,9 @@ pub(crate) fn story_infos<T: ReadTxn>(views: &mut Views<'_, T>) -> Vec<StoryInfo
                     }
                     root = up.parent.as_str();
                 }
-                let kind = if owner.cell {
+                let kind = if crate::text_boxes::parent(&story).is_some() {
+                    StoryInfoKind::TextBox
+                } else if owner.cell {
                     StoryInfoKind::TableCell
                 } else {
                     StoryInfoKind::ContentControl

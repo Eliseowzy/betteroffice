@@ -802,3 +802,162 @@ fn links_in_text_boxes_keep_their_destination_and_tooltip() {
         "https://example.com/path"
     );
 }
+
+#[test]
+fn textbox_story_roundtrip() {
+    let bytes = document(&paragraph("Normal", None, false), TextBox::Drawing);
+    let doc = EditingDoc::new(1234);
+    seed_from_docx(&doc, &bytes).unwrap();
+    assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    let id = "body:tx0";
+    let mut history = doc.undo_manager();
+    doc.insert_text(
+        &EditCtx::local("a", ""),
+        Position::new(id, 0),
+        "你好",
+        crate::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+    assert!(serde_json::to_string(&blocks).unwrap().contains("你好"));
+    let saved = doc.save_docx().unwrap();
+    let reopened = EditingDoc::new(1235);
+    seed_from_docx(&reopened, &saved.bytes).unwrap();
+    let text = |doc: &EditingDoc| {
+        doc.story_segments(id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|s| match s.content {
+                SegmentContent::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(text(&reopened), "你好Boxed");
+    let options = crate::structured::ExportOptions {
+        revision_view: crate::structured::RevisionView::Accepted,
+        stories: None,
+        include_formatting: None,
+        max_blocks: None,
+        max_bytes: None,
+    };
+    assert!(
+        doc.export_markdown(&options)
+            .unwrap()
+            .content
+            .markdown
+            .contains("你好Boxed")
+    );
+    assert!(history.undo());
+    assert_eq!(text(&doc), "Boxed");
+    assert!(history.redo());
+    assert_eq!(text(&doc), "你好Boxed");
+}
+
+#[test]
+fn textbox_story_peers_merge_text_and_shape_edits() {
+    let original = drawing("<w:p><w:r><w:t>abc</w:t></w:r></w:p>")
+        .replace("<wps:spPr>", r#"<wps:spPr xmlns:custom="urn:test" custom:source="keep-extension">"#)
+        .replace(r#"<a:prstGeom prst="rect"/>"#, r#"<a:prstGeom prst="wedgeRectCallout"><a:avLst><a:gd name="adj1" fmla="val 12000"/><a:gd name="adj2" fmla="val 69000"/></a:avLst></a:prstGeom>"#);
+    let bytes = fixture::Package::new(&original).bytes();
+    let doc = EditingDoc::new(101);
+    seed_from_docx(&doc, &bytes).unwrap();
+    let peer = EditingDoc::new(102);
+    peer.apply_update_v1(&doc.encode_state_as_update_v1())
+        .unwrap();
+    let ctx = EditCtx::local("a", "");
+    let id = "body:tx0";
+    doc.insert_text(
+        &ctx,
+        Position::new(id, 0),
+        "前",
+        crate::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    peer.insert_text(
+        &ctx,
+        Position::new(id, 3),
+        "后",
+        crate::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    peer.set_embed_attrs(
+        &ctx,
+        Position::new("body", 0),
+        vec![
+            ("guide:adj1".into(), yrs::Any::Number(-0.75)),
+            ("shapeRotation".into(), yrs::Any::Number(35.0)),
+            ("widthEmu".into(), yrs::Any::Number(3657600.0)),
+            ("wrapType".into(), yrs::Any::from("square")),
+            ("shapeLayer".into(), yrs::Any::Number(987.0)),
+        ],
+    )
+    .unwrap();
+    doc.apply_update_v1(&peer.encode_diff_v1(&doc.encode_state_vector_v1()).unwrap())
+        .unwrap();
+    peer.apply_update_v1(&doc.encode_diff_v1(&peer.encode_state_vector_v1()).unwrap())
+        .unwrap();
+    assert_eq!(
+        doc.story_segments(id).unwrap(),
+        peer.story_segments(id).unwrap()
+    );
+    let saved = doc.save_docx().unwrap();
+    let opened = EditingDoc::new(103);
+    seed_from_docx(&opened, &saved.bytes).unwrap();
+    assert_eq!(
+        opened
+            .story_segments(id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|s| match s.content {
+                SegmentContent::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect::<String>(),
+        "前abc后"
+    );
+    let SegmentContent::OtherEmbed { payload, .. } =
+        &opened.story_segments("body").unwrap()[0].content
+    else {
+        panic!()
+    };
+    let yrs::Any::String(source) = &payload["shapeJson"] else {
+        panic!()
+    };
+    let shape: Value = serde_json::from_str(source).unwrap();
+    assert!(source.contains("keep-extension"));
+    assert_eq!(shape["presetAdjustments"]["adj1"].as_f64(), Some(-0.75));
+    assert_eq!(shape["presetAdjustments"]["adj2"].as_f64(), Some(0.69));
+    assert_eq!(shape["size"]["width"].as_f64(), Some(3657600.0));
+    assert_eq!(shape["transform"]["rotation"].as_f64(), Some(35.0));
+    assert_eq!(shape["wrap"]["type"], "square");
+    assert_eq!(shape["position"]["relativeHeight"].as_f64(), Some(987.0));
+}
+
+#[test]
+fn textbox_story_paragraph_and_format_roundtrip() {
+    let bytes = document(&paragraph("Normal", None, false), TextBox::Drawing);
+    let doc = EditingDoc::new(104);
+    seed_from_docx(&doc, &bytes).unwrap();
+    let id = "body:tx0";
+    let ctx = EditCtx::local("a", "");
+    doc.toggle_format(
+        &ctx,
+        crate::StoryRange::new(id, 0, 2),
+        crate::SimpleFormat::Bold,
+    )
+    .unwrap();
+    doc.split_paragraph(&ctx, Position::new(id, 2), None)
+        .unwrap();
+    let bytes = doc.save_docx().unwrap().bytes;
+    let reopened = EditingDoc::new(105);
+    seed_from_docx(&reopened, &bytes).unwrap();
+    let runs = reopened.story_segments(id).unwrap();
+    assert_eq!(
+        runs.iter()
+            .filter(|s| matches!(s.content, SegmentContent::Pilcrow(_)))
+            .count(),
+        2
+    );
+    assert_eq!(runs[0].attributes.get("bold"), Some(&yrs::Any::Bool(true)));
+}

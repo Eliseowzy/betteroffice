@@ -1169,6 +1169,7 @@ function shapeRunFromPayload(payload: Attrs, attributes: Attrs, format: RunForma
     shapeType: 'rect',
     size: { width: 0, height: 0 },
   };
+  if (shape.textBody && Array.isArray(payload.projectedText)) shape.textBody.content = payload.projectedText;
   const shapeType = asString(payload.shapeType);
   if (shapeType) shape.shapeType = shapeType as Shape['shapeType'];
   const shapeId = asString(payload.shapeId);
@@ -4485,7 +4486,7 @@ function sameJson(a: unknown, b: unknown): boolean {
   );
 }
 
-const NESTED_STORY_ID = /^(.*?)(?::t\d+:r\d+c\d+(?:~\d+)?|:sdt\d+)$/;
+const NESTED_STORY_ID = /^(.*?)(?::t\d+:r\d+c\d+(?:~\d+)?|:sdt\d+|:tx\d+)$/;
 
 interface SourceIndentScan {
   styles: Set<string>;
@@ -5289,7 +5290,7 @@ class SaveContext {
     }
     const blocks: BlockContent[] = [];
     const paragraphIds = this.session.storyParagraphIds(storyId);
-    const segments = this.session.storySegments(storyId);
+    const segments = this.session.saveStorySegments?.(storyId) ?? this.session.storySegments(storyId);
     const trailingByParagraph = new Map<string, BlockBreakKind[]>();
     const spanningEmbeds = new Map<string, Attrs[]>();
     let hasSpanningFieldProjection = false;
@@ -5578,7 +5579,12 @@ class SaveContext {
       } else {
         const referenced = segment.payload.modelKind === 'commentReference' ? Number(segment.payload.commentId) : NaN;
         if (crossing.endsHere.has(referenced)) farEnds.push({ id: referenced, offset: storyOffset });
-        items.push(segment as EmbedItem);
+        const child = segment.payload.textStory;
+        if (segment.embedKind === 'shape' && typeof child === 'string' &&
+          this.storyIds.has(child) && NESTED_STORY_ID.exec(child)?.[1] === storyId && /:tx[0-9]+$/u.test(child)) {
+          const projectedText = this.storyToBlocks(child);
+          items.push({ ...segment, payload: { ...segment.payload, projectedText } } as EmbedItem);
+        } else items.push(segment as EmbedItem);
       }
       const kind = blockBreakKind(segment.embedKind);
       if (!kind) witnesses = [];

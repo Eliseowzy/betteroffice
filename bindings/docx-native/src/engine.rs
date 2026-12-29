@@ -4057,6 +4057,15 @@ impl EditSession {
     }
 
     /// @internal
+    #[napi(catch_unwind, js_name = "save_story_segments")]
+    pub fn save_story_segments(&self, env: Env, story: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .save_story_segments(&story)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
     #[napi(catch_unwind, js_name = "paragraph_segments")]
     pub fn paragraph_segments(&self, env: Env, story: String, para_id: String) -> Result<String> {
         let _call = EngineCall::new(env);

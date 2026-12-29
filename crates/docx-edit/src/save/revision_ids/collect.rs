@@ -1045,6 +1045,7 @@ impl Visit for docx_parse::shape::Shape {
             transform,
             text_body,
             geometry_path,
+            preset_adjustments: _,
             children,
             custom_geometry,
             scene,

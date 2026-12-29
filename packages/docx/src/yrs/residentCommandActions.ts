@@ -929,8 +929,7 @@ export function preflightDocxCommand(
     if (pointed.status !== 'ready') return pointed;
     const drop = pointed.prepared.selection?.focus;
     if (!drop) return refuse('invalid-selection');
-    const root = (story: string) => story !== 'body' && !story.startsWith('body:') ? story.split(':').slice(0, 2).join(':') : 'body';
-    if (root(target.story) !== root(drop.story)) return refuse('unsupported-object');
+    if (rootOf(target.story) !== rootOf(drop.story)) return refuse('unsupported-object');
     for (const at of [target, drop]) {
       const checked = engine.proposalEngine.validateEdits({ expectVersion: command.payload.expectVersion,
         steps: [{ op: 'deleteText', target: { kind: 'range', story: at.story, view: 'accepted',
@@ -948,7 +947,7 @@ export function preflightDocxCommand(
     const cellResize = command.kind === 'resizeObject' && ('widthTwips' in command.payload || 'columnEdge' in command.payload || 'rowDeltaTwips' in command.payload);
     if (target.kind === 'cell' && cellResize) {
       if (!target.cell) return refuse('stale-object');
-    } else if (target.kind !== 'image' || cellResize) return refuse('unsupported-object');
+    } else if ((target.kind !== 'image' && target.kind !== 'shape') || cellResize) return refuse('unsupported-object');
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
   if (command.kind === 'undo' || command.kind === 'redo') {
@@ -978,7 +977,7 @@ export function preflightDocxCommand(
       !string(picked.handle) || !string(picked.expectVersion)) return refuse('invalid-payload');
     if (picked.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
     const target = resolveResidentObject(engine, picked.handle);
-    if (!target || target.kind !== 'image') return refuse('stale-object');
+    if (!target || (target.kind !== 'image' && target.kind !== 'shape')) return refuse('stale-object');
     const at = { story: target.story, paraId: target.paraId, offset: target.offset };
     objectSelection = { anchor: at, focus: { ...at, offset: at.offset + 1 } };
   }
@@ -1169,7 +1168,7 @@ export function repairCommandSelection(engine: DocxWorkerCommandEngine, state: D
   const preferred = engine.clearCellSelection();
   const projections = new Map<string, YrsPositionProjection | null>();
   const projection = (story: string) => {
-    const root = story === 'body' || story.startsWith('body:') ? 'body' : story.split(':').slice(0, 2).join(':');
+    const root = rootOf(story);
     if (!projections.has(root)) projections.set(root, createYrsPositionProjection(engine.geometryReader, root));
     return projections.get(root);
   };
@@ -1504,7 +1503,12 @@ function applyPreparedDocxCommand(
       : isAnchoredImagePayload(segment.payload) ? { position: { ...position, ...offsets } }
       : { wrapType: 'square', displayMode: 'float', cssFloat: 'none', position: { ...position, behindDoc: false, ...offsets } };
     engine.addUndoBoundary();
-    engine.setImageGeometryAt(at, { widthEmu, heightEmu, other: { width: widthEmu / 9525, height: heightEmu / 9525, ...placement } });
+    if (segment.embedKind === 'shape') {
+      engine.setShapeGeometryAt(at, {
+        ...(size ? { widthEmu, heightEmu } : {}),
+        ...(offsets ? { position: offsets } : {}),
+      });
+    } else engine.setImageGeometryAt(at, { widthEmu, heightEmu, other: { width: widthEmu / 9525, height: heightEmu / 9525, ...placement } });
     engine.addUndoBoundary();
     return result(engine.proposalEngine.version() === version ? 'noop' : 'applied');
   }
@@ -1551,7 +1555,7 @@ function applyPreparedDocxCommand(
     const native = !story || engine.geometryReader.hasStory(story) ? engine.selection() : null;
     const selected = resolved?.ok ? resolved.selection : native && commandSelectionRange(engine, { anchor: native.anchor, focus: native.head })
       ? { anchor: native.anchor, focus: native.head } : null;
-    const root = story && story !== 'body' && !story.startsWith('body:') ? story.split(':').slice(0, 2).join(':') : 'body';
+    const root = rootOf(story ?? 'body');
     const fallbackStory = engine.geometryReader.hasStory(root) ? root : 'body';
     const near = nearby.map((at) => pastLeadingBlocks(engine, at)).find((at) => !!at) ?? null;
     const first = selected ? null : engine.geometryReader.paragraphSpans(fallbackStory)[0];

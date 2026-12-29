@@ -21,9 +21,18 @@ export interface ResidentObjectRect {
   repeatedHeader?: boolean;
 }
 
+export interface ShapeHandle {
+  x: string; y: string; dx: number; dy: number; base: number; short: boolean;
+}
+
 export interface ResidentObjectGeometry {
+  textStory?: string;
+  handles?: ShapeHandle[];
+  flipH?: boolean;
+  flipV?: boolean;
+  wrapType?: string;
   handle: string;
-  kind: 'text' | 'cell' | 'image';
+  kind: 'text' | 'cell' | 'image' | 'shape';
   story: string;
   rects: ResidentObjectRect[];
   /** Images only: anchored to the page rather than flowing with the text. */
@@ -91,19 +100,19 @@ export function selectsImage(engine: ResidentEngineSession, selection: DocxComma
   const { anchor, focus } = selection;
   if (anchor.story !== focus.story || anchor.paraId !== focus.paraId || Math.abs(anchor.offset - focus.offset) !== 1 ||
     !engine.geometryReader.hasStory(anchor.story)) return false;
-  return imageAt(engine, { story: anchor.story, paraId: anchor.paraId, offset: Math.min(anchor.offset, focus.offset) });
+  return !!drawingAt(engine, { story: anchor.story, paraId: anchor.paraId, offset: Math.min(anchor.offset, focus.offset) });
 }
 
-function imageAt(engine: ResidentEngineSession, at: YrsLoc): boolean {
+function drawingAt(engine: ResidentEngineSession, at: YrsLoc): 'image' | 'shape' | null {
   let offset = 0;
   const index = engine.geometryReader.paragraphSpans(at.story).findIndex(span => span.paraId === at.paraId);
-  if (index < 0) return false;
+  if (index < 0) return null;
   const found = engine.paragraphSegments(at.story, [index])[0]?.find(segment => {
     const start = offset;
     offset += segment.kind === 'text' ? segment.text.length : 1;
     return start === at.offset;
   });
-  return found?.kind === 'embed' && found.embedKind === 'image';
+  return found?.kind === 'embed' && (found.embedKind === 'image' || found.embedKind === 'shape') ? found.embedKind : null;
 }
 
 export function imagePlacement(payload: Record<string, unknown>): Pick<ResidentObjectGeometry, 'floating' | 'behindText' | 'noChangeAspect' | 'rotation'> {
@@ -176,7 +185,7 @@ export function resolveResidentObject(engine: ResidentEngineSession, handle: str
   const target = registry(engine).targets.get(handle);
   if (!target) return null;
   if (!engine.geometryReader.hasStory(target.story) || !engine.geometryReader.hasStory(target.position.story)) return null;
-  if (target.kind !== 'image') {
+  if (target.kind !== 'image' && target.kind !== 'shape') {
     if (target.kind === 'cell') {
       const start = cellStart(engine, target.story);
       const cell = resolveCell(engine, target.story);
@@ -192,7 +201,7 @@ export function resolveResidentObject(engine: ResidentEngineSession, handle: str
   const at = engine.resolveStickyPosition(target.position);
   if (!at || !engine.geometryReader.hasStory(at.story)) return null;
   if (identity(engine.encodeStickyPosition(at)) !== identity(target.position)) return null;
-  if (target.kind === 'image' && !imageAt(engine, at)) return null;
+  if (drawingAt(engine, at) !== target.kind) return null;
   return { ...at, kind: target.kind };
 }
 
@@ -312,7 +321,7 @@ export function residentImagePaintOrders(frame: RetainedFrame): Map<DisplayPrimi
   for (const page of frame.displayList.pages) {
     const watermarkCount = Math.max(0, Math.min(page.watermarkPrimitiveCount ?? 0, page.primitives.length));
     let order = 0;
-    const add = (primitive: DisplayPrimitive) => { if (primitive.kind === 'image') orders.set(primitive, order++); };
+    const add = (primitive: DisplayPrimitive) => { if (primitive.kind === 'image' || primitive.kind === 'shape') orders.set(primitive, order++); };
     for (let i = 0; i < watermarkCount; i++) add(page.primitives[i]!);
     for (const region of [page.header, page.footer]) region?.primitives.forEach(add);
     for (let i = watermarkCount; i < page.primitives.length; i++) add(page.primitives[i]!);
@@ -346,11 +355,18 @@ export async function readResidentFrameGeometry(
     if (!engine.geometryReader.hasStory(root)) continue;
     const [prefix, id] = root.split(':');
     const imageStarts: number[] = [];
+    const shapes = new Map<number, { pageIndex: number; shape: Extract<DisplayPrimitive, { kind: 'shape' }> }[]>();
     if (root === 'body' || prefix === 'hf') for (const page of frame.displayList.pages) {
       const bands = root === 'body' ? [page.primitives]
         : [page.header, page.footer].flatMap(band => band && band.rId === id ? [band.primitives] : []);
       for (const band of bands) for (const primitive of band) {
-        if (primitive.kind === 'image' && primitive.docStart !== undefined) imageStarts.push(primitive.docStart);
+        if (primitive.docStart === undefined) continue;
+        if (primitive.kind === 'shape') {
+          const group = shapes.get(primitive.docStart) ?? [];
+          group.push({ pageIndex: page.pageIndex, shape: primitive });
+          shapes.set(primitive.docStart, group);
+          imageStarts.push(primitive.docStart);
+        } else if (primitive.kind === 'image') imageStarts.push(primitive.docStart);
       }
     }
     const projected = engine.storyGeometry(root, ranges, selectionRoot === root && selection
@@ -405,6 +421,18 @@ export async function readResidentFrameGeometry(
       for (const segment of paragraph.images ?? legacyImages.get(paragraph) ?? []) {
         const at = { story, paraId, offset: segment.offset };
         const position = displayPosition(paragraph, at.offset);
+        if (typeof segment.payload.shapePreset === 'string') {
+          const drawn = shapes.get(position);
+          const shape = drawn?.[0]?.shape;
+          if (drawn && shape) objects.push({ kind: 'shape', story, handle: issue(engine, 'shape', at),
+            rects: drawn.map(({ pageIndex, shape: p }) => ({ pageIndex, x: p.x, y: p.y, width: p.w, height: p.h,
+              pageId: frame.pages[pageIndex]!.pageId.toString() })),
+            ...imagePlacement(segment.payload), rotation: shape.transform?.rotation,
+            flipH: shape.transform?.flipH, flipV: shape.transform?.flipV,
+            handles: segment.payload.handles as ShapeHandle[], textStory: shape.textBodyProperties?.textStory,
+            wrapType: String(segment.payload.wrapType), selected: embedSelected(selection, at), paintOrder: paintOrders.get(shape) });
+          continue;
+        }
         const image = root === 'body' || prefix === 'hf'
           ? findImagePrimitiveByDocPos(frame.displayList, position, prefix === 'hf' ? 'header' : 'body', id)
             ?? (prefix === 'hf' ? findImagePrimitiveByDocPos(frame.displayList, position, 'footer', id) : null) : null;
